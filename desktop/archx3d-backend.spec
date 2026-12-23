@@ -46,6 +46,8 @@ hiddenimports = [
     # The shared lighting model; imported inside functions by main.py and
     # project_api.py. Its presets JSON ships under modules/ (datas below).
     "lighting_config",
+    # Time limits and whole-file writes, shared by the server and main.py.
+    "limits", "atomic_io",
     # uvicorn resolves its implementation classes by string name at runtime.
     "uvicorn.logging", "uvicorn.loops", "uvicorn.loops.auto",
     "uvicorn.protocols", "uvicorn.protocols.http", "uvicorn.protocols.http.auto",

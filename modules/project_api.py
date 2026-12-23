@@ -38,7 +38,9 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional
 
+import limits
 from app_paths import CODE_ROOT, DATA_ROOT, code_path, data_path
+from atomic_io import replace as _replace, write_json
 from child_process import child_command, kill_process_tree, quiet_spawn_kwargs
 
 #: Where main.py and the pipeline scripts live (read-only inside a bundle).
@@ -74,6 +76,10 @@ MAX_FINISHED_JOBS = 200
 
 class ProjectBusyError(RuntimeError):
     """The project already has a job running. A 409, not a 400."""
+
+
+class ReviewEditedError(RuntimeError):
+    """Analysing again would replace a review the user has edited."""
 
 
 class JobCancelled(Exception):
@@ -387,37 +393,7 @@ def _write_manifest(project_id: str, manifest: Dict[str, Any]) -> None:
     in that instant left an empty file — and a project with an unreadable
     manifest is a project the dashboard can no longer open.
     """
-    path = os.path.join(project_dir(project_id), "manifest.json")
-    temporary = "%s.%s.tmp" % (path, uuid.uuid4().hex[:8])
-    try:
-        with open(temporary, "w", encoding="utf-8") as fh:
-            json.dump(manifest, fh, indent=2)
-            fh.flush()
-            os.fsync(fh.fileno())
-        _replace(temporary, path)
-    finally:
-        if os.path.exists(temporary):
-            try:
-                os.remove(temporary)
-            except OSError:
-                pass
-
-
-def _replace(source: str, destination: str, attempts: int = 20) -> None:
-    """``os.replace`` that waits out a reader holding the destination open.
-
-    On Windows a file being read — the viewer downloading ``model.glb``, an
-    antivirus scanning a manifest — cannot be replaced until the reader lets
-    go, which is normally a matter of milliseconds.
-    """
-    for attempt in range(attempts):
-        try:
-            os.replace(source, destination)
-            return
-        except PermissionError:
-            if attempt == attempts - 1:
-                raise
-            time.sleep(0.1 * (attempt + 1))
+    write_json(os.path.join(project_dir(project_id), "manifest.json"), manifest)
 
 
 def update_manifest(project_id: str, change: Callable[[Dict[str, Any]], None]) -> Dict[str, Any]:
@@ -427,6 +403,20 @@ def update_manifest(project_id: str, change: Callable[[Dict[str, Any]], None]) -
         change(manifest)
         _write_manifest(project_id, manifest)
         return manifest
+
+
+def _refuse_while_busy(project_id: str, action: str, kinds=("analyse", "generate")) -> None:
+    """Raise if a job is using the files ``action`` would change.
+
+    Call it holding the project's lock. Jobs are registered under the same
+    lock, so none can start between this check and the write it protects.
+    """
+    active = JOBS.active_for(project_id)
+    if active is not None and active.kind in kinds:
+        raise ProjectBusyError(
+            "%s cannot be changed while this project is being %s. Wait for it to "
+            "finish, or cancel it, and try again."
+            % (action, "analysed" if active.kind == "analyse" else "built"))
 
 
 def describe_project(project_id: str) -> Dict[str, Any]:
@@ -449,6 +439,10 @@ def describe_project(project_id: str) -> Dict[str, Any]:
     ]
     active = JOBS.active_for(project_id)
     manifest["active_job"] = active.to_dict() if active else None
+    manifest["review_edited"] = _review_edited(project_id, manifest)
+    previous = _read_json(os.path.join(root, "data", PREVIOUS_REVIEW, "about.json"))
+    manifest["previous_review"] = (
+        {"saved_at": previous.get("saved_at")} if previous else None)
     return manifest
 
 
@@ -539,6 +533,7 @@ def attach_images(project_id: str, uploads: List[tuple]) -> Dict[str, Any]:
     rather than silently skipped, so the UI can tell the user which and why.
     """
     with _manifest_lock(project_id):
+        _refuse_while_busy(project_id, "The photographs", kinds=("analyse",))
         return _attach_images_locked(project_id, uploads)
 
 
@@ -602,7 +597,9 @@ def remove_image(project_id: str, filename: str) -> Dict[str, Any]:
                 os.remove(path)
         manifest["images"] = [i for i in manifest.get("images", []) if i.get("filename") != safe]
 
-    return update_manifest(project_id, change)
+    with _manifest_lock(project_id):
+        _refuse_while_busy(project_id, "The photographs", kinds=("analyse",))
+        return update_manifest(project_id, change)
 
 
 def delete_project(project_id: str) -> None:
@@ -749,7 +746,15 @@ def start_analysis(project_id: str, options: Optional[Dict[str, Any]] = None) ->
         raise ValueError("upload a DXF floor plan first")
     options.setdefault("wall_height", _configured_wall_height())
 
-    job = JOBS.create(project_id, "analyse")
+    # Under the project's lock, so that an edit being saved is finished (and
+    # counted) before the job exists, and none can begin once it does.
+    with _manifest_lock(project_id):
+        if options.get("replace_edits") is not True and _review_edited(
+                project_id, load_manifest(project_id)):
+            raise ReviewEditedError(
+                "You have edited this project's review. Analysing it again starts "
+                "a new review; your edited one is kept and can be restored.")
+        job = JOBS.create(project_id, "analyse")
     thread = threading.Thread(
         target=_run_analysis, args=(job, project_id, options or {}), daemon=True
     )
@@ -947,7 +952,8 @@ def _run_analysis(job: Job, project_id: str, options: Dict[str, Any]) -> None:
             if options.get("single_room"):
                 command.append("--single-room")
 
-            analysis = _run_child(job, command, cwd=DATA_ROOT, timeout=1800)
+            analysis = _run_child(job, command, cwd=DATA_ROOT,
+                                  timeout=limits.VISION_STEP)
             # Exit code 2 means "no usable observations" — a degraded result,
             # not a failure; the shell is still valid and worth reviewing.
             if analysis.returncode not in (0, 2):
@@ -957,10 +963,14 @@ def _run_analysis(job: Job, project_id: str, options: Dict[str, Any]) -> None:
                     job.emit("ANALYSING", line.replace("[VISION] ", ""))
 
         job.check_cancelled()
-        for name in ("geometry.json", "building.json", "scene_graph.json", "review.json"):
+        for name in REVIEW_FILES:
             if not os.path.isfile(os.path.join(work, name)):
                 raise RuntimeError("Analysis finished without writing %s." % name)
-        for name in ("geometry.json", "building.json", "scene_graph.json", "review.json"):
+        with _manifest_lock(project_id):
+            current = load_manifest(project_id)
+            if _review_edited(project_id, current):
+                _keep_previous_review(project_id, current)
+        for name in REVIEW_FILES:
             _promote(os.path.join(work, name), os.path.join(root, "data", name))
 
         def analysed(manifest: Dict[str, Any]) -> None:
@@ -973,6 +983,7 @@ def _run_analysis(job: Job, project_id: str, options: Dict[str, Any]) -> None:
                 key: options[key] for key in ("wall_height", "scale")
                 if options.get(key) is not None
             }
+            manifest.pop("review_edited_at", None)
             # A model built from the previous analysis no longer matches what
             # the review now shows; it stays on disk, but is not "the result".
             manifest.pop("outputs", None)
@@ -1007,29 +1018,133 @@ def _write_empty_review(graph_path, review_path, geometry_path, options) -> None
     config = pipeline.PipelineConfig(wall_height=options.get("wall_height", 3.0))
     result = pipeline.analyse([], geometry, config, log=lambda *a: None)
     result.graph.save(graph_path)
-    with open(review_path, "w", encoding="utf-8") as fh:
-        json.dump(review_mod.build_review(result.graph), fh, indent=2)
+    write_json(review_path, review_mod.build_review(result.graph))
+
+
+# ---------------------------------------------------------------------------
+# Review
+# ---------------------------------------------------------------------------
+
+
+#: What one analysis produces and a review edits. They describe each other —
+#: furniture positions are only meaningful with the walls they were placed
+#: against — so they are kept, replaced and restored together.
+REVIEW_FILES = ("geometry.json", "building.json", "scene_graph.json", "review.json")
+
+#: Where the last edited review goes when an analysis replaces it.
+PREVIOUS_REVIEW = "previous-review"
+
+
+def _read_json(path: str) -> Optional[Dict[str, Any]]:
+    """The object in ``path``, or ``None`` if it is missing or unreadable."""
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            payload = json.load(fh)
+    except (OSError, ValueError):
+        return None
+    return payload if isinstance(payload, dict) else None
+
+
+def _review_edited(project_id: str, manifest: Dict[str, Any]) -> bool:
+    """Whether the current scene holds changes the user made by hand."""
+    if manifest.get("review_edited_at"):
+        return True
+    if "review_edited_at" in manifest or manifest.get("stage") not in ("analysed", "generated"):
+        return False
+    # Edited before the manifest recorded it: the graph remembers its last edit.
+    graph = _read_json(os.path.join(project_dir(project_id), "data", "scene_graph.json"))
+    edits = ((graph or {}).get("diagnostics") or {}).get("user_edits") or {}
+    return bool(edits.get("total_changes"))
+
+
+def _mark_edited(project_id: str) -> None:
+    def change(manifest: Dict[str, Any]) -> None:
+        manifest["review_edited_at"] = time.strftime("%Y-%m-%dT%H:%M:%S")
+
+    update_manifest(project_id, change)
+
+
+def _keep_previous_review(project_id: str, manifest: Dict[str, Any]) -> None:
+    """Copy the current review aside, complete, before anything replaces it.
+
+    Built beside its final name and moved into place, so an interrupted copy
+    never stands where a good one was.
+    """
+    data = os.path.join(project_dir(project_id), "data")
+    kept = os.path.join(data, PREVIOUS_REVIEW)
+    building = kept + ".new"
+    shutil.rmtree(building, ignore_errors=True)
+    os.makedirs(building)
+    for name in REVIEW_FILES:
+        # A project from an early version may lack building.json; the rest of
+        # its review is still worth keeping.
+        if os.path.isfile(os.path.join(data, name)):
+            shutil.copy2(os.path.join(data, name), os.path.join(building, name))
+    write_json(os.path.join(building, "about.json"), {
+        "saved_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
+        "review_edited_at": manifest.get("review_edited_at"),
+        "analysis_options": manifest.get("analysis_options") or {},
+    })
+    if os.path.isdir(kept):
+        shutil.rmtree(kept)
+    _replace(building, kept)
+
+
+def restore_previous_review(project_id: str) -> Dict[str, Any]:
+    """Bring back the review the last analysis replaced; the two change places."""
+    project_id = _safe_project_id(project_id)
+    with _manifest_lock(project_id):
+        manifest = load_manifest(project_id)
+        _refuse_while_busy(project_id, "The review")
+        data = os.path.join(project_dir(project_id), "data")
+        kept = os.path.join(data, PREVIOUS_REVIEW)
+        about = _read_json(os.path.join(kept, "about.json"))
+        if about is None or not os.path.isfile(os.path.join(kept, "scene_graph.json")):
+            raise FileNotFoundError("this project has no earlier review to restore")
+
+        restoring = os.path.join(data, "restoring-review")
+        shutil.rmtree(restoring, ignore_errors=True)
+        shutil.copytree(kept, restoring)
+        try:
+            _keep_previous_review(project_id, manifest)
+            for name in REVIEW_FILES:
+                if os.path.isfile(os.path.join(restoring, name)):
+                    _promote(os.path.join(restoring, name), os.path.join(data, name))
+        finally:
+            shutil.rmtree(restoring, ignore_errors=True)
+
+        def change(manifest: Dict[str, Any]) -> None:
+            manifest["stage"] = "analysed"
+            manifest["analysis_options"] = about.get("analysis_options") or {}
+            manifest["review_edited_at"] = about.get("review_edited_at")
+            manifest.pop("outputs", None)
+
+        update_manifest(project_id, change)
+    return get_review(project_id)
 
 
 def get_review(project_id: str) -> Dict[str, Any]:
-    """Serve the review payload, rebuilding it if it predates the current shape.
+    """Serve the review payload, rebuilding it when it is not the current one.
 
-    ``review.json`` is a cache of ``build_review``. A project analysed before a
-    field was added would otherwise serve a payload the UI cannot render, so a
-    stale one is regenerated from the scene graph rather than returned as-is.
+    ``review.json`` is a cache of ``build_review``; the scene graph is the
+    original. It is rebuilt when it predates a field the UI needs, when it
+    cannot be read, and when it is older than the graph — which is what a
+    crash between saving an edit and refreshing this file leaves behind.
     """
     root = project_dir(_safe_project_id(project_id))
     path = os.path.join(root, "data", "review.json")
-    if not os.path.exists(path):
+    graph_path = os.path.join(root, "data", "scene_graph.json")
+    if not os.path.exists(path) and not os.path.exists(graph_path):
         raise FileNotFoundError("run analysis before requesting the review")
 
-    with open(path, "r", encoding="utf-8") as fh:
-        payload = json.load(fh)
+    payload = _read_json(path)
+    if payload is not None and "vocabulary" in payload:
+        try:
+            if os.path.getmtime(path) >= os.path.getmtime(graph_path):
+                return payload
+        except OSError:
+            return payload
 
-    if "vocabulary" in payload:
-        return payload
-
-    graph_path = os.path.join(root, "data", "scene_graph.json")
     if not os.path.exists(graph_path):
         raise FileNotFoundError("re-run analysis; this project's review is out of date")
 
@@ -1038,13 +1153,24 @@ def get_review(project_id: str) -> Dict[str, Any]:
     from vision.schema import SceneGraph
 
     payload = review_mod.build_review(SceneGraph.load(graph_path))
-    with open(path, "w", encoding="utf-8") as fh:
-        json.dump(payload, fh, indent=2)
+    write_json(path, payload)
     return payload
 
 
 def apply_review_edits(project_id: str, edits: Dict[str, Any]) -> Dict[str, Any]:
-    """Apply the user's review decisions and refresh the review payload."""
+    """Apply the user's review decisions and refresh the review payload.
+
+    Refused while a job is running on the project. An analysis would replace
+    the edit when it finished, and a build has already taken its copy of the
+    scene, so the edit would be missing from the model it seemed to be in.
+    """
+    project_id = _safe_project_id(project_id)
+    with _manifest_lock(project_id):
+        _refuse_while_busy(project_id, "The review")
+        return _apply_review_edits_locked(project_id, edits)
+
+
+def _apply_review_edits_locked(project_id: str, edits: Dict[str, Any]) -> Dict[str, Any]:
     sys.path.insert(0, MODULES_DIR)
     from vision import review as review_mod
     from vision.schema import SceneGraph
@@ -1059,10 +1185,10 @@ def apply_review_edits(project_id: str, edits: Dict[str, Any]) -> Dict[str, Any]
     graph = SceneGraph.load(graph_path)
     updated, report = review_mod.apply_edits(graph, edits)
     updated.save(graph_path)
-
     payload = review_mod.build_review(updated)
-    with open(review_path, "w", encoding="utf-8") as fh:
-        json.dump(payload, fh, indent=2)
+    write_json(review_path, payload)
+    if report.to_dict()["total_changes"]:
+        _mark_edited(project_id)
 
     # Every edit is followed by a deterministic re-check so the user sees the
     # consequences of what they just did, not of what the analysis produced.
@@ -1084,7 +1210,20 @@ def recheck_project(
 
     Cheap enough to call after every edit: the checks are geometric predicates
     over the graph, with no network access and no VLM.
+
+    A report can be asked for at any time; ``apply_corrections`` changes the
+    scene and so, like any other edit, is refused while a job is running.
     """
+    if apply_corrections:
+        project_id = _safe_project_id(project_id)
+        with _manifest_lock(project_id):
+            _refuse_while_busy(project_id, "The review")
+            return _recheck(project_id, True, respect_user_edits)
+    return _recheck(project_id, False, respect_user_edits)
+
+
+def _recheck(project_id: str, apply_corrections: bool,
+             respect_user_edits: bool) -> Dict[str, Any]:
     sys.path.insert(0, MODULES_DIR)
     from vision import recheck as recheck_mod
     from vision.schema import SceneGraph
@@ -1105,9 +1244,9 @@ def recheck_project(
         from vision import review as review_mod
 
         graph.save(graph_path)
-        review_path = os.path.join(root, "data", "review.json")
-        with open(review_path, "w", encoding="utf-8") as fh:
-            json.dump(review_mod.build_review(graph), fh, indent=2)
+        write_json(os.path.join(root, "data", "review.json"),
+                   review_mod.build_review(graph))
+        _mark_edited(project_id)
 
     return report.to_dict()
 
@@ -1144,7 +1283,8 @@ def start_generation(project_id: str, options: Optional[Dict[str, Any]] = None) 
     # Registered before anything is written: a second request for a project
     # that is already building is refused here, and so cannot change the
     # lighting file underneath the build that is reading it.
-    job = JOBS.create(project_id, "generate")
+    with _manifest_lock(project_id):
+        job = JOBS.create(project_id, "generate")
     try:
         if resolved is not None:
             lighting_config.write(resolved, os.path.join(
@@ -1272,7 +1412,8 @@ def _run_generation(job: Job, project_id: str, options: Dict[str, Any]) -> None:
         environment["ARCHX3D_DATA_ROOT"] = work
         environment.pop("ARCHX3D_BASE_DIR", None)
 
-        result = _run_child(job, command, cwd=work, env=environment, timeout=3600)
+        result = _run_child(job, command, cwd=work, env=environment,
+                            timeout=limits.build_limit(video=rendering))
         _save_build_log(root, result)
         if result.returncode != 0:
             raise RuntimeError("The 3D build failed: %s" % _failure_summary(result.stderr))
@@ -1300,13 +1441,26 @@ def _run_generation(job: Job, project_id: str, options: Dict[str, Any]) -> None:
                     pass
         produced.sort(key=DELIVERABLES.index)
 
+        # The model is the deliverable; the video is an extra. One that could
+        # not be made is reported, and does not cost the user the model.
+        video_problem = None
+        if rendering and "walkthrough.mp4" not in produced:
+            about = _read_json(os.path.join(work_output, "walkthrough.json")) or {}
+            video_problem = ("The walkthrough video was not made: %s. The 3D model is "
+                             "complete." % (about.get("reason") or "see the build log"))
+            job.result["video_problem"] = video_problem
+
         def generated(manifest: Dict[str, Any]) -> None:
+            manifest.pop("video_problem", None)
+            if video_problem:
+                manifest["video_problem"] = video_problem
             manifest["stage"] = "generated"
             manifest["outputs"] = produced
             manifest["generated_at"] = time.strftime("%Y-%m-%dT%H:%M:%S")
 
         _finish(job, project_id, "COMPLETED",
-                f"Generation complete ({', '.join(produced)}).", generated)
+                f"Generation complete ({', '.join(produced)})."
+                + (f" {video_problem}" if video_problem else ""), generated)
 
     except Exception as exc:  # noqa: BLE001 - surfaced to the client
         _fail(job, project_id, exc)

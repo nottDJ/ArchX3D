@@ -30,6 +30,7 @@ from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "modules"))
 import credentials  # noqa: E402
+import limits  # noqa: E402
 import project_api  # noqa: E402
 from child_process import child_command  # noqa: E402
 from version import __version__  # noqa: E402
@@ -274,6 +275,8 @@ def upload_images(project_id: str, files: List[UploadFile] = File(...)):
                         else bytes(project_api.MAX_IMAGE_BYTES + 1)))
     try:
         result = project_api.attach_images(project_id, uploads)
+    except project_api.ProjectBusyError as exc:
+        raise _busy(exc)
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
     except ValueError as exc:
@@ -285,9 +288,11 @@ def upload_images(project_id: str, files: List[UploadFile] = File(...)):
 
 
 @app.delete("/api/projects/{project_id}/images/{filename}", tags=["Wizard"])
-async def delete_image(project_id: str, filename: str):
+def delete_image(project_id: str, filename: str):
     try:
         return project_api.remove_image(project_id, filename)
+    except project_api.ProjectBusyError as exc:
+        raise _busy(exc)
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
 
@@ -341,10 +346,18 @@ def delete_project(project_id: str):
 
 
 @app.post("/api/projects/{project_id}/analyse", tags=["Wizard"])
-async def analyse_project(project_id: str, options: Optional[Dict[str, Any]] = Body(default=None)):
-    """Step 3 — run DXF extraction and vision analysis in the background."""
+def analyse_project(project_id: str, options: Optional[Dict[str, Any]] = Body(default=None)):
+    """Step 3 — run DXF extraction and vision analysis in the background.
+
+    A project whose review has been edited answers 409 with ``code``
+    ``review_edited`` unless ``replace_edits`` is true, so the user is asked
+    before their edits are set aside.
+    """
     try:
         job = project_api.start_analysis(project_id, options or {})
+    except project_api.ReviewEditedError as exc:
+        return JSONResponse(status_code=409, content={
+            "detail": str(exc), "code": "review_edited"})
     except project_api.ProjectBusyError as exc:
         raise _busy(exc)
     except FileNotFoundError as exc:
@@ -449,7 +462,7 @@ async def get_job_model(job_id: str):
 
 
 @app.get("/api/projects/{project_id}/review", tags=["Wizard"])
-async def get_review(project_id: str):
+def get_review(project_id: str):
     """Step 3 — everything the validation page renders."""
     try:
         return project_api.get_review(project_id)
@@ -457,11 +470,27 @@ async def get_review(project_id: str):
         raise HTTPException(status_code=404, detail=str(exc))
 
 
+@app.post("/api/projects/{project_id}/review/restore", tags=["Wizard"])
+def restore_review(project_id: str):
+    """Bring back the edited review that the last analysis replaced.
+
+    The current review takes its place, so restoring twice changes nothing.
+    """
+    try:
+        return project_api.restore_previous_review(project_id)
+    except project_api.ProjectBusyError as exc:
+        raise _busy(exc)
+    except (FileNotFoundError, ValueError) as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+
+
 @app.post("/api/projects/{project_id}/edits", tags=["Wizard"])
-async def apply_edits(project_id: str, edits: Dict[str, Any] = Body(...)):
+def apply_edits(project_id: str, edits: Dict[str, Any] = Body(...)):
     """Step 3 — apply the user's corrections before generation."""
     try:
         return project_api.apply_review_edits(project_id, edits)
+    except project_api.ProjectBusyError as exc:
+        raise _busy(exc)
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
     except (ValueError, TypeError, KeyError, AttributeError) as exc:
@@ -471,7 +500,7 @@ async def apply_edits(project_id: str, edits: Dict[str, Any] = Body(...)):
 
 
 @app.post("/api/projects/{project_id}/validate", tags=["Wizard"])
-async def validate_project(
+def validate_project(
     project_id: str, options: Optional[Dict[str, Any]] = Body(default=None)
 ):
     """Step 3 — deterministic re-check of the edited scene graph.
@@ -488,12 +517,14 @@ async def validate_project(
             apply_corrections=bool(options.get("apply_corrections", False)),
             respect_user_edits=bool(options.get("respect_user_edits", True)),
         )
+    except project_api.ProjectBusyError as exc:
+        raise _busy(exc)
     except (FileNotFoundError, ValueError) as exc:
         raise HTTPException(status_code=404, detail=str(exc))
 
 
 @app.post("/api/projects/{project_id}/generate", tags=["Wizard"])
-async def generate_project(project_id: str, options: Optional[Dict[str, Any]] = Body(default=None)):
+def generate_project(project_id: str, options: Optional[Dict[str, Any]] = Body(default=None)):
     """Step 4 — build the Blender scene from the reviewed graph."""
     try:
         job = project_api.start_generation(project_id, options or {})
@@ -736,10 +767,10 @@ def generate_model(file: UploadFile = File(...)):
                 # The writable root: in a frozen build the code root is a
                 # read-only temp directory (see modules/app_paths.py).
                 cwd=DATA_ROOT,
-                timeout=900,       # 15 min hard timeout (Blender renders can be heavy)
+                timeout=limits.build_limit(video=True),
             )
     except subprocess.TimeoutExpired:
-        log.error("Pipeline timed out (>900s)")
+        log.error("Pipeline timed out (>%ss)", limits.build_limit(video=True))
         raise HTTPException(
             status_code=500,
             detail="Pipeline timed out. The model may be too complex.",

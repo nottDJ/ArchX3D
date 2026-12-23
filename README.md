@@ -200,7 +200,8 @@ another name or to another origin, set `ARCHX3D_ALLOWED_HOSTS` and
 - `POST /api/projects/{id}/images` — Attach reference images.
 - `POST /api/projects/{id}/analyse` — Reconstruct the drawing and furnish it. Photographs are sent to Gemini only if images are attached, a key is configured, and the body does not say `{"use_ai": false}`.
 - `GET  /api/projects/{id}/review` — Everything the review step renders.
-- `POST /api/projects/{id}/edits` — Apply the user's corrections.
+- `POST /api/projects/{id}/edits` — Apply the user's corrections. Refused (409) while a job is running.
+- `POST /api/projects/{id}/review/restore` — Bring back the edited review that the last analysis replaced.
 - `POST /api/projects/{id}/validate` — Deterministic re-check of the edited graph (no AI).
 - `POST /api/projects/{id}/generate` — Build the Blender scene from the reviewed graph. Body: `{"lighting": "<preset>"}` (optional), `{"skip_render": false}` to also render the walkthrough video. Builds in a private directory and replaces the project's outputs only on success. `409` if the project is already running a job.
 - `GET  /api/projects/{id}/model.glb` — Download the result.

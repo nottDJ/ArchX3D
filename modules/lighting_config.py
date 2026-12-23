@@ -226,8 +226,9 @@ def room_lamp_power(area_m2: float, scale: float) -> float:
 
 
 def write(settings: Dict[str, Any], path: str) -> None:
-    with open(path, "w", encoding="utf-8") as fh:
-        json.dump(settings, fh, indent=2)
+    from atomic_io import write_json
+
+    write_json(path, settings)
 
 
 def read(path: str) -> Optional[Dict[str, Any]]:

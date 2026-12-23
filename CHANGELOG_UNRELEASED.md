@@ -1,8 +1,9 @@
 # ArchX3D — unreleased changes (target: 2.1.0)
 
 Changes made during the release-readiness work that began on 2026-11-14.
-Nothing here has been committed; it is all in the working tree on `main`.
-The state before this work is preserved as
+It was recorded as the local commit `dcc978c` (`checkpoint/2.1.0`) on
+2026-12-24; work since then is on `develop/2.1-client-ready`, one commit per
+change (see `docs/PROGRESS.md`). The state before this work is preserved as
 `refs/recovery/pre-mission-2026-11-14` and under
 `.git/archx3d-recovery/2026-11-14-pre-mission/` (see `RELEASE_STATUS.md`).
 
@@ -62,6 +63,18 @@ a downgrade to the installer.
   placed elsewhere.
 
 ### Projects and jobs (API)
+
+- Editing a review while its project is being analysed or built is refused
+  with a reason (409). The edit used to be accepted and then overwritten, or
+  left out of the model.
+- Analysing an edited project again asks first, keeps the edited review, and
+  can bring it back (`POST /api/projects/{id}/review/restore`).
+- The scene graph, review and lighting choice are saved whole or not at all.
+- A walkthrough video that fails or runs out of time no longer discards the
+  finished model. It is rendered by a second Blender once the model is out,
+  and the result says why there is no video.
+- Every time limit is in `modules/limits.py`, and a build's limit is computed
+  from its steps'.
 
 - **A web page on another site could drive the local API.** The API has no
   login and trusted anything that reached `127.0.0.1` — which includes every

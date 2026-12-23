@@ -58,13 +58,12 @@ def _run_main(monkeypatch, tmp_path, argv, fake_step):
     monkeypatch.setattr(main, "ensure_data_dirs", lambda: None)
     monkeypatch.setattr(main, "resolve_blender", lambda explicit="": "blender")
     monkeypatch.delenv("ARCHX3D_WALL_HEIGHT", raising=False)
-    monkeypatch.delenv("ARCHX3D_SKIP_RENDER", raising=False)
     # main.py edits os.environ directly; keep that from leaking between tests.
     monkeypatch.setattr(os, "environ", dict(os.environ))
 
     commands = []
 
-    def run_step(command, description, critical=True):
+    def run_step(command, description, critical=True, timeout=None):
         commands.append(list(command))
         return fake_step(command)
 

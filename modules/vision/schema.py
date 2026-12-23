@@ -1056,8 +1056,10 @@ class SceneGraph:
         )
 
     def save(self, path: str) -> None:
-        with open(path, "w", encoding="utf-8") as fh:
-            json.dump(self.to_dict(), fh, indent=2)
+        """Write the graph whole or not at all: it holds the user's review."""
+        from atomic_io import write_json
+
+        write_json(path, self.to_dict())
 
     @staticmethod
     def load(path: str) -> "SceneGraph":

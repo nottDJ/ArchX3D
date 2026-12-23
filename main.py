@@ -34,11 +34,13 @@ import os
 import json
 import argparse
 import logging
+import time
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
 sys.path.insert(0, os.path.join(BASE_DIR, 'modules'))
 from child_process import child_command, quiet_spawn_kwargs  # noqa: E402
+import limits  # noqa: E402
 from app_paths import code_path, data_path, ensure_data_dirs  # noqa: E402
 
 # Code and data are the same directory in a source checkout and different ones
@@ -227,8 +229,8 @@ def engine_statement(*, offline: bool, vision: bool, styling: bool):
     return lines
 
 
-#: Hard limit on one pipeline step, seconds.
-STEP_TIMEOUT = 900
+#: Hard limit on a pipeline step that names no limit of its own, seconds.
+STEP_TIMEOUT = limits.DEFAULT_STEP
 
 
 def validate_glb(glb_path, building_path):
@@ -259,8 +261,9 @@ def validate_glb(glb_path, building_path):
     return (not unreadable), report
 
 
-def run_step(command, description, critical=True):
-    """Execute a pipeline step as a subprocess."""
+def run_step(command, description, critical=True, timeout=None):
+    """Execute a pipeline step as a subprocess, stopped after ``timeout`` seconds."""
+    timeout = timeout or STEP_TIMEOUT
     log.info(f"{'='*50}")
     log.info(f"STEP: {description}")
     log.info(f"CMD:  {' '.join(command) if isinstance(command, list) else command}")
@@ -276,7 +279,7 @@ def run_step(command, description, critical=True):
             # without this a non-ASCII log line from a step raises on Windows.
             encoding="utf-8",
             errors="replace",
-            timeout=STEP_TIMEOUT,  # Blender renders and vision calls can both be slow
+            timeout=timeout,
             # No console window per step in the desktop app; see child_process.
             **quiet_spawn_kwargs(),
         )
@@ -299,7 +302,7 @@ def run_step(command, description, critical=True):
         return False
 
     except subprocess.TimeoutExpired:
-        log.error(f"[TIMEOUT] {description} - TIMED OUT (>{STEP_TIMEOUT}s)")
+        log.error(f"[TIMEOUT] {description} - TIMED OUT (>{timeout}s)")
         if critical:
             sys.exit(1)
         return False
@@ -309,6 +312,46 @@ def run_step(command, description, critical=True):
         if critical:
             sys.exit(1)
         return False
+
+
+def render_walkthrough(blender, frames_dir):
+    """Render and join the walkthrough video. Returns why it failed, or None.
+
+    A second Blender opens the scene the model step saved. Rendering used to
+    happen in the model step itself, after the export: a video that ran past
+    the limit failed that step, and the finished model was discarded with it.
+
+    Never fatal, and never partial — frames from a render that was stopped
+    halfway would join into a film that ends in the middle of the building.
+    """
+    scene = os.path.join(OUTPUT_DIR, "scene.blend")
+    if not os.path.isfile(scene):
+        return "the Blender scene it is rendered from was not saved"
+    video = os.path.join(OUTPUT_DIR, "walkthrough.mp4")
+    started = time.monotonic()
+    os.environ["ARCHX3D_RENDER_FRAMES"] = "1"
+    try:
+        rendered = run_step(
+            [blender, "--background", scene, "--python-exit-code", "1",
+             "--python", os.path.join(MODULES_DIR, "blender_generator.py")],
+            "Step 4: Walkthrough Rendering", critical=False, timeout=limits.VIDEO_STEP)
+    finally:
+        os.environ.pop("ARCHX3D_RENDER_FRAMES", None)
+    if not rendered:
+        import shutil
+        shutil.rmtree(frames_dir, ignore_errors=True)
+        if time.monotonic() - started >= limits.VIDEO_STEP:
+            return ("rendering it took longer than the %d minutes allowed"
+                    % (limits.VIDEO_STEP // 60))
+        return "Blender could not render its frames"
+    if not (os.path.isdir(frames_dir) and os.listdir(frames_dir)):
+        return "Blender rendered no frames"
+    stitched = run_step(
+        child_command(os.path.join(MODULES_DIR, "video_stitcher.py")),
+        "Step 4: Video Stitching", critical=False, timeout=limits.STITCH_STEP)
+    if not stitched or not os.path.isfile(video):
+        return "its frames could not be joined into a video"
+    return None
 
 
 def main():
@@ -654,7 +697,8 @@ def main():
             cmd_vision.append("--include-uncertain")
 
         # Non-critical: a vision failure still yields a correct shell.
-        run_step(cmd_vision, "Step 2: Scene Analysis (vision)", critical=False)
+        run_step(cmd_vision, "Step 2: Scene Analysis (vision)", critical=False,
+                 timeout=limits.VISION_STEP)
 
         if os.path.exists(scene_graph_json):
             _log_scene_graph_summary(scene_graph_json)
@@ -744,19 +788,13 @@ def main():
         "--python",
         os.path.join(MODULES_DIR, "blender_generator.py")
     ]
-    # --skip-render previously only skipped video stitching, so Blender still
-    # rendered every frame. Pass the intent through so it is honoured.
-    if args.skip_render:
-        os.environ["ARCHX3D_SKIP_RENDER"] = "1"
-    else:
-        os.environ.pop("ARCHX3D_SKIP_RENDER", None)
-
     # Everything this step is about to write is removed first. A leftover
     # model.glb from an earlier run is otherwise indistinguishable from this
     # run's result — the one-shot API would serve the previous drawing's model
     # — and leftover frames would be stitched into this run's video.
     output_glb = os.path.join(OUTPUT_DIR, "model.glb")
-    for name in ("model.glb", "scene.blend", "glb_validation.json", "walkthrough.mp4"):
+    for name in ("model.glb", "scene.blend", "glb_validation.json", "walkthrough.mp4",
+                 "walkthrough.json"):
         stale = os.path.join(OUTPUT_DIR, name)
         if os.path.isfile(stale):
             os.remove(stale)
@@ -765,7 +803,8 @@ def main():
         import shutil
         shutil.rmtree(frames_dir, ignore_errors=True)
 
-    run_step(cmd_blender, "Step 3: Blender 3D Generation & Export")
+    run_step(cmd_blender, "Step 3: Blender 3D Generation & Export",
+             timeout=limits.MODEL_STEP)
 
     if config.get("export", {}).get("glb", True):
         if not os.path.isfile(output_glb):
@@ -790,18 +829,16 @@ def main():
                       "output/glb_validation.json. The file is kept for inspection.")
 
     # =========================================================================
-    # STEP 4: Video Stitching (optional)
+    # STEP 4: Walkthrough video (optional)
     # =========================================================================
     if not args.skip_render:
-        if os.path.exists(frames_dir) and os.listdir(frames_dir):
-            cmd_stitcher = child_command(
-                os.path.join(MODULES_DIR, "video_stitcher.py")
-            )
-            run_step(cmd_stitcher, "Step 4: Video Stitching", critical=False)
-        else:
-            log.warning("No rendered frames found. Skipping video stitching.")
+        problem = render_walkthrough(blender, frames_dir)
+        if problem:
+            log.warning("No walkthrough video: %s. The 3D model is complete.", problem)
+        with open(os.path.join(OUTPUT_DIR, "walkthrough.json"), "w", encoding="utf-8") as fh:
+            json.dump({"made": problem is None, "reason": problem}, fh, indent=2)
     else:
-        log.info("Step 4: Video Stitching — SKIPPED (--skip-render)")
+        log.info("Step 4: Walkthrough video — SKIPPED (--skip-render)")
 
     # =========================================================================
     # STEP 5: Reconstruction Evaluation (optional)

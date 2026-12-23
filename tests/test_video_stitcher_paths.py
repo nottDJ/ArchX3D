@@ -70,9 +70,11 @@ class TestStitcherResolvesAgainstTheDataRoot:
         states the distinction explicitly.
         """
         module, _ = stitcher
-        code_root = os.path.dirname(MODULES)
-        assert not module.FRAMES_DIR.startswith(code_root)
-        assert not module.VIDEO_OUTPUT_PATH.startswith(code_root)
+        # The code root's own output/, not "anywhere under the code root": the
+        # temporary data root may itself sit inside the checkout.
+        code_output = os.path.join(os.path.dirname(MODULES), "output")
+        assert not module.FRAMES_DIR.startswith(code_output)
+        assert not module.VIDEO_OUTPUT_PATH.startswith(code_output)
 
     def test_the_frames_a_render_just_wrote_are_the_ones_found(self, stitcher):
         """End of the real failure: frames written by the pipeline are seen.

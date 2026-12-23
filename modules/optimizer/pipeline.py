@@ -61,11 +61,6 @@ from .optimizer import ExecutionResult
 #: own. Output is captured through pipes, so there is nothing for it to show.
 _NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 
-#: Environment variable the generator reads to skip its frame-rendering loop.
-#: Every optimisation cycle sets it: the walkthrough animation is a deliverable
-#: and has nothing to do with scoring.
-SKIP_FRAMES = "ARCHX3D_SKIP_RENDER"
-
 
 @dataclass
 class PipelineExecutor:
@@ -198,7 +193,6 @@ class PipelineExecutor:
 
         script = os.path.join(_modules_dir(), "blender_generator.py")
         environment = dict(os.environ)
-        environment[SKIP_FRAMES] = "1"
         # The generator resolves its paths from its own location, so it is
         # pointed at the working tree by running it with that as the CWD.
         environment["ARCHX3D_BASE_DIR"] = self.work_dir

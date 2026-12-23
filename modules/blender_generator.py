@@ -1010,6 +1010,12 @@ def render_previews(graph, config):
 # ---------------------------------------------------------------------------
 
 def main():
+    # The walkthrough is rendered by a second Blender, which main.py starts on
+    # the scene.blend this script saved once the model itself is safely out.
+    if os.environ.get("ARCHX3D_RENDER_FRAMES") == "1":
+        render_frames(load_config())
+        return
+
     print("=" * 60)
     print("  ArchX3D — Blender 3D Generator")
     print("=" * 60)
@@ -1098,13 +1104,6 @@ def main():
     # viewpoint, for `vision.similarity` to score. Rendered here, in the
     # process that just built the scene, rather than by reloading the .blend.
     render_previews(graph, config)
-
-    # Render frames for video. `main.py --skip-render` sets this so the
-    # expensive frame loop is skipped when only the GLB is wanted.
-    if os.environ.get("ARCHX3D_SKIP_RENDER") == "1":
-        print("[RENDER] Frame rendering skipped (ARCHX3D_SKIP_RENDER=1)")
-    else:
-        render_frames(config)
 
     print("=" * 60)
     print("  ArchX3D — Generation Complete!")
