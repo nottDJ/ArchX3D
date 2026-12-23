@@ -1,138 +1,77 @@
 # ArchX3D — release status
 
-**Target version:** 2.1.0  **Last updated:** 2026-11-15 (third checkpoint)
+**Target version:** 2.1.0  **Last updated:** 2026-12-24
 
 **Classification: RELEASE CANDIDATE.**
-The mandatory functionality passes with evidence, the installer is built from
-this source, and the frozen backend and the release desktop shell were run end
-to end. It is **not RELEASE READY**: the installer's install / upgrade /
-uninstall lifecycle needs administrator approval and has not been run. That is
-one scripted step for the owner (see "Needs the owner"); the remaining known
-issues are listed below.
+The whole journey passes in the packaged app on the development machine. It is
+**not RELEASE READY** until a person has run the installer: installing needs
+administrator approval, and no clean Windows machine was available. See "Needs
+the owner".
 
 Labels: NOT READY · DEMO READY · RELEASE CANDIDATE · RELEASE READY.
-**Measured** = produced by running the thing in this work period.
-**Inherited** = from `info.md` (earlier sessions), not re-measured.
+Everything below was measured on 2026-12-24 unless it says otherwise.
 
-Nothing has been committed or pushed. Everything is in the working tree on
-`main`. `CHANGELOG_UNRELEASED.md` says what changed and why.
-
----
+Work is committed locally on `develop/2.1-client-ready`, on top of the
+checkpoint `dcc978c` (`checkpoint/2.1.0`). Nothing has been pushed.
+`CHANGELOG_UNRELEASED.md` says what changed; `docs/PROGRESS.md` how it went.
 
 ## The artefact
 
 | | |
 |---|---|
 | Installer | `desktop\src-tauri\target\release\bundle\nsis\ArchX3D_2.1.0_x64-setup.exe` |
-| Size | 108,600,460 bytes (103.6 MB) |
-| SHA-256 | `3fe96044d9aac70a8713924e0181645956ad61c5f54016fd531e5343703c23b1` |
-| Built | 2026-11-15, by `desktop\build.ps1` from the working tree described here |
+| Size | 108,659,152 bytes |
+| SHA-256 | `8425a06694fdad2e3fed802e25f7c9cacb0a83ce9e206baded7507f967991373` |
+| Built | 2026-12-24, by `desktop\build.ps1`, from commit `ff610c2` |
 | Signed | No — SmartScreen will warn on first run |
 
-## Recovery point
+An installer dated 16 November or earlier predates this work. Do not ship it.
 
-Taken before any change, without touching the working tree or any branch:
+## Test results
 
-- `refs/recovery/pre-mission-2026-11-14` → commit `e629d639` (`git stash
-  create`; not on any branch).
-- `.git/archx3d-recovery/2026-11-14-pre-mission/`: `tracked-changes.patch`
-  (verified to reverse-apply), `untracked-files.tar.gz`, `git-status.txt`,
-  `HEAD.txt` (`5f8e8b8`).
+| Check | Result |
+|---|---|
+| Python suite (without real Blender) | 1,859 passed, 5 skipped |
+| Real-Blender integration | 9 passed (Blender 5.3) |
+| Web tests, type check | 232 passed, clean |
+| Reconstruction corpus | 79 drawings, table below |
+| Furniture layout, 29 sample plans | 0 blocked doors, 0 pieces in walls, 0 wall items on the floor |
+| Packaged app, driven through its own window | 16 of 16 checks, with a small and a two-storey drawing |
+| Packaged app, repeated launches | 5 of 5, each started inside a block of reserved ports; a project reopened 16 of 16 times while forced into the block 134 times in a minute |
 
----
-
-## Test results (measured, final tree)
-
-| Suite | Result | At start |
-|---|---|---|
-| `python -m pytest tests/ -q` | **1775 passed, 14 skipped** | 1712 / 14 |
-| Real-Blender integration (`ARCHX3D_RENDER_INTEGRATION=1`) | **9 passed** (Blender 5.3) | — |
-| `npm run typecheck` | clean | clean |
-| `npm test` | **212 passed** | 187 |
-| `npm run build` | clean, 10 static routes (Next 15.5.29) | clean |
-| `cargo check` | OK (archx3d-desktop 2.1.0) | OK |
-| Corpus accuracy | improved — table below | — |
-| Frozen backend, whole workflow over HTTP | passed | — |
-| Release desktop shell, driven through its WebView | 12/12 checks | — |
-| Web wizard, real browser + real Blender | passed, 0 JS exceptions | — |
-| Web viewer, real GPU | 15/15 checks, 0 JS exceptions | — |
+**The packaged app** was run in place with its data and browser profile
+redirected: dashboard → new project → DXF → review → an edit → real Blender
+build → result → GLB download → viewer → reopen → close (nothing left running)
+→ relaunch with the project still listed.
 
 ### Reconstruction accuracy against ground truth
 
-`tools/corpus/evaluate.py`, 79 drawings with truth, before → after recovering
-rooms the walls bound but do not close:
-
-| Metric | Before | After |
+| Metric | Checkpoint | Now |
 |---|---|---|
-| Room recall | 0.869 | **0.948** |
-| Room-count accuracy | 0.840 | **0.879** |
-| Footprint IoU, median | 0.9925 | **0.9948** |
-| Room-area error, median | 0.075 | 0.078 (slightly worse) |
-| Door precision / recall | 0.989 / 0.900 | unchanged |
-| Window precision / recall | 0.997 / 0.880 | unchanged |
-| Building + storey count correct | 0.959 | unchanged |
-| Unit detection | 1.000 | unchanged |
+| Door precision / recall | 0.989 / 0.900 | **0.997 / 0.943** |
+| Window precision / recall | 0.997 / 0.880 | **1.000 / 0.923** |
+| Room recall | 0.948 | 0.954 |
+| Footprint IoU, median | 0.9948 | 0.9955 |
+| Building and storey count correct | 0.959 | 1.000 |
+| Unit detection | 1.000 | 1.000 |
 
-Room recall by dataset: ResPlan 0.863 → 0.972; composed sites 0.756 → 0.922
-(footprint IoU 0.850 → 0.984); buildingSMART 0.917 → 0.947. Test floors were
-raised to just under the new figures; `docs/CORPUS_REPORT.md` and
-`tests/corpus/results.json` were regenerated by the tool.
+One drawing scores worse and its truth file is probably wrong; see
+`tests/corpus/README.md`.
 
-### Desktop (measured, without installing)
+### Viewer speed, walking, 1400 × 900
 
-**Frozen backend** (`desktop\dist\archx3d-backend\archx3d-backend.exe`, empty
-data folder, no API key): reports 2.1.0; starts in 1.7 s; reconstructs the
-two-storey drawing (22 rooms); a second concurrent build is refused (409);
-builds with real Blender through its `--child` self-invocation in 13.9 s;
-GLB validates; a build cancelled mid-render leaves no Blender running, the
-previous model still served, and no work directory; rename persists; a
-foreign-origin delete is refused (403); nothing left running after stop.
+| Graphics | Before | Now |
+|---|---|---|
+| AMD integrated | 18–21 fps | 45 fps |
+| NVIDIA GTX 1650 (now chosen by the app) | not used | about 200 fps |
 
-**Release shell** (`target\release\archx3d-desktop.exe`, data and WebView
-profile redirected to scratch): window up in 2–3 s; backend on a private port
-with the API address injected into the page; Blender found and passed down;
-wizard run through the real UI (upload → continue without images → review
-says AI disabled → generate, 9.2 s); result page shows the save folder;
-viewer loads the model (209 meshes), walk mode at eye height, WASD moves,
-orbit rotates; **no console window appeared** during two builds (1,749
-samples at 10 Hz); killing the shell alone takes the backend with it;
-**relaunching lists the project and opens its model**, with the viewer mode
-remembered. 0 JS exceptions.
-
-**Not done:** install, upgrade over 2.0.0, Start-menu launch, uninstall,
-reinstall. These need UAC.
-
-### Web workflow and viewer (measured)
-
-Two-storey hand-drafted drawing, real browser, real Blender, no API key.
-Wizard end to end in 20 s. Viewer: spawn inside at eye height; not falling;
-WASD moves; a wall holds the camera; no fall in 10 s of walking including out
-through the building's open side; orbit rotate / zoom / pan; shortcuts work
-after toolbar clicks; lighting presets; re-entering walk lands inside.
-
-**Walk-mode black screen (G5): not reproduced** — and the three things found
-in its neighbourhood were fixed and re-verified: the main hall had no floor,
-exterior doors dropped the camera into a void, and outside was black.
-
-### Rendering (inspected by eye)
-
-Walkthrough frames before/after the colour and sky fix; stills of the
-apartment under daylight, overcast, golden hour and night: each distinct,
-none washed out, none black.
-
-### Performance (measured; an installer build was compiling alongside, so
-these are upper bounds)
+### Build times (November, not re-measured)
 
 | Plan | Walls / rooms | Reconstruct | Furnish | Blender + GLB | Total | GLB |
 |---|---|---|---|---|---|---|
 | Small (apartment) | 9 / 6 | ~1 s | ~1 s | ~5 s | 7.8 s | 0.3 MB |
 | Medium (two-storey house) | 56 / 22 | ~2 s | ~5 s | ~5 s | 12.4 s | 0.9 MB |
 | Large (clinic) | 602 / 260 | ~10 s | ~24 s | ~50 s | 84 s | 7.0 MB |
-
-Reconstruction over the 79-drawing corpus: median 0.12 s, 90th percentile
-0.46 s, maximum 12.6 s. Viewer: 44–52 fps on the medium model (real GPU).
-Furnishing is the least efficient stage per room (pure-Python placement
-scoring); not optimised, since no supported size is slow enough to need it.
 
 ### Security (measured)
 
@@ -152,53 +91,25 @@ scoring); not optimised, since no supported size is slow enough to need it.
 
 ---
 
-## Acceptance criteria
-
-| Area | Verdict | Evidence |
-|---|---|---|
-| DXF ingestion | Pass (inherited + re-run) | 105 drawings + 30 adversarial without a crash (2026-09-30); reader unchanged; 79 corpus drawings re-ran cleanly today. |
-| Reconstruction | **Pass, measured** | Corpus table; 562 engine tests. |
-| Multi-storey | Pass, narrow | Real two-storey drawing: elevation bands verified by the GLB validator and seen in the viewer; 5 corpus multi-storey drawings pass structure checks. |
-| Openings | Pass, measured | Corpus: doors 0.989 / 0.900, windows 0.997 / 0.880. |
-| Rooms | **Pass, measured** | Recall 0.948; valid polygons enforced by validation. Typing of unlabelled rooms is heuristic. |
-| Blender | **Pass, measured** | Real builds via CLI, wizard, frozen backend and desktop shell; 9 integration tests; crash → failure; no stale outputs. |
-| Furnishing | Pass, partly audited | Deterministic; 0 overlaps and 0 out-of-room pieces on two drawings (tested). Door clearance not audited. |
-| Offline | **Pass, measured** | Whole workflow with no key, in browser, frozen backend and desktop shell. |
-| AI | Pass (gate); API not exercised | 7 tests for the consent gate; UI discloses before upload. No Gemini call made in this period. |
-| GLB | **Pass, measured** | Validator OK on every build; loads in the viewer. |
-| Orbit | **Pass, measured** | Viewer checks, web and desktop. |
-| Walk, no black screen | **Pass, measured** | Viewer checks, web and desktop; one real drawing. Mouse look under pointer lock not machine-verifiable. |
-| API | **Pass, measured** | 44 integrity tests; live runs. |
-| Persistence | **Pass, measured** | Server restarts and a desktop-shell relaunch: project, name, last-job outcome and model all there. |
-| Desktop | **Partly** | Installer built; backend and shell verified. **Lifecycle not run (UAC).** |
-| Security | Pass with one open item | See above; Python dependency audit not run. |
-| Performance | Pass, measured | Table above. |
-| Documentation | Pass | `docs/USER_GUIDE.md`, `docs/RELEASING.md`, README, engine doc, corpus report. |
-| Testing | **Pass, measured** | Table above. |
-
----
-
 ## Needs the owner
 
-1. **Run the installer lifecycle check** — from an *elevated* PowerShell:
+1. **Run the installer check**, from an *elevated* PowerShell:
 
    ```powershell
    powershell -ExecutionPolicy Bypass -File .\desktop\verify-install.ps1
    ```
 
-   It installs 2.1.0 silently over the installed 2.0.0, starts the installed
-   app and asks its backend for its version, Blender and project list, checks
-   nothing is left running, uninstalls, checks your projects are still on
-   disk, installs again, and writes `desktop\verify-install-report.txt`. Your
-   projects are counted before and after each step and never modified. (Not
-   tested elevated: it parses, and the registry key, fields and Start-menu
-   path it reads were confirmed on this machine.) Then build one model and
-   walk through it in the installed app — `docs/RELEASING.md` §5, steps 4, 5
-   and 10. If that passes, the classification becomes RELEASE READY.
-2. **Approve committing** (nothing has been committed).
-3. **Version:** 2.1.0 was chosen because 2.0.0 is already built and installed;
-   the brief said "v1.0". Say if you want a different number.
-4. **Repo hygiene** — proposal below; nothing was removed.
+   It installs over the installed version, starts the app, uninstalls, checks
+   your projects are still on disk, installs again and writes
+   `desktop\verify-install-report.txt`. The script itself has never been run
+   elevated. Then do steps 4, 5 and 10 of `docs/RELEASING.md` §5 by hand.
+2. **Try it on a clean Windows PC** (or Windows Sandbox) with Blender installed.
+3. **Drag a DXF from Explorer onto the app.** The setting that blocked it is
+   fixed, but a real Explorer drag was not exercised.
+4. **Try real client drawings**, and a DWG with a converter installed.
+5. **Decide on the Gemini fix.** Command-line builds can send sample
+   photographs or drawing data to Gemini when an API key is set. Use
+   `--offline` for client drawings until it is fixed. The app asks first.
 
 ### Something my testing did that you should know about
 
@@ -236,53 +147,23 @@ is the owner's decision and was not considered here.
 
 ## Known bugs and limitations
 
-- **Installer lifecycle unverified** (above). Installer is unsigned; no
-  auto-update.
-- Untrimmed crossing double-line walls are refused (unchanged).
+- **Installing, upgrading and uninstalling are unverified** (above). The
+  installer is unsigned; there is no auto-update.
+- **Blender must be installed separately.** Without it, upload and review work
+  and generation explains what is missing.
+- Where a VPN or virtual networking reserves local ports, one request can fail
+  in the second before the app steps over them. Failed requests can be
+  repeated; unapplied edits are kept.
+- The GLB carries flat colours, not image textures. Wood grain and weave are
+  procedural and appear only in the Blender scene and video.
+- The viewer draws glass as plain transparency, without refraction.
+- Doors and windows are still missed in some drawings (about 6 % and 8 % on the
+  corpus), mostly cavity-wall BIM exports and contradictory line work. The
+  review step cannot add or correct doors and windows yet.
+- Room types of unlabelled rooms are guesses and can be wrong.
+- Storey heights are assumed (3 m) unless stated or set; roofs are flat; stairs
+  are not modelled.
+- A very small bathroom may have no room for its fittings clear of the door.
 - DWG conversion has never run against a real ODA/LibreDWG converter.
-- A break wider than 3 m in a room's walls still loses the room and its
-  floor; the viewer's ground catches the camera there.
-- Unlabelled rooms are typed by heuristics and can be wrong (the recovered
-  hall was typed "kitchen").
-- Beds are placed in corners, so most bedrooms get one bedside table.
-- One appliance rendered pure white in the viewer; not investigated.
-- Storey heights are assumed (3 m) unless the drawing states levels; roofs
-  are flat slabs; stairs are not modelled.
-- Viewer checks ran on one real drawing; mouse look was not machine-verified.
+- Mouse look under pointer lock was not machine-verified.
 - Python dependency audit not run; one build-time npm advisory open.
-- ~80 MB of generated files are tracked in git (proposal above).
-
-## Files changed in this work period
-
-Python: `server.py`, `main.py`, `config.json`, `modules/project_api.py`,
-`modules/child_process.py`, `modules/version.py` (new),
-`modules/blender_generator.py`, `modules/blender/lighting.py`,
-`modules/video_stitcher.py`, `modules/render/renderer.py`,
-`modules/optimizer/pipeline.py`, `modules/cad/dwg.py`,
-`modules/recon/{topology,structure,pipeline,ir,validate}.py`,
-`modules/vision/relations.py`, `modules/furnish/furnisher.py`.
-Desktop: `desktop/archx3d-backend.spec`, `desktop/build.ps1`,
-`desktop/verify-install.ps1` (new), `desktop/src-tauri/Cargo.toml`,
-`desktop/src-tauri/tauri.conf.json`, `.gitignore`.
-Web: `web/package.json`, `web/package-lock.json`, `web/app/new/page.tsx`,
-`web/lib/{wizard,generation,projects,projectIndex}.ts`,
-`web/lib/viewer/{collider,sky}.ts` (`sky.ts` new), `web/hooks/useJobStream.ts`,
-`web/components/wizard/{Wizard,ReviewStep}.tsx`,
-`web/components/projects/ProjectCard.tsx`,
-`web/components/shell/CommandMenu.tsx`,
-`web/components/generate/GenerationDashboard.tsx`,
-`web/components/viewer/{ViewerPageClient,Viewer,Scene,Lighting,CollisionManager,RoomNavigator,Backdrop}.tsx`
-(`Backdrop.tsx` new).
-Tests: `tests/test_api_integrity.py`, `tests/test_version.py`,
-`tests/test_furnish_layout.py` (all new), `tests/test_recon_rooms.py`,
-`tests/test_corpus_metrics.py`, `tests/conftest.py`,
-`tests/test_pipeline_integrity.py`, `tests/test_input_hardening.py`,
-`web/tests/jobs.test.cjs` (new), `web/tests/walk.test.cjs`.
-Generated by the project's own tool: `docs/CORPUS_REPORT.md`,
-`tests/corpus/results.json`.
-Docs: `README.md`, `docs/RECONSTRUCTION.md`, `docs/DESKTOP.md`,
-`docs/USER_GUIDE.md`, `docs/RELEASING.md`, `RELEASE_STATUS.md`,
-`CHANGELOG_UNRELEASED.md` (last four new).
-
-Files in `git status` not listed here were already modified before this work
-began and are covered by the recovery point.

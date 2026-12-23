@@ -198,7 +198,7 @@ another name or to another origin, set `ARCHX3D_ALLOWED_HOSTS` and
 - `PATCH /api/projects/{id}` — Rename (`{"name": "..."}`); stored with the project.
 - `DELETE /api/projects/{id}` — Delete the project's folder. `409` while it has a job running.
 - `POST /api/projects/{id}/images` — Attach reference images.
-- `POST /api/projects/{id}/analyse` — Reconstruct the drawing and furnish it. Photographs are sent to Gemini only if images are attached, a key is configured, and the body does not say `{"use_ai": false}`.
+- `POST /api/projects/{id}/analyse` — Reconstruct the drawing and furnish it. Photographs are sent to Gemini only if images are attached, a key is configured, and the body does not say `{"use_ai": false}`. Refused (409, `review_edited`) when it would replace an edited review, unless the body has `"replace_edits": true`; the replaced review is kept and can be restored.
 - `GET  /api/projects/{id}/review` — Everything the review step renders.
 - `POST /api/projects/{id}/edits` — Apply the user's corrections. Refused (409) while a job is running.
 - `POST /api/projects/{id}/review/restore` — Bring back the edited review that the last analysis replaced.

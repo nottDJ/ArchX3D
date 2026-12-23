@@ -8,27 +8,37 @@ which is never modified. Nothing is pushed.
 
 | Milestone | State | Evidence |
 |---|---|---|
-| M0 Baseline | Done | 1,775 Python, 212 web and 9 real-Blender tests pass on the checkpoint; type check clean |
-| M1 No lost work | Done | `tests/test_no_lost_work.py` (18 of its 20 tests failed before the fix); real builds with a finished video and with one stopped by the time limit |
-| M2 No dead ends | In progress | Interface audit complete: 35 findings, listed below |
-| M3 Geometry | In progress | Separate worktree, branch `work/geometry-recall` |
-| M4 3D quality | Not started | |
-| M5 Desktop release | Not started | The existing 16 November installer predates all of this |
+| M0 Baseline | Done | 1,775 Python, 212 web and 9 real-Blender tests on the checkpoint |
+| M1 No lost work | Done | `tests/test_no_lost_work.py`; real builds, including one stopped by the time limit |
+| M2 No dead ends | Done | 35 interface findings worked through; two browser journeys with failures injected |
+| M3 Geometry | Done | Door recall 0.900 → 0.943, window recall 0.880 → 0.923, precision up; `tests/test_recon_recall.py` |
+| M4 3D quality | Done | 29 plans audited; rooms inspected by eye; viewer 18 → 45 fps on integrated graphics |
+| M5 Desktop release | Waiting for a person | Installer rebuilt; packaged app passes the journey; **never installed** |
 
-## M2 findings still open
+Current results and limitations are in `RELEASE_STATUS.md`.
 
-Blocker: unreadable "Generate 3D model" button.
-High: failed Apply erases edits; furniture material and colour edits look
-ignored; pasted objects and added lights invisible until Apply; result page
-cannot be reopened; drag and drop in the installed app (to be checked); review
-plan unreadable in the light theme; hidden projects cannot be shown again;
-"New" does nothing inside the wizard; edits can carry into another project;
-false "will be empty" label; polling stops after one error.
-Medium and low findings are tracked as they are taken up.
+## Worth knowing
 
-## Seen, for M4
+- **The release shell can run an old backend.** `target/release/backend` is
+  only copied when Cargo reruns its build script; in December it was still
+  November's, so checks "of the packaged app" were checking the wrong code.
+  `build.ps1` now refreshes it. The installer itself was always packed from
+  `desktop/dist`.
+- Look at pictures, not only at checks: the stale backend, furniture on the
+  floor and lamps washing rooms out all passed every automated check.
+- This computer has ports 61836-63811 reserved, probably by Cloudflare WARP or
+  Hyper-V networking. Error 10013 from anything local is that, not a bug in the
+  code that reports it. The app and the tests step over it
+  (`modules/local_ports.py`).
+- Testing the shell without touching the installed app's data needs both `LOCALAPPDATA` and
+  `WEBVIEW2_USER_DATA_FOLDER` (see `docs/RELEASING.md` §4).
 
-- Wood grain on floors and wardrobes is blotchy and far too large.
+## Left for later
+
+- Compare: the two viewers share their settings.
+- Per-frame Blender "Saved:" lines clutter the build log of a video.
+- Doors and windows cannot be added or corrected in the review step.
+- Image textures in the GLB.
 
 ## Deferred by the owner
 
