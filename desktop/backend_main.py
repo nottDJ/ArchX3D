@@ -95,6 +95,13 @@ def _serve(root: str) -> int:
 
     import server  # noqa: F401  (imported for its `app`)
 
+    # A VPN's reserved ports would stop the event loop from starting, and later
+    # stop the window from reaching this server; see modules/local_ports.py.
+    import local_ports
+
+    local_ports.step_over_reserved()
+    local_ports.keep_clear()
+
     uvicorn.run(server.app, host=host, port=port, log_level="info")
     return 0
 

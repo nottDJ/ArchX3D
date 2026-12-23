@@ -39,6 +39,21 @@ a downgrade to the installer.
   sixteenth has no pose for one clear of its door and window.
 - Furniture is coloured by kind instead of uniformly grey, appliances and
   bathroom fittings have their own shapes, and wood grain runs along the plank.
+- **Walking was slow, and the app used the wrong graphics chip.** One window
+  pane made the viewer draw the scene twice a frame. Glass and special finishes
+  are now drawn plainly, eight lamps are lit at a time, and the desktop app asks
+  for the faster chip: 18 → 45 fps on integrated graphics, about 200 on a
+  GTX 1650. The downloaded GLB keeps its full finishes.
+- The viewer names the room you are in by storey and outline, lists rooms by
+  level, and jumps to where a room can best be seen.
+- **The desktop app sometimes would not start** ("ArchX3D could not start").
+  A VPN or virtual networking can reserve a long run of the ports Windows gives
+  out in order, and every local connection fails while the counter is inside
+  it; here that was one launch in eight. The app steps over such a run when it
+  starts and while it is open (`modules/local_ports.py`), restarts a backend
+  that stops early, and shows the backend's own error if it cannot.
+- Links that open a new tab did nothing in the desktop app; they open in the
+  browser.
 - Viewer: lamps no longer wash rooms out, the whole building is in view when
   it opens, and highlighting a room no longer fades shared materials elsewhere.
 

@@ -48,6 +48,8 @@ hiddenimports = [
     "lighting_config",
     # Time limits and whole-file writes, shared by the server and main.py.
     "limits", "atomic_io",
+    # Steps over ports reserved by a VPN; imported when the server starts.
+    "local_ports",
     # uvicorn resolves its implementation classes by string name at runtime.
     "uvicorn.logging", "uvicorn.loops", "uvicorn.loops.auto",
     "uvicorn.protocols", "uvicorn.protocols.http", "uvicorn.protocols.http.auto",

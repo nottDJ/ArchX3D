@@ -61,7 +61,14 @@ pub fn run() {
     prefer_fast_graphics();
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_opener::init())
+        // Without its own click handler: that catches links in the page and asks
+        // for them through a permission this app does not grant, so they went
+        // nowhere. `on_new_window` below opens them instead.
+        .plugin(
+            tauri_plugin_opener::Builder::new()
+                .open_js_links_on_click(false)
+                .build(),
+        )
         .invoke_handler(tauri::generate_handler![environment])
         .setup(|app| {
             let resource_dir = app

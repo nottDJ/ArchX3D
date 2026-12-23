@@ -16,7 +16,8 @@ use std::io::{BufRead, BufReader};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::Mutex;
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 #[cfg(windows)]
@@ -41,14 +42,51 @@ pub struct Backend {
     pub base_url: String,
 }
 
+/// How many times to start the backend when it exits before it is ready.
+///
+/// Its port is reserved, released and then taken by the backend a second
+/// later, and another program can have it by then. A new port settles that.
+const START_ATTEMPTS: u32 = 3;
+
+/// The last lines the backend printed, for the message shown if it dies.
+type Tail = Arc<Mutex<VecDeque<String>>>;
+const TAIL_LINES: usize = 6;
+
+/// Why one attempt failed, and whether another is worth making.
+struct StartError {
+    message: String,
+    retry: bool,
+}
+
+impl From<String> for StartError {
+    fn from(message: String) -> Self {
+        StartError { message, retry: false }
+    }
+}
+
 impl Backend {
+    /// Start the backend, trying again if it stops before it is ready.
+    pub fn start(resource_dir: &Path, data_root: &Path, blender: Option<&Path>) -> Result<Self, String> {
+        let mut attempt = 1;
+        loop {
+            match Self::start_once(resource_dir, data_root, blender) {
+                Ok(backend) => return Ok(backend),
+                Err(error) if error.retry && attempt < START_ATTEMPTS => {
+                    eprintln!("backend start {attempt} failed: {}", error.message);
+                    attempt += 1;
+                }
+                Err(error) => return Err(error.message),
+            }
+        }
+    }
+
     /// Start the backend and wait until its health endpoint answers.
     ///
     /// `blender` is the install `blender::find` chose. It is handed to the
     /// backend as `ARCHX3D_BLENDER` so the pipeline builds with the same
     /// Blender the shell reported, instead of searching again and possibly
     /// disagreeing (or, before this, trying one hard-coded 5.0 path).
-    pub fn start(resource_dir: &Path, data_root: &Path, blender: Option<&Path>) -> Result<Self, String> {
+    fn start_once(resource_dir: &Path, data_root: &Path, blender: Option<&Path>) -> Result<Self, StartError> {
         let exe = resource_dir.join("backend").join("archx3d-backend.exe");
         if !exe.exists() {
             return Err(format!(
@@ -56,7 +94,8 @@ impl Backend {
                  Expected it at:\n{}\n\n\
                  Reinstalling should restore it.",
                 exe.display()
-            ));
+            )
+            .into());
         }
 
         std::fs::create_dir_all(data_root)
@@ -99,14 +138,16 @@ impl Backend {
         // Drain both pipes. A child whose stdout fills its pipe buffer blocks
         // forever, and uvicorn is chatty enough to reach that during a long
         // analysis run — so this is required for correctness, not just logging.
+        let tail: Tail = Arc::default();
         for (label, pipe) in [
             ("out", child.stdout.take().map(Pipe::Out)),
             ("err", child.stderr.take().map(Pipe::Err)),
         ] {
             if let Some(pipe) = pipe {
+                let tail = tail.clone();
                 std::thread::spawn(move || match pipe {
-                    Pipe::Out(handle) => drain(label, handle),
-                    Pipe::Err(handle) => drain(label, handle),
+                    Pipe::Out(handle) => drain(label, handle, &tail),
+                    Pipe::Err(handle) => drain(label, handle, &tail),
                 });
             }
         }
@@ -116,7 +157,7 @@ impl Backend {
             base_url: base_url.clone(),
         };
 
-        backend.wait_until_healthy()?;
+        backend.wait_until_healthy(&tail)?;
         Ok(backend)
     }
 
@@ -125,7 +166,7 @@ impl Backend {
     /// A TCP connect is enough: the port only opens once uvicorn has bound it,
     /// which is exactly the moment the API becomes reachable. Doing a real
     /// HTTP request would mean pulling in an HTTP client for one check.
-    fn wait_until_healthy(&self) -> Result<(), String> {
+    fn wait_until_healthy(&self, tail: &Tail) -> Result<(), StartError> {
         let port: u16 = self
             .base_url
             .rsplit(':')
@@ -139,17 +180,32 @@ impl Backend {
             if let Ok(mut guard) = self.child.lock() {
                 if let Some(child) = guard.as_mut() {
                     if let Ok(Some(status)) = child.try_wait() {
-                        return Err(format!(
-                            "The ArchX3D backend stopped unexpectedly during startup ({status}).\n\n\
-                             This usually means the installation is incomplete or an \
-                             antivirus removed part of it."
-                        ));
+                        // The drain threads may still be reading its last words.
+                        std::thread::sleep(Duration::from_millis(200));
+                        let said = tail
+                            .lock()
+                            .map(|lines| lines.iter().cloned().collect::<Vec<_>>().join("\n"))
+                            .unwrap_or_default();
+                        return Err(StartError {
+                            message: format!(
+                                "The ArchX3D backend stopped unexpectedly during startup ({status}).\n\n\
+                                 This usually means the installation is incomplete or an \
+                                 antivirus removed part of it.\n\n{said}"
+                            )
+                            .trim_end()
+                            .to_string(),
+                            retry: true,
+                        });
                     }
                 }
             }
 
-            if std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() {
-                return Ok(());
+            if let Ok(stream) = std::net::TcpStream::connect(("127.0.0.1", port)) {
+                // Connecting to a closed local port can, rarely, connect the
+                // socket to itself. That is not a backend.
+                if stream.local_addr().ok() != stream.peer_addr().ok() {
+                    return Ok(());
+                }
             }
             std::thread::sleep(Duration::from_millis(200));
         }
@@ -159,7 +215,8 @@ impl Backend {
              If this is the first launch after installing, antivirus scanning \
              can delay it; try opening the app again.",
             STARTUP_TIMEOUT.as_secs()
-        ))
+        )
+        .into())
     }
 
     /// Stop the backend. Safe to call more than once.
@@ -227,10 +284,16 @@ enum Pipe {
     Err(std::process::ChildStderr),
 }
 
-fn drain<R: std::io::Read>(label: &str, handle: R) {
+fn drain<R: std::io::Read>(label: &str, handle: R, tail: &Tail) {
     let reader = BufReader::new(handle);
     for line in reader.lines().map_while(Result::ok) {
         println!("[backend:{label}] {line}");
+        if let Ok(mut lines) = tail.lock() {
+            if lines.len() == TAIL_LINES {
+                lines.pop_front();
+            }
+            lines.push_back(line);
+        }
     }
 }
 
@@ -239,15 +302,34 @@ fn drain<R: std::io::Read>(label: &str, handle: R) {
 /// Binding to port 0 and reading back the assignment is the only way to get one
 /// without a race; a hard-coded 8000 fails whenever a browser-mode instance,
 /// another copy of the app, or an unrelated service already holds it.
+///
+/// One refusal means nothing. Ports are offered in order, and a VPN or virtual
+/// networking can have reserved a block of them, thousands long, that Windows
+/// offers and then refuses with error 10013. Each request moves on by one, so
+/// asking again steps over it; see modules/local_ports.py.
 fn free_port() -> Result<u16, String> {
-    let listener = TcpListener::bind("127.0.0.1:0")
-        .map_err(|e| format!("Could not reserve a local port for the backend: {e}"))?;
-    let port = listener
-        .local_addr()
-        .map_err(|e| format!("Could not read back the reserved port: {e}"))?
-        .port();
-    drop(listener);
-    Ok(port)
+    const MORE_THAN_THE_WHOLE_RANGE: u32 = 20_000;
+    let mut refused = String::new();
+    for _ in 0..MORE_THAN_THE_WHOLE_RANGE {
+        match TcpListener::bind("127.0.0.1:0").and_then(|listener| listener.local_addr()) {
+            Ok(address) => return Ok(address.port()),
+            Err(error) => refused = error.to_string(),
+        }
+    }
+    Err(format!("Could not reserve a local port for the backend: {refused}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_free_port_is_found_all_the_way_round_the_range() {
+        for _ in 0..17_000 {
+            let port = free_port().expect("a port");
+            assert!(port > 1024);
+        }
+    }
 }
 
 /// Where user data lives, outside the read-only install directory.
