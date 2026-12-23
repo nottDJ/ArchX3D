@@ -33,7 +33,7 @@ import {
 export const metadata: Metadata = {
   title: "ArchX3D — floor plans into explorable 3D",
   description:
-    "Turn a DXF floor plan and a handful of reference photographs into a furnished, explorable 3D model you can walk through in the browser.",
+    "Turn a DXF floor plan into a furnished, explorable 3D model you can walk through. Reference photographs are optional.",
 };
 
 const STEPS = [
@@ -45,7 +45,7 @@ const STEPS = [
   {
     icon: <ImageIcon />,
     title: "Add reference photographs",
-    body: "Optional. Photographs supply furniture, materials and lighting. Without them you get the architectural shell, correctly and quickly.",
+    body: "Optional. Photographs supply furniture, materials and lighting. Without them each room is furnished from its type.",
   },
   {
     icon: <SparkIcon />,
@@ -124,9 +124,9 @@ export default function LandingPage() {
             </h1>
 
             <p className="mt-5 max-w-xl text-md leading-relaxed text-secondary">
-              ArchX3D reads a DXF and a handful of interior photographs, reconstructs
-              the space as a furnished 3D model, and lets you explore it in the
-              browser — no download, no CAD licence, no manual modelling.
+              ArchX3D reads a DXF floor plan, reconstructs the space as a furnished
+              3D model, and lets you walk through it. Add interior photographs to
+              match real furniture, materials and lighting.
             </p>
 
             <div className="mt-8 flex flex-wrap items-center gap-3">
@@ -139,7 +139,7 @@ export default function LandingPage() {
             </div>
 
             <p className="mt-4 text-xs text-tertiary">
-              Runs against your own ArchX3D backend. No account required.
+              Runs on your own computer. No account required.
             </p>
           </div>
         </div>

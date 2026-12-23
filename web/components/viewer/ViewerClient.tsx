@@ -24,6 +24,8 @@
  */
 
 import dynamic from "next/dynamic";
+import Link from "next/link";
+import { useEffect, useState } from "react";
 
 import type { ViewerProps } from "./Viewer";
 import { CubeIcon } from "./icons";
@@ -34,7 +36,45 @@ const Viewer = dynamic(
 );
 
 export function ViewerClient(props: ViewerProps) {
+  const [supported, setSupported] = useState<boolean | null>(null);
+  useEffect(() => setSupported(canDraw3D()), []);
+
+  if (supported === null) return <ViewerSkeleton />;
+  if (!supported) return <NoWebGL backHref={props.backHref} />;
   return <Viewer {...props} />;
+}
+
+/** The viewer needs WebGL 2; without it the canvas would simply stay blank. */
+function canDraw3D(): boolean {
+  try {
+    const context = document.createElement("canvas").getContext("webgl2");
+    // Browsers allow only a few live contexts, so this one is given back.
+    context?.getExtension("WEBGL_lose_context")?.loseContext();
+    return context !== null;
+  } catch {
+    return false;
+  }
+}
+
+function NoWebGL({ backHref }: { readonly backHref?: string }) {
+  return (
+    <div className="absolute inset-0 flex items-center justify-center bg-canvas px-5 text-primary">
+      <div role="alert" className="max-w-md text-center">
+        <p className="text-sm font-semibold">3D graphics are not available</p>
+        <p className="mt-2 text-sm leading-relaxed text-secondary">
+          The viewer needs hardware-accelerated graphics (WebGL 2), and this computer is not
+          offering it. Updating the graphics driver usually fixes this. It can also happen over
+          Remote Desktop. Your model is saved, and opens in any program that reads GLB files.
+        </p>
+        <Link
+          href={backHref ?? "/projects"}
+          className="mt-4 inline-block text-sm text-accent-text underline underline-offset-2"
+        >
+          Go back
+        </Link>
+      </div>
+    </div>
+  );
 }
 
 /**

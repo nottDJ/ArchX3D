@@ -38,12 +38,12 @@ const CONCEPTS = [
   {
     icon: <ImageIcon />,
     title: "Photographs are optional",
-    body: "Without them you get a correct, unfurnished architectural shell in a fraction of the time. With them, each room is furnished from what was actually observed in it.",
+    body: "Without them each room is furnished from its type, using the drawing alone. With them, furniture, materials and lighting follow what the photographs show.",
   },
   {
     icon: <SparkIcon />,
-    title: "Nothing is invented",
-    body: "A detection the pipeline is not confident about is recorded and withheld rather than built, and the review step shows you what was discarded so you can put it back.",
+    title: "You have the last word",
+    body: "Before anything is built, the review step lists every object it plans to place. Move, change, remove or add objects there. Anything it is unsure about in a photograph is left out until you include it.",
   },
   {
     icon: <WalkIcon />,
@@ -73,8 +73,7 @@ const WALK_CONTROLS = [
 ] as const;
 
 const APP_SHORTCUTS = [
-  { keys: ["⌘", "K"], action: "Search and commands" },
-  { keys: ["Ctrl", "K"], action: "Search and commands (Windows / Linux)" },
+  { keys: ["Ctrl", "K"], action: "Search and commands" },
 ] as const;
 
 export default function DocsPage() {
@@ -120,35 +119,10 @@ export default function DocsPage() {
           </div>
 
           <p className="mt-4 text-xs leading-relaxed text-tertiary">
-            While the pointer is locked in walk mode, <Kbd>W</Kbd> and <Kbd>S</Kbd>{" "}
+            In walk mode, <Kbd>W</Kbd> and <Kbd>S</Kbd>{" "}
             move rather than switching mode or opening settings — they are movement
             keys first. Every other shortcut works in both modes.
           </p>
-        </Section>
-
-        {/* ---- Deep reference ------------------------------------------- */}
-        <Section
-          title="Technical reference"
-          description="The full specifications live in the repository."
-        >
-          <Card elevation="flat" className="divide-y divide-line-subtle">
-            {[
-              { file: "VIEWER.md", text: "Camera system, roof detection, BVH collision, view modes, performance" },
-              { file: "DESIGN_SYSTEM.md", text: "Tokens, scales, colour ramps, light and dark" },
-              { file: "COMPONENT_LIBRARY.md", text: "Every component, its variants and when to use it" },
-              { file: "ACCESSIBILITY.md", text: "Conformance, testing and known gaps" },
-              { file: "FRONTEND_ARCHITECTURE.md", text: "Folder structure, state, data flow, performance budgets" },
-              { file: "UI_GUIDELINES.md", text: "Writing, layout, hierarchy and interaction rules" },
-            ].map((doc) => (
-              <div key={doc.file} className="flex items-start gap-3 p-3.5">
-                <BookIcon className="mt-0.5 size-4 shrink-0 text-tertiary" />
-                <div className="min-w-0">
-                  <p className="font-mono text-xs text-primary">docs/{doc.file}</p>
-                  <p className="mt-0.5 text-xs text-tertiary">{doc.text}</p>
-                </div>
-              </div>
-            ))}
-          </Card>
         </Section>
 
         <p className="text-xs text-tertiary">

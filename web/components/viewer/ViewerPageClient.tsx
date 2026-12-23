@@ -27,6 +27,7 @@ import { ViewerClient } from "@/components/viewer/ViewerClient";
 import { Button } from "@/components/ui/Button";
 import { EmptyState } from "@/components/ui/Feedback";
 import { CubeIcon } from "@/components/ui/icons";
+import { useProject } from "@/hooks/useProjects";
 import { jobModelUrl, projectModelUrl } from "@/lib/api";
 import type { ViewerSource } from "@/types/viewer";
 
@@ -34,6 +35,7 @@ export function ViewerPageClient() {
   const searchParams = useSearchParams();
   const projectId = searchParams.get("project_id") || undefined;
   const jobId = searchParams.get("job_id") || undefined;
+  const { project } = useProject(projectId ?? null);
 
   if (!projectId && !jobId) return <MissingSource />;
 
@@ -41,12 +43,12 @@ export function ViewerPageClient() {
     ? {
         url: projectModelUrl(projectId),
         projectId,
-        label: `Project ${projectId.slice(0, 8)}`,
+        label: project?.name ?? "Your project",
       }
     : {
         url: jobModelUrl(jobId!),
         jobId,
-        label: `Build ${jobId!.slice(0, 8)}`,
+        label: "Your model",
       };
 
   return (
@@ -75,7 +77,7 @@ function MissingSource() {
         <EmptyState
           icon={<CubeIcon />}
           title="No model to show"
-          description="The viewer opens a generated building. Start a generation, or open this page with a project or job ID."
+          description="The viewer opens a generated building. Open a finished project, or start a new one."
           action={
             <Button asChild variant="primary">
               <Link href="/new">Start a generation</Link>

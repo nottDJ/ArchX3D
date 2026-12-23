@@ -76,7 +76,11 @@ export interface Capabilities {
     /** How to install it, when it is missing. */
     readonly help: string | null;
   };
-  readonly dwg: { readonly available: boolean; readonly converter?: string | null };
+  readonly dwg: {
+    readonly available: boolean;
+    readonly path: string | null;
+    readonly help: string | null;
+  };
   readonly storage: { readonly projects: string };
 }
 

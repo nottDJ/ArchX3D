@@ -94,15 +94,15 @@ export function Minimap({
               const common = {
                 className: "cursor-pointer transition-[fill,stroke] duration-150",
                 fill: isSelected
-                  ? "rgba(56,189,248,0.32)"
+                  ? "color-mix(in srgb, var(--accent-solid) 32%, transparent)"
                   : isOccupied
-                    ? "rgba(52,211,153,0.20)"
-                    : "rgba(255,255,255,0.055)",
+                    ? "color-mix(in srgb, var(--success-text) 20%, transparent)"
+                    : "color-mix(in srgb, var(--text-primary) 6%, transparent)",
                 stroke: isSelected
-                  ? "rgba(125,211,252,0.9)"
+                  ? "var(--accent-text)"
                   : isOccupied
-                    ? "rgba(110,231,183,0.75)"
-                    : "rgba(255,255,255,0.22)",
+                    ? "var(--success-text)"
+                    : "var(--text-tertiary)",
                 // Stroke is in metres because the viewBox is; a fixed pixel
                 // width would need vector-effect and would scale unevenly
                 // between a bungalow and a tower.
@@ -186,8 +186,8 @@ function CameraMarker({
 
   return (
     <g>
-      <polygon points={cone} fill="rgba(56,189,248,0.28)" />
-      <circle cx={x} cy={y} r={radius} fill="rgb(125,211,252)" />
+      <polygon points={cone} fill="var(--accent-solid)" fillOpacity={0.28} />
+      <circle cx={x} cy={y} r={radius} fill="var(--accent-solid)" />
     </g>
   );
 }

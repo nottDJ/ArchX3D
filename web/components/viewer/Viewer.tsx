@@ -214,6 +214,9 @@ export function Viewer({
   useEffect(() => {
     const handle = (event: KeyboardEvent) => {
       if (event.metaKey || event.ctrlKey || event.altKey) return;
+      // Side by side, both viewers hear every key: only the one being used,
+      // meaning the one under the pointer, answers.
+      if (fill && !pointerLocked && !containerRef.current?.matches(":hover")) return;
 
       // Never steal a key from a form control.
       const target = event.target as HTMLElement | null;
@@ -288,6 +291,7 @@ export function Viewer({
     window.addEventListener("keydown", handle);
     return () => window.removeEventListener("keydown", handle);
   }, [
+    fill,
     handleFit,
     handleScreenshot,
     hasRoof,

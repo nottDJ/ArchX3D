@@ -1357,7 +1357,7 @@ function WalkthroughStep({
               Your model is ready
             </h2>
             <p className="mt-0.5 text-xs text-success-text opacity-85">
-              The reviewed scene graph has been built into a 3D model.
+              Built from your drawing and your review.
             </p>
           </div>
         </div>

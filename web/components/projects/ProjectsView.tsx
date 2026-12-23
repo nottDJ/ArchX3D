@@ -22,7 +22,6 @@ import { useMemo } from "react";
 
 import { AppShell } from "@/components/shell/AppShell";
 import {
-  Alert,
   Button,
   EmptyState,
   Field,
@@ -43,6 +42,7 @@ import {
   type ProjectSort,
 } from "@/lib/projects";
 
+import { ListNotices } from "./ListNotices";
 import { ProjectCard } from "./ProjectCard";
 
 const FILTERS: readonly ProjectFilter[] = ["all", "in-progress", "ready", "pinned"];
@@ -52,7 +52,7 @@ const SORTS: readonly ProjectSort[] = ["recent", "created", "name", "size"];
 const DEFAULTS: Record<string, string> = { q: "", filter: "all", sort: "recent" };
 
 export function ProjectsView() {
-  const { projects, loading, offline } = useProjects();
+  const { projects, loading, offline, unreadable } = useProjects();
   const router = useRouter();
   const pathname = usePathname();
   const searchParams = useSearchParams();
@@ -92,12 +92,7 @@ export function ProjectsView() {
       width="wide"
     >
       <div className="space-y-5">
-        {offline && (
-          <Alert tone="warning" title="Could not reach the ArchX3D backend">
-            Showing what this browser last knew. Check that the API is running at
-            the address configured in Settings.
-          </Alert>
-        )}
+        <ListNotices offline={offline} unreadable={unreadable} />
 
         <div className="flex flex-wrap items-center gap-3">
           <Field label="Search" className="w-full max-w-xs sm:w-auto">
@@ -127,7 +122,7 @@ export function ProjectsView() {
           </Field>
         </div>
 
-        {firstLoad ? (
+        {offline && !hasAny ? null : firstLoad ? (
           <SkeletonGrid />
         ) : visible.length === 0 ? (
           <EmptyState

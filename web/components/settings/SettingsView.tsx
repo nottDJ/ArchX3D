@@ -26,7 +26,7 @@
  * app rather than cloning the repository.
  */
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 
 import { AppShell } from "@/components/shell/AppShell";
 import { ThemeSegmented } from "@/components/shell/ThemeToggle";
@@ -48,21 +48,25 @@ import { DatabaseIcon, SparkIcon, TrashIcon } from "@/components/ui/icons";
 import { useProjects } from "@/hooks/useProjects";
 import { useViewerSettings } from "@/hooks/useViewerSettings";
 import {
-  API_BASE_URL,
   clearApiKey,
   fetchApiKeyStatus,
+  fetchCapabilities,
   saveApiKey,
   type ApiKeyStatus,
+  type Capabilities,
 } from "@/lib/api";
 import { formatBytes, pluralise } from "@/lib/format";
-import { forgetAll } from "@/lib/projects";
+import { forgetAll, hiddenCount, showHidden } from "@/lib/projects";
 import { SETTING_BOUNDS } from "@/lib/viewer/settings";
 
 export function SettingsView() {
   const { settings, update, toggle, reset } = useViewerSettings();
-  const { projects } = useProjects();
+  const { projects, refresh } = useProjects();
   const { toast } = useToast();
   const [confirmClear, setConfirmClear] = useState(false);
+  // Read after mounting: it lives in this browser, not in the prerendered page.
+  const [hidden, setHidden] = useState(0);
+  useEffect(() => setHidden(hiddenCount()), []);
 
   const indexBytes = projects.reduce((total, p) => total + (p.bytes ?? 0), 0);
 
@@ -70,7 +74,7 @@ export function SettingsView() {
     <AppShell
       title="Settings"
       breadcrumbs={[{ label: "Settings" }]}
-      description="Preferences are stored in this browser."
+      description="Preferences are stored on this computer."
     >
       <div className="max-w-(--container-prose) space-y-8">
         {/* ---- Appearance ---------------------------------------------- */}
@@ -164,35 +168,12 @@ export function SettingsView() {
           </Card>
         </Section>
 
-        {/* ---- Connection ----------------------------------------------- */}
+        {/* ---- This computer --------------------------------------------- */}
         <Section
-          title="Connection"
-          description="Where the app looks for the ArchX3D pipeline."
+          title="This computer"
+          description="The programs ArchX3D works with, and where your projects are kept."
         >
-          <Card elevation="flat" className="p-4">
-            <dl className="space-y-3 text-sm">
-              <div className="flex items-baseline justify-between gap-4">
-                <dt className="text-tertiary">API base URL</dt>
-                <dd className="truncate font-mono text-xs text-primary">
-                  {API_BASE_URL}
-                </dd>
-              </div>
-              <Divider />
-              <div className="flex items-baseline justify-between gap-4">
-                <dt className="text-tertiary">Authentication</dt>
-                <dd className="text-xs text-secondary">None</dd>
-              </div>
-            </dl>
-
-            <p className="mt-4 text-xs leading-relaxed text-tertiary">
-              The address is set at build time by{" "}
-              <code className="rounded-xs bg-sunken px-1 py-0.5 font-mono">
-                NEXT_PUBLIC_API_BASE_URL
-              </code>
-              . The ArchX3D backend has no authentication, so this app never asks
-              you to sign in — anyone who can reach the API can use it.
-            </p>
-          </Card>
+          <ComputerCard />
         </Section>
 
         {/* ---- AI ------------------------------------------------------- */}
@@ -205,7 +186,7 @@ export function SettingsView() {
 
         {/* ---- Local index ---------------------------------------------- */}
         <Section
-          title="Project index"
+          title="Project list"
           description="Which projects this app lists, and what it remembers about them."
         >
           <Card elevation="flat">
@@ -221,10 +202,23 @@ export function SettingsView() {
                   {formatBytes(indexBytes)} of plans and images uploaded.
                 </p>
               </div>
+              {hidden > 0 && (
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => {
+                    showHidden();
+                    setHidden(0);
+                    refresh();
+                    toast({ tone: "success", title: "Hidden projects are listed again" });
+                  }}
+                >
+                  Show {pluralise(hidden, "hidden project")}
+                </Button>
+              )}
               <Button
                 variant="secondary"
                 size="sm"
-                icon={<TrashIcon />}
                 onClick={() => setConfirmClear(true)}
                 disabled={projects.length === 0}
               >
@@ -240,7 +234,7 @@ export function SettingsView() {
                 <br />
                 <br />
                 Hiding projects removes them from the list but does not delete anything —
-                the folders stay on disk, and a direct project link still works.
+                the folders stay on disk, and you can list them again here.
               </Alert>
             </div>
           </Card>
@@ -251,10 +245,11 @@ export function SettingsView() {
         open={confirmClear}
         onOpenChange={setConfirmClear}
         title="Hide every project?"
-        description="Every project currently listed will be hidden from the list. Nothing is deleted: the folders stay on disk and direct links continue to work. Projects created afterwards are listed as usual."
+        description="Every project currently listed will be hidden from the list. Nothing is deleted: the folders stay on disk and you can list them again from here. Projects created afterwards are listed as usual."
         confirmLabel="Hide all"
         onConfirm={() => {
           forgetAll();
+          setHidden(hiddenCount());
           setConfirmClear(false);
           toast({
             tone: "info",
@@ -264,6 +259,94 @@ export function SettingsView() {
         }}
       />
     </AppShell>
+  );
+}
+
+/* -------------------------------------------------------------------------- */
+/* This computer                                                              */
+/* -------------------------------------------------------------------------- */
+
+/** Whether Blender and a DWG converter were found, and the projects folder. */
+function ComputerCard() {
+  const [found, setFound] = useState<Capabilities | null>(null);
+  const [checking, setChecking] = useState(true);
+  const [failed, setFailed] = useState(false);
+
+  const check = useCallback(() => {
+    setChecking(true);
+    fetchCapabilities()
+      .then((next) => {
+        setFound(next);
+        setFailed(false);
+      })
+      .catch(() => setFailed(true))
+      .finally(() => setChecking(false));
+  }, []);
+  useEffect(check, [check]);
+
+  return (
+    <Card elevation="flat" className="divide-y divide-line-subtle">
+      {failed && (
+        <div className="p-4">
+          <Alert tone="warning" title="ArchX3D's engine is not answering">
+            Close ArchX3D and open it again.
+          </Alert>
+        </div>
+      )}
+      <Program
+        name="Blender"
+        purpose="Builds the 3D models"
+        state={found && (found.blender.available ? "Found" : "Not found")}
+        ok={found?.blender.available ?? false}
+        detail={found?.blender.available ? found.blender.path : found?.blender.help}
+      />
+      <Program
+        name="DWG converter"
+        purpose="Needed only to open DWG files; DXF always works"
+        state={found && (found.dwg.available ? "Found" : "Not installed")}
+        ok={found?.dwg.available ?? false}
+        detail={found?.dwg.available ? found.dwg.path : found?.dwg.help}
+      />
+      <div className="p-4">
+        <p className="text-sm text-primary">Projects folder</p>
+        <p className="mt-0.5 font-mono text-xs break-all text-tertiary select-all">
+          {found?.storage.projects ?? "…"}
+        </p>
+      </div>
+      <div className="flex items-center justify-between gap-4 p-4">
+        <p className="text-xs text-tertiary">{found ? `ArchX3D ${found.version}` : ""}</p>
+        <Button variant="ghost" size="sm" onClick={check} loading={checking}>
+          Check again
+        </Button>
+      </div>
+    </Card>
+  );
+}
+
+function Program({
+  name,
+  purpose,
+  state,
+  ok,
+  detail,
+}: {
+  readonly name: string;
+  readonly purpose: string;
+  readonly state: string | null;
+  readonly ok: boolean;
+  readonly detail?: string | null;
+}) {
+  return (
+    <div className="p-4">
+      <div className="flex items-baseline justify-between gap-4">
+        <p className="text-sm text-primary">{name}</p>
+        <Badge tone={state === null ? "neutral" : ok ? "success" : "warning"}>
+          {state ?? "Checking…"}
+        </Badge>
+      </div>
+      <p className="mt-0.5 text-xs text-tertiary">{purpose}</p>
+      {detail && <p className="mt-1.5 text-xs break-words text-secondary">{detail}</p>}
+    </div>
   );
 }
 
@@ -324,9 +407,8 @@ function ApiKeyCard() {
   if (unreachable) {
     return (
       <Card elevation="flat" className="p-4">
-        <Alert tone="warning" title="Backend not reachable">
-          The API key is stored by the ArchX3D server, which is not responding.
-          Start it and reload this page.
+        <Alert tone="warning" title="ArchX3D's engine is not answering">
+          Close ArchX3D and open it again to change the API key.
         </Alert>
       </Card>
     );

@@ -20,124 +20,102 @@ import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 
 
 import {
   adopt,
-  fetchManifest,
   fetchProjectList,
   getServerSnapshot,
   getSnapshot,
   subscribe,
   sync,
   type Project,
+  type ProjectList,
   type ProjectRecord,
+  type UnreadableProject,
 } from "@/lib/projects";
-import type { ProjectManifest } from "@/lib/wizard";
+
+/** How often the list is read again while something is running or unreachable. */
+const BUSY_REFRESH_MS = 4000;
 
 export interface UseProjects {
   projects: Project[];
-  /** True until the first server reconciliation finishes. */
+  /** True until the first answer (or failure) from the backend. */
   loading: boolean;
   /** Set when the backend could not be reached at all. */
   offline: boolean;
+  /** Folders on disk that could not be read as projects, and why. */
+  unreadable: readonly UnreadableProject[];
   refresh: () => void;
 }
 
+/**
+ * Every project, from the one request that lists what is on disk.
+ *
+ * The list is the authority on which projects exist and what state they are
+ * in, so it is also all that is asked for: this used to follow it with one
+ * request per project, and to show "No projects yet" until those came back.
+ *
+ * It is read again when the window regains focus, and every few seconds while
+ * a project has a job running or the backend is not answering, so a card does
+ * not go on saying "Building" after the build has finished.
+ */
 export function useProjects(): UseProjects {
   const records = useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot);
 
-  const [manifests, setManifests] = useState<Map<string, ProjectManifest | null>>(
-    () => new Map(),
-  );
+  const [listed, setListed] = useState<ProjectList | null>(null);
   const [loading, setLoading] = useState(true);
   const [offline, setOffline] = useState(false);
   const [nonce, setNonce] = useState(0);
 
-  // Discover projects from disk. The backend's projects directory decides what
-  // exists; anything there this browser has no record of is adopted into the
-  // index, which re-renders through the store subscription and so feeds the
-  // per-project fetch below. Without this, clearing the WebView's storage made
-  // every project unreachable.
   useEffect(() => {
     const controller = new AbortController();
     fetchProjectList(controller.signal)
-      .then((manifests) => {
-        if (manifests) adopt(manifests);
+      .then((list) => {
+        adopt(list.projects);
+        for (const manifest of list.projects) sync(manifest);
+        setListed(list);
+        setOffline(false);
+        setLoading(false);
       })
       .catch(() => {
-        // Unreachable backend: the per-project fetch reports `offline`.
+        if (controller.signal.aborted) return;
+        setOffline(true);
+        setLoading(false);
       });
     return () => controller.abort();
   }, [nonce]);
 
-  // Depend on the id list rather than the records themselves: renaming or
-  // pinning must not trigger a full re-fetch of every manifest.
-  const ids = useMemo(() => records.map((record) => record.id).join(","), [records]);
+  const refresh = useCallback(() => setNonce((n) => n + 1), []);
 
+  const busy = listed?.projects.some((manifest) => manifest.active_job) ?? false;
   useEffect(() => {
-    if (records.length === 0) {
-      setLoading(false);
-      setOffline(false);
-      return;
-    }
-
-    const controller = new AbortController();
-    let cancelled = false;
-
-    (async () => {
-      setLoading(true);
-
-      const results = await Promise.allSettled(
-        records.map((record) => fetchManifest(record.id, controller.signal)),
-      );
-      if (cancelled) return;
-
-      const next = new Map<string, ProjectManifest | null>();
-      let reachable = false;
-
-      results.forEach((result, index) => {
-        const id = records[index].id;
-        if (result.status === "fulfilled") {
-          // A 404 resolves to null — the server answered, it just does not
-          // have this one. That is reachable, and a `missing` project.
-          reachable = true;
-          next.set(id, result.value);
-          if (result.value) sync(result.value);
-        } else {
-          next.set(id, null);
-        }
-      });
-
-      setManifests(next);
-      setOffline(!reachable);
-      setLoading(false);
-    })();
-
+    window.addEventListener("focus", refresh);
+    const timer = busy || offline ? setInterval(refresh, BUSY_REFRESH_MS) : undefined;
     return () => {
-      cancelled = true;
-      controller.abort();
+      window.removeEventListener("focus", refresh);
+      clearInterval(timer);
     };
-  }, [ids, nonce]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [busy, offline, refresh]);
 
-  const projects = useMemo<Project[]>(
-    () =>
-      records.map((record) => {
-        const known = manifests.has(record.id);
-        const manifest = manifests.get(record.id) ?? null;
+  const projects = useMemo<Project[]>(() => {
+    const byId = new Map(listed?.projects.map((manifest) => [manifest.project_id, manifest]));
+    const damaged = new Set(listed?.unreadable.map((entry) => entry.project_id));
+    return records
+      .filter((record) => !damaged.has(record.id))
+      .map((record) => {
+        const manifest = byId.get(record.id) ?? null;
         return {
           ...record,
           manifest,
-          synced: known,
-          // Only "missing" once the server has actually answered — otherwise
-          // every project is briefly marked gone on first paint.
-          missing: known && manifest === null && !offline,
+          synced: listed !== null,
+          // Gone only if the server answered and did not have it.
+          missing: listed !== null && !offline && manifest === null,
           stage: manifest?.stage ?? record.stage,
         };
-      }),
-    [records, manifests, offline],
-  );
+      });
+  }, [records, listed, offline]);
 
-  const refresh = useCallback(() => setNonce((n) => n + 1), []);
-
-  return { projects, loading, offline, refresh };
+  return { projects, loading, offline, unreadable: listed?.unreadable ?? NONE, refresh };
 }
+
+const NONE: readonly UnreadableProject[] = [];
 
 /** One project, for a detail view. */
 export function useProject(id: string | null): {

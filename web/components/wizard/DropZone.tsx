@@ -33,6 +33,8 @@ export function DropZone({
   const inputRef = useRef<HTMLInputElement>(null);
   const dragDepth = useRef(0);
   const [active, setActive] = useState(false);
+  /** Said when something dropped is not a file this can take. */
+  const [refusal, setRefusal] = useState<string | null>(null);
 
   const extensions = accept
     .split(",")
@@ -57,10 +59,17 @@ export function DropZone({
       setActive(false);
       if (disabled) return;
 
-      const dropped = filter(Array.from(event.dataTransfer.files));
+      const all = Array.from(event.dataTransfer.files);
+      const dropped = filter(all);
+      const refused = all.filter((file) => !dropped.includes(file));
+      setRefusal(
+        refused.length > 0
+          ? `${refused.map((file) => file.name).join(", ")} cannot be used here. Accepted: ${accept.replaceAll(",", ", ")}.`
+          : null,
+      );
       if (dropped.length > 0) onFiles(multiple ? dropped : dropped.slice(0, 1));
     },
-    [disabled, filter, multiple, onFiles],
+    [accept, disabled, filter, multiple, onFiles],
   );
 
   return (
@@ -83,7 +92,7 @@ export function DropZone({
           ? "cursor-not-allowed border-line-subtle bg-surface opacity-50"
           : active
             ? "border-accent-border bg-accent-surface"
-            : "border-white/15 bg-surface hover:border-line-strong",
+            : "border-line-strong bg-surface hover:border-line-strong",
       ].join(" ")}
     >
       <input
@@ -96,6 +105,7 @@ export function DropZone({
         className="sr-only"
         onChange={(event) => {
           const chosen = Array.from(event.target.files ?? []);
+          setRefusal(null);
           if (chosen.length > 0) onFiles(chosen);
           // Reset so selecting the same file twice still fires a change.
           event.target.value = "";
@@ -117,6 +127,11 @@ export function DropZone({
         <div>
           <p className="text-sm font-medium text-primary">{title}</p>
           <p className="mt-1 text-xs text-tertiary">{hint}</p>
+          {refusal && (
+            <p role="alert" className="mt-1.5 text-xs text-danger-text">
+              {refusal}
+            </p>
+          )}
         </div>
 
         <label

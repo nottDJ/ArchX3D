@@ -331,6 +331,16 @@ export function forgetAll(): void {
   write([]);
 }
 
+/** How many projects are hidden from the list. */
+export function hiddenCount(): number {
+  return readHidden().size;
+}
+
+/** List hidden projects again; the next read of the list brings them back. */
+export function showHidden(): void {
+  writeHidden(new Set());
+}
+
 function update(id: string, patch: Partial<ProjectRecord>): void {
   const records = read();
   const index = records.findIndex((r) => r.id === id);
@@ -350,44 +360,27 @@ function update(id: string, patch: Partial<ProjectRecord>): void {
 /* Server join                                                                */
 /* -------------------------------------------------------------------------- */
 
-/**
- * Fetch the current manifest for one project.
- *
- * A 404 means the server no longer has it — the projects directory was cleared,
- * or this index came from a different backend. That is reported as `missing`
- * rather than thrown, so one stale entry cannot break the whole dashboard.
- */
-export async function fetchManifest(
-  id: string,
-  signal?: AbortSignal,
-): Promise<ProjectManifest | null> {
-  const response = await fetch(`${API_BASE_URL}/api/projects/${encodeURIComponent(id)}`, {
-    signal,
-    headers: { Accept: "application/json" },
-  });
-
-  if (response.status === 404) return null;
-  if (!response.ok) throw new Error(`Could not load project ${id}`);
-  return (await response.json()) as ProjectManifest;
+/** A project folder the backend found but could not read. */
+export interface UnreadableProject {
+  readonly project_id: string;
+  readonly reason: string;
 }
 
-/**
- * Every project the backend has on disk.
- *
- * Returns `null` when the backend predates the list endpoint (404/405), so an
- * older server degrades to the browser's own index rather than an empty list.
- */
-export async function fetchProjectList(
-  signal?: AbortSignal,
-): Promise<ProjectManifest[] | null> {
+export interface ProjectList {
+  readonly projects: ProjectManifest[];
+  readonly unreadable: UnreadableProject[];
+}
+
+/** Every project the backend has on disk, and every folder it could not read. */
+export async function fetchProjectList(signal?: AbortSignal): Promise<ProjectList> {
   const response = await fetch(`${API_BASE_URL}/api/projects`, {
     signal,
+    cache: "no-store",
     headers: { Accept: "application/json" },
   });
-  if (response.status === 404 || response.status === 405) return null;
   if (!response.ok) throw new Error("Could not list projects");
-  const body = (await response.json()) as { projects?: ProjectManifest[] };
-  return Array.isArray(body.projects) ? body.projects : [];
+  const body = (await response.json()) as Partial<ProjectList>;
+  return { projects: body.projects ?? [], unreadable: body.unreadable ?? [] };
 }
 
 /* -------------------------------------------------------------------------- */

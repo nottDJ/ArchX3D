@@ -17,7 +17,7 @@
 import Link from "next/link";
 
 import { AppShell } from "@/components/shell/AppShell";
-import { Alert, Button, EmptyState, Section, SkeletonCard, Stat } from "@/components/ui";
+import { Button, EmptyState, Section, SkeletonCard, Stat } from "@/components/ui";
 import {
   ArrowRightIcon,
   CubeIcon,
@@ -29,12 +29,13 @@ import { useProjects, useProjectStats, type Project } from "@/hooks/useProjects"
 import { formatBytes, pluralise } from "@/lib/format";
 import { sortProjects } from "@/lib/projects";
 
+import { ListNotices } from "./ListNotices";
 import { ProjectCard } from "./ProjectCard";
 
 const RECENT_LIMIT = 8;
 
 export function DashboardView() {
-  const { projects, loading, offline } = useProjects();
+  const { projects, loading, offline, unreadable } = useProjects();
   const stats = useProjectStats(projects);
 
   const recent = sortProjects(projects, "recent").slice(0, RECENT_LIMIT);
@@ -43,7 +44,7 @@ export function DashboardView() {
     "recent",
   ).slice(0, RECENT_LIMIT);
 
-  const empty = !loading && projects.length === 0;
+  const empty = !loading && !offline && projects.length === 0;
 
   return (
     <AppShell
@@ -57,12 +58,7 @@ export function DashboardView() {
       }
     >
       <div className="space-y-8">
-        {offline && (
-          <Alert tone="warning" title="Could not reach the ArchX3D backend">
-            Showing what this browser last knew. Check that the API is running at
-            the address configured in Settings.
-          </Alert>
-        )}
+        <ListNotices offline={offline} unreadable={unreadable} />
 
         <Section title="Overview">
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">

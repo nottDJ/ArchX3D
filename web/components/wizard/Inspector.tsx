@@ -463,7 +463,7 @@ export function MaterialPicker({
               onMaterial(entry.material);
               onColour(entry.color_hex);
             }}
-            className="h-6 w-6 rounded-md border border-white/15 transition-transform hover:scale-110 disabled:opacity-40"
+            className="h-6 w-6 rounded-md border border-line-strong transition-transform hover:scale-110 disabled:opacity-40"
             style={{ backgroundColor: entry.color_hex }}
           >
             <span className="sr-only">{entry.material}</span>

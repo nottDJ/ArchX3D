@@ -86,11 +86,9 @@ export function ProjectCard({ project }: ProjectCardProps) {
   const resumeHref = `/new?project_id=${encodeURIComponent(project.id)}`;
   const openHref = project.missing
     ? undefined
-    : building && activeJob
-      ? `/generate?job_id=${encodeURIComponent(activeJob.job_id)}`
-      : ready && !activeJob
-        ? projectViewerUrl(project.id)
-        : resumeHref;
+    : ready && !activeJob
+      ? projectViewerUrl(project.id)
+      : resumeHref;
   const openLabel = building
     ? "View build progress"
     : ready && !activeJob
@@ -110,7 +108,9 @@ export function ProjectCard({ project }: ProjectCardProps) {
       ? building
         ? "Building"
         : "Analysing"
-      : undefined;
+      : project.stage === "analysed" || project.stage === "reviewed"
+        ? "Ready to review"
+        : undefined;
 
   const openRename = () => {
     setNameDraft(project.name);
@@ -122,7 +122,7 @@ export function ProjectCard({ project }: ProjectCardProps) {
     renameEverywhere(project.id, nameDraft).catch((error: unknown) => {
       toast({
         tone: "warning",
-        title: "Renamed in this browser only",
+        title: "The new name was not saved with the project",
         description: error instanceof Error ? error.message : String(error),
       });
     });
@@ -251,6 +251,9 @@ export function ProjectCard({ project }: ProjectCardProps) {
             <Badge tone="danger" title={lastJob?.error ?? undefined}>
               Last {lastJob?.kind === "analyse" ? "analysis" : "build"} failed
             </Badge>
+          )}
+          {lastFailed && lastJob?.error && (
+            <p className="line-clamp-2 basis-full text-2xs text-tertiary">{lastJob.error}</p>
           )}
           {project.imageCount ? (
             <Badge tone="neutral" icon={<ImageIcon />}>

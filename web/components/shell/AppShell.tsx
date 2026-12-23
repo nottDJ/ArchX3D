@@ -167,7 +167,7 @@ export function AppShell({
           </div>
 
           <div className="flex shrink-0 items-center gap-1.5">
-            <Tooltip content="Search and commands" shortcut={["⌘", "K"]}>
+            <Tooltip content="Search and commands" shortcut={["Ctrl", "K"]}>
               <Button
                 variant="ghost"
                 size="sm"
@@ -302,7 +302,7 @@ function Sidebar({
           >
             <SearchIcon className="size-3.5 shrink-0" />
             <span className="flex-1 text-left">Search…</span>
-            <Kbd>⌘K</Kbd>
+            <Kbd>Ctrl K</Kbd>
           </button>
         </div>
 

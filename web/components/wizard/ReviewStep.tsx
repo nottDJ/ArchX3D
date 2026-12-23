@@ -977,6 +977,12 @@ function ObjectRow({
   onToggleKept: () => void;
   onHover: (id: string | null) => void;
 }) {
+  // "sofa (generated)" beside "sofa" says nothing; a label from a photograph or
+  // from the user does.
+  const note =
+    object.label && object.label !== `${formatCategory(object.category)} (generated)`
+      ? object.label
+      : "";
   const tone = confidenceTone(object.confidence);
   const willBuild = !removed && (object.will_build || kept || edited);
 
@@ -1004,7 +1010,7 @@ function ObjectRow({
         title={object.label || object.category}
       >
         {formatCategory(object.category)}
-        {object.label && <span className="ml-2 text-xs text-tertiary">{object.label}</span>}
+        {note && <span className="ml-2 text-xs text-tertiary">{note}</span>}
       </button>
 
       <span className="hidden font-mono text-[11px] text-tertiary sm:block">

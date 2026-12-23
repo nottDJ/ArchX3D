@@ -105,7 +105,7 @@ export function GenerationDashboard({ jobId }: GenerationDashboardProps) {
   // Hand off to the 3D viewer once generation succeeds.
   useEffect(() => {
     if (!isComplete) return;
-    const timer = setTimeout(() => router.push(destination), REDIRECT_DELAY_MS);
+    const timer = setTimeout(() => router.replace(destination), REDIRECT_DELAY_MS);
     return () => clearTimeout(timer);
   }, [isComplete, router, destination]);
 
@@ -149,7 +149,7 @@ export function GenerationDashboard({ jobId }: GenerationDashboardProps) {
               </h1>
               <p className="mt-1.5 text-sm text-tertiary">
                 {isFailed
-                  ? "The pipeline stopped before producing a model."
+                  ? "The build stopped before producing a model."
                   : isCancelled
                     ? "The project is as it was before this build started."
                     : isComplete
@@ -246,7 +246,7 @@ export function GenerationDashboard({ jobId }: GenerationDashboardProps) {
               Something went wrong
             </h2>
             <p className="mt-1.5 text-sm leading-relaxed text-danger-text">
-              {error ?? "The generation pipeline reported an unknown failure."}
+              {error ?? "No reason was recorded."}
             </p>
 
             <div className="mt-5 flex flex-wrap gap-2.5">

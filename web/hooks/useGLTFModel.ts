@@ -270,25 +270,15 @@ export function describeLoadError(error: unknown, url: string): string {
         : String(error ?? "");
 
   const text = raw.toLowerCase();
-  const origin = safeOrigin(url);
 
   if (text.includes("404") || text.includes("not found")) {
-    return `No model at ${url}. The build may still be running, or it finished without producing a GLB.`;
+    return "This project has no 3D model yet. Open the project and generate one.";
   }
   if (text.includes("failed to fetch") || text.includes("networkerror") || raw === "") {
-    return `Could not reach ${origin}. Check that the ArchX3D server is running and that it allows requests from this page.`;
+    return "ArchX3D's engine is not answering. Close ArchX3D, open it again and retry.";
   }
   if (text.includes("json") || text.includes("parse") || text.includes("glb")) {
-    return "The model downloaded but could not be parsed. It may be truncated — try regenerating it.";
+    return "The model file is damaged and could not be read. Generate the model again.";
   }
   return raw || "The model could not be loaded.";
-}
-
-function safeOrigin(url: string): string {
-  try {
-    return new URL(url, typeof window === "undefined" ? undefined : window.location.href)
-      .origin;
-  } catch {
-    return url;
-  }
 }

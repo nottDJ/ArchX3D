@@ -74,7 +74,7 @@ export function Slider({
         value={value}
         onChange={onChange}
         aria-label={label}
-        className="h-1 w-full cursor-pointer appearance-none rounded-full bg-white/[0.09] accent-[--accent-solid] focus-visible:ring-2 focus-visible:ring-focus focus-visible:outline-none"
+        className="h-1 w-full cursor-pointer appearance-none rounded-full bg-surface-active accent-(--accent-solid) focus-visible:ring-2 focus-visible:ring-focus focus-visible:outline-none"
       />
       {hint && <p className="mt-1 text-[11px] leading-relaxed text-tertiary">{hint}</p>}
     </div>
@@ -111,7 +111,7 @@ export function Toggle({
             onChange={onChange}
             className="peer sr-only"
           />
-          <span className="block h-5 w-9 rounded-full bg-white/[0.12] transition-colors peer-checked:bg-accent-solid peer-focus-visible:ring-2 peer-focus-visible:ring-focus" />
+          <span className="block h-5 w-9 rounded-full bg-surface-active transition-colors peer-checked:bg-accent-solid peer-focus-visible:ring-2 peer-focus-visible:ring-focus" />
           <span className="pointer-events-none absolute top-0.5 left-0.5 block h-4 w-4 rounded-full bg-white transition-transform peer-checked:translate-x-4" />
         </span>
       </label>

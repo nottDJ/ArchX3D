@@ -150,7 +150,7 @@ class JobRegistry:
         from two threads.
         """
         job = Job(id=uuid.uuid4().hex[:12], project_id=project_id, kind=kind)
-        job.emit("QUEUED", f"{kind} queued")
+        job.emit("QUEUED", "Waiting to start")
         with self._lock:
             for other in self._jobs.values():
                 if other.project_id == project_id and not other.finished:
