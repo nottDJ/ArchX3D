@@ -320,9 +320,9 @@ request was rejected — check that the webview's origin is in `server.py`'s
 `build.ps1` produces the installer; [`RELEASING.md`](RELEASING.md) says what is
 checked before it ships. The steps that need administrator rights — install
 over the previous version, first launch, uninstall, install again — are
-scripted in `desktoperify-install.ps1`, which runs them silently, asks the
+scripted in `desktop\verify-install.ps1`, which runs them silently, asks the
 installed app's own backend for its version and project list, and writes
-`desktoperify-install-report.txt`. Projects in `%LOCALAPPDATA%\ArchX3D` are
+`desktop\verify-install-report.txt`. Projects in `%LOCALAPPDATA%\ArchX3D` are
 counted before and after every step and never touched.
 
 ## 10. Known limitations

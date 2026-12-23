@@ -204,6 +204,17 @@ faces.
    partition that stops a metre short of the corridor wall it runs into has a
    doorway there, not an open side. Both are completed **and the gap is
    reported**, so it becomes an opening rather than being quietly made solid.
+6. **Openings from wall to wall.** A door across a passage or a window across
+   the mouth of a recess has no pier on either side, so nothing is drawn along
+   its line except the opening itself: no face, no gap, nothing to bridge. It
+   gets a wall of its own when **both** its ends arrive at walls that cross its
+   line and no wall already runs along it. Only a door's or a window's own span
+   counts. A header band drawn the same way is a beam across a room.
+
+Line work already read as a door symbol is kept out of this stage. On a drawing
+whose layers do not name the walls, a door leaf on layer `0` would otherwise be
+read as wall — and two doors sharing a corner each lay their open leaf along
+the other's doorway.
 
 Thickness is measured, never configured. Conventions only break ties.
 
@@ -260,7 +271,28 @@ A header bears on the piers either side of the hole it spans, so it is never
 narrower than the opening and is often wider. Where two pieces of evidence
 disagree about width, the narrower, more specific one is the opening.
 
-Kind is settled from evidence, not from size alone: a swing means a door,
+Loose line work is separated before it is measured, by the ends that close it:
+
+* a frame in each leaf of a **cavity wall** is a window in each leaf, not one
+  band as deep as the whole wall and centred on the cavity;
+* windows **coupled** at a mullion joint are two when a jamb stands on each
+  side of the joint and nothing runs across it;
+* a slit window **deeper than it is wide** runs the way its glass does.
+
+An opening goes to a wall it is actually drawn in: a band must touch the wall,
+and a door symbol's wall is on the side away from its leaf. A single leaf wider
+than 1.35 m is believed, up to 3 m, only where its doorway fills a break in a
+wall. A pair of jamb marks may stand against a crossing wall at both ends, when
+the marks themselves face each other.
+
+Whether the drawing's own wall lines stop at an opening is asked of the wall's
+two faces, found by being one thickness apart: welding corners moves a
+centreline a few centimetres off its faces, and asking only for a face exactly
+half a thickness away left good doors unconfirmed.
+
+Kind is settled from evidence, not from size alone: a swing means a door —
+the opening's own swing, which shuts across it, not that of the door sharing
+its jamb —
 glazing means a window, and a wide hole means a garage door only when the wall
 is an exterior one — a wide hole in an interior wall is a cased opening between
 two rooms.
@@ -278,7 +310,9 @@ never splits a room. A cased opening between a dining room and a great room
 likewise leaves one face, which is architecturally correct. Where such a face
 carries more than one *recognised room name*, it is partitioned between them
 and every part is flagged `open_plan`, so "a wall divides these" and "a drafter
-named two parts of one space" stay distinguishable.
+named two parts of one space" stay distinguishable. A name gets one connected
+part, the one it is written in; floor cut off behind a wall's end joins the
+room it opens to rather than becoming a second kitchen.
 
 **Rooms the walls bound but do not close.** The graph is exact, so one break
 in a wall line and a face does not exist — a doorway at the end of a wall drawn

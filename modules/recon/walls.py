@@ -1008,6 +1008,130 @@ def weld_tees(walls: List[Wall], tol: float = TEE_TOL) -> int:
     return moved
 
 
+#: How far an opening's drawn end may stand from the face of the wall it runs
+#: up to, in metres: a frame set in from its jamb, or a symbol hinged on a
+#: face rather than the centreline.
+SPAN_REACH = 0.1
+
+#: A wall crosses the end of an opening when it runs at least this far off the
+#: opening's own direction, in degrees. Nearer than that it is a wall the
+#: opening continues, which the bridging of faces already joins.
+SPAN_CROSSING_DEG = 30.0
+
+
+def span_openings(walls: List[Wall], spans: Sequence,
+                  inferred: Sequence[Tuple[str, float, float]] = ()
+                  ) -> Tuple[List[Wall], List[Tuple[str, float, float]]]:
+    """Give a wall to each opening that fills the whole gap between two walls.
+
+    A door at the end of a passage, or a window across the mouth of a recess,
+    runs from the side of one wall to the side of another. There is no pier on
+    either side of it, so there is no line work along its own direction, no
+    face to pair and nothing to bridge: the opening is found and then dropped
+    for want of a wall, and the room behind it never closes.
+
+    Building that wall invents nothing. The drawing marks an opening there,
+    and an opening is in a wall by definition. It is held to exactly that: the
+    span is a door's or a window's own (never a beam's, which crosses open
+    space between two walls and is drawn just like this), **both** its ends
+    must arrive at walls that cross its line, and no wall may already run
+    along it. A symbol with a free end stays without a wall, as before.
+
+    ``spans`` are ``(centre, angle, width, thickness or None, source_ids)``;
+    a missing thickness is taken from the thinner of the two walls it joins.
+    Returns the walls added, and ``inferred`` with its offsets corrected for
+    walls that were lengthened to a new corner.
+    """
+    added: List[Wall] = []
+    shifts: Dict[str, float] = {}
+    if not spans or len(walls) < 2:
+        return added, list(inferred)
+    thickest = max(w.thickness for w in walls)
+    # A corner wall may be lengthened by at most half a thickness and the
+    # reach, and every query below is within a thickness of a wall's body.
+    grid = _WallGrid(walls, lambda o: 2.0 * thickest + 2.0 * SPAN_REACH)
+
+    def crossing(p: XY, d: XY, outward: float, depth: float):
+        """The wall whose body this end of the opening arrives at."""
+        best = None
+        for w in grid.near(p[0], p[1], p[0], p[1]):
+            if w.length < 1e-9:
+                continue
+            wd = w.direction
+            cross = d[0] * wd[1] - d[1] * wd[0]
+            if abs(cross) < math.sin(math.radians(SPAN_CROSSING_DEG)):
+                continue
+            vx, vy = w.start[0] - p[0], w.start[1] - p[1]
+            along = (vx * wd[1] - vy * wd[0]) / cross      # from p, along d
+            at = (vx * d[1] - vy * d[0]) / cross           # from w.start, along w
+            if abs(along) > w.thickness / 2.0 / abs(cross) + SPAN_REACH:
+                continue
+            # The wall must reach the opening's line: at a corner its
+            # centreline stops up to half the opening's depth short of it.
+            over = max(-at, at - w.length, 0.0)
+            if over > depth / 2.0 + SPAN_REACH:
+                continue
+            key = (over, abs(along))
+            if best is None or key < best[0]:
+                best = (key, w, at, along * outward)
+        return best
+
+    for centre, angle, width, thickness, source_ids in spans:
+        r = math.radians(angle)
+        d = (math.cos(r), math.sin(r))
+        if _wall_along(walls + added, centre, d, width):
+            continue
+        depth = thickness or DEFAULT_THICKNESS
+        ends = []
+        for sign in (-1.0, 1.0):
+            p = (centre[0] + d[0] * width / 2.0 * sign,
+                 centre[1] + d[1] * width / 2.0 * sign)
+            hit = crossing(p, d, sign, depth)
+            if hit is None:
+                break
+            ends.append((p, sign, hit))
+        if len(ends) < 2 or ends[0][2][1] is ends[1][2][1]:
+            continue
+        points = []
+        for p, sign, (_key, w, at, outward) in ends:
+            x = (p[0] + d[0] * outward * sign, p[1] + d[1] * outward * sign)
+            wd = w.direction
+            if at < 0.0:
+                w.start = (w.start[0] + wd[0] * at, w.start[1] + wd[1] * at)
+                shifts[w.id] = shifts.get(w.id, 0.0) - at
+                x = w.start
+            elif at > w.length:
+                extra = at - w.length
+                w.end = (w.end[0] + wd[0] * extra, w.end[1] + wd[1] * extra)
+                x = w.end
+            points.append(x)
+        added.append(Wall(
+            # Not a "w" number: walls absorbed by gap repair leave holes in
+            # that sequence, so the next one along may already be in use.
+            id="span%d" % (len(added) + 1),
+            start=points[0], end=points[1],
+            thickness=thickness or min(e[2][1].thickness for e in ends),
+            source_ids=sorted(source_ids), confidence=0.75))
+    walls.extend(added)
+    return added, [(wid, lo + shifts.get(wid, 0.0), hi + shifts.get(wid, 0.0))
+                   for wid, lo, hi in inferred]
+
+
+def _wall_along(walls: Sequence[Wall], centre: XY, d: XY, width: float) -> bool:
+    """Whether a wall already runs along this opening, at its middle."""
+    for w in walls:
+        if w.length < 1e-9:
+            continue
+        wd = w.direction
+        if abs(wd[0] * d[1] - wd[1] * d[0]) > math.sin(math.radians(SPAN_CROSSING_DEG)):
+            continue
+        vx, vy = centre[0] - w.start[0], centre[1] - w.start[1]
+        if -0.05 <= vx * wd[0] + vy * wd[1] <= w.length + 0.05 and \
+                abs(-vx * wd[1] + vy * wd[0]) <= w.thickness / 2.0 + SNAP_TOL / 2.0:
+            return True
+    return False
+
+
 def snap_endpoints(walls: List[Wall], tol: float = SNAP_TOL) -> None:
     """Weld wall ends that are within ``tol`` into a single shared point."""
     pts: List[Tuple[Wall, str, XY]] = []
@@ -1065,6 +1189,9 @@ class WallResult:
     #: closed to make a wall continuous. Each one is a hole that has to be cut
     #: back out, or the model gains a door-shaped piece of solid wall.
     inferred_openings: List[Tuple[str, float, float]] = field(default_factory=list)
+    #: Walls that exist only as the opening filling them, from one wall to
+    #: another (:func:`span_openings`). They have no faces of their own.
+    spanning: set = field(default_factory=set)
 
 
 def _dominant_layer(layers: Sequence[Tuple[str, float]]) -> str:
@@ -1111,10 +1238,20 @@ def reconstruct(drawing: CadDrawing, *,
                 default_thickness: float = DEFAULT_THICKNESS,
                 bridges: Optional[Sequence] = None,
                 through: Optional[Sequence] = None,
+                exclude: Optional[set] = None,
+                spans: Sequence = (),
                 ) -> WallResult:
-    """Reconstruct wall systems from a read drawing."""
+    """Reconstruct wall systems from a read drawing.
+
+    ``exclude`` are ids of line work already read as something else — the
+    leaves of door symbols — which must not be read as wall as well.
+    ``spans`` are the doors and windows that know their own extent, for the
+    ones that fill a gap between two walls (see :func:`span_openings`).
+    """
     t0 = time.perf_counter()
     prims, selection = _wall_source_prims(drawing)
+    if exclude:
+        prims = [p for p in prims if p.id not in exclude]
     faces = build_faces(prims, bridges=bridges, through=through)
     total_face_length = sum(f.length for f in faces)
 
@@ -1178,6 +1315,7 @@ def reconstruct(drawing: CadDrawing, *,
     inferred = close_collinear_gaps(walls)
     extend_to_intersections(walls)
     snap_endpoints(walls)
+    spanned, inferred = span_openings(walls, spans, inferred)
     weld_tees(walls)
     id_map = {w.id: "w%d" % i for i, w in enumerate(walls, 1)}
     inferred = [(id_map.get(wid, wid), lo, hi) for wid, lo, hi in inferred]
@@ -1197,12 +1335,14 @@ def reconstruct(drawing: CadDrawing, *,
         "distinct_thickness_m": thicknesses[:12],
         "walls": len(walls),
         "closed_doorway_gaps": len(inferred),
+        "spanning_walls": len(spanned),
         "wall_length_m": round(sum(w.length for w in walls), 2),
         "seconds": round(time.perf_counter() - t0, 3),
     }
     return WallResult(walls=walls, faces=faces, method=method,
                       leftovers=leftovers, stats=stats,
-                      inferred_openings=inferred)
+                      inferred_openings=inferred,
+                      spanning={w.id for w in spanned})
 
 
 def _wall_envelope_ring(walls: Sequence[Wall]):

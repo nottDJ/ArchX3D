@@ -386,7 +386,7 @@ Everything P0/P1 found in session 1 is resolved (see the tracker). Remaining, in
    Only stand-in converters were tested (see the DWG work-log entry). If ODA's CLI
    differs from what `modules/cad/dwg.py#_run_oda` sends
    (`<in> <out> ACAD2018 DXF 0 1 plan.dwg`), fix it there.
-2. **P1 — Build and smoke-test the desktop installer** (`.\desktopuild.ps1`). `cargo check`
+2. **P1 — Build and smoke-test the desktop installer** (`.\desktop\build.ps1`). `cargo check`
    passes, but the frozen bundle was not rebuilt this session. Check in the installed app:
    - Lighting presets load: `lighting_config._presets_path` falls back to `_MEIPASS/modules/`.
    - `ARCHX3D_BLENDER` reaches the backend.

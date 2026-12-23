@@ -93,13 +93,13 @@ The installer is per-machine, so each of these raises a Windows prompt.
 Steps 1–3 and 6–9 are scripted — from an **elevated** PowerShell:
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\desktoperify-install.ps1
+powershell -ExecutionPolicy Bypass -File .\desktop\verify-install.ps1
 ```
 
 It installs silently over whatever is there, starts the installed app, asks
 its backend for its version, Blender and project list, closes it and checks
 nothing is left running, uninstalls, checks the projects are still on disk,
-installs again, and writes `desktoperify-install-report.txt`. Steps 4, 5 and
+installs again, and writes `desktop\verify-install-report.txt`. Steps 4, 5 and
 10 are for a person: build a model and walk through it in the installed app.
 
 On a machine that has the previous version installed:

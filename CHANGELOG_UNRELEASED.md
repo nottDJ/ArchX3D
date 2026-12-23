@@ -13,8 +13,43 @@ a downgrade to the installer.
 
 ## Fixed
 
+### Keeping work, and finding the way back (client-ready work, December 2026)
+
+- **Edits, reviews and finished models survive failure.** Unapplied edits stay
+  in the browser through a failed Apply or a reload; analysing again asks
+  first, keeps the previous edited review and can restore it; a failed or
+  stopped build leaves the last good model in place.
+- The wizard can be re-entered at any step, including the result; a damaged
+  project says so instead of breaking the list; one lost poll no longer ends
+  progress; hidden projects can be shown again.
+- The review editor is readable in both themes, shows pending additions and
+  lights at once, and lets storey height and drawing units be set.
+- The desktop app opens on the dashboard and accepts files dropped on it.
+
+### Furnishing around the real building (December 2026)
+
+- **Without photographs, doors and windows never reached the furnishing step**,
+  so wardrobes crossed windows and desks stood in doorways. Over 29 sample
+  plans no door is now blocked, on either side; walls standing inside an open
+  plan are avoided too.
+- **Pictures, mirrors and televisions stood on the floor** (102 of them over
+  the same plans). They hang on a wall, at a sensible height.
+- **Bathrooms had no fittings.** They get a toilet, basin and shower, and a
+  bath where there is room: 15 of 16 sample bathrooms have a toilet; the
+  sixteenth has no pose for one clear of its door and window.
+- Furniture is coloured by kind instead of uniformly grey, appliances and
+  bathroom fittings have their own shapes, and wood grain runs along the plank.
+- Viewer: lamps no longer wash rooms out, the whole building is in view when
+  it opens, and highlighting a room no longer fades shared materials elsewhere.
+
 ### Reconstruction engine
 
+- **Doors and windows were missed where no wall line hosts them**: openings that
+  fill the whole gap between two walls, wide leaves, doors on slightly shifted
+  walls, and paired frames in cavity walls. **Measured effect** on the corpus:
+  door recall 0.900 → 0.943 and precision 0.989 → 0.997; window recall
+  0.880 → 0.923 and precision 0.997 → 1.000; room recall 0.948 → 0.954. One
+  drawing scores worse (`resplan_res_11216_A`, see `tests/corpus/README.md`).
 - **A room with one break in its walls was lost, and its floor with it.** Rooms
   were only the closed faces of the wall graph, and the floor slab is the
   union of the rooms. A doorway at the end of a wall drawn with no symbol, a

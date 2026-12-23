@@ -740,15 +740,56 @@ def _split_open_plan(poly, labels: Sequence[Label]) -> List[Tuple[object, Option
                                 envelope=poly, tolerance=0.0)
     except Exception:
         return [(poly, labels[0])]
-    out: List[Tuple[object, Optional[Label]]] = []
+    # A cell is convex and the space is not, so a cell can reach round a wall
+    # and take a corner of the space on the far side of it. The part holding
+    # the label is the room; the corner is more of whichever room it opens to.
+    owned: List[list] = []
+    strays: List[object] = []
+    free = list(labels)
     for cell in cells.geoms:
-        piece = cell.intersection(poly)
-        for part in _as_polygons(piece):
-            if part.area < MIN_ROOM_AREA:
+        for part in _as_polygons(cell.intersection(poly)):
+            mine = next((t for t in free if part.covers(Point(*t.point))), None)
+            if mine is None or part.area < MIN_ROOM_AREA:
+                strays.append(part)
                 continue
-            owner = min(labels, key=lambda t: part.centroid.distance(Point(*t.point)))
-            out.append((part, owner))
-    return out or [(poly, labels[0])]
+            free.remove(mine)
+            owned.append([part, mine])
+    if not owned:
+        return [(poly, labels[0])]
+    _give_strays_away(strays, owned)
+    return [(part, label) for part, label in owned]
+
+
+#: Two parts of one open space share a boundary at least this long, in metres:
+#: narrower than any way through, so that only touching at a corner is ruled
+#: out.
+STRAY_CONTACT = 0.1
+
+
+def _give_strays_away(strays: List[object], owned: List[list]) -> None:
+    """Join each unnamed part to the named one it shares the most edge with.
+
+    Repeated, because a part may touch a named room only through another part.
+    Each was cut from one connected space, so in the end every one is taken;
+    the exception is a sliver touching at a point, which is left out as floor
+    too small to be a room always was.
+    """
+    pending = list(strays)
+    while pending:
+        best = None
+        for i, part in enumerate(pending):
+            for j, (room, _label) in enumerate(owned):
+                contact = part.buffer(0.001).intersection(room.boundary).length
+                if contact >= STRAY_CONTACT and (best is None or contact > best[0]):
+                    best = (contact, i, j)
+        if best is None:
+            return
+        _contact, i, j = best
+        # Closed by a hair, so parts meeting along a cut fuse exactly.
+        joined = owned[j][0].buffer(1e-6).union(pending.pop(i).buffer(1e-6)).buffer(-1e-6)
+        whole = _as_polygons(joined)
+        if len(whole) == 1:
+            owned[j][0] = whole[0]
 
 
 def _make_room(rid: str, poly, label: Optional[Label], *, open_plan: bool) -> Room:

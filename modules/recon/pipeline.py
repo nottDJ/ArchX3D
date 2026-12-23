@@ -83,7 +83,9 @@ def reconstruct(path: str, *,
 
         t = time.perf_counter()
         wall_result = WL.reconstruct(cad, bridges=OP.bridges(evidence),
-                                     through=OP.through_spans(evidence))
+                                     through=OP.through_spans(evidence),
+                                     exclude=OP.symbol_lines(cad, evidence),
+                                     spans=OP.wall_spans(evidence))
         timings["walls"] = round(time.perf_counter() - t, 3)
 
         t = time.perf_counter()
@@ -104,7 +106,8 @@ def reconstruct(path: str, *,
         timings["structures"] = round(time.perf_counter() - t, 3)
 
         t = time.perf_counter()
-        openings = OP.assign(evidence, walls, cad, faces=wall_result.faces)
+        openings = OP.assign(evidence, walls, cad, faces=wall_result.faces,
+                             spanning=wall_result.spanning)
         # Doorways the wall repair had to close over, so the model does not
         # gain a solid slab where the drawing left a way through.
         inferred = [span for span in wall_result.inferred_openings

@@ -232,7 +232,8 @@ slightly sunk into the slab, far too little to ever begin above a ceiling.
 
 ### Framing
 
-`fitCameraToBox` fits on **both** axes and takes the larger distance. Fitting on
+`fitCameraToBox` backs off until **every corner** of the building is in frame,
+perspective included. Fitting on
 height alone crops a wide building at the sides — the common case, since
 buildings are much wider than they are tall. The default direction is a raised
 three-quarter view, which is how architectural drawings are conventionally
@@ -557,7 +558,10 @@ leaves the user working out which way they are facing from the 3D view, which is
 exactly the question a minimap exists to answer.
 
 Rooms are clickable. The room you are standing in is highlighted green and
-labelled "here" in the list.
+labelled "here" in the list. Selecting a room in orbit fades the others: each
+faded mesh gets its own dimmed copy of its material, because rooms share
+materials and fading the original would fade the selected room too. Walk mode
+never fades anything.
 
 ---
 
@@ -595,7 +599,10 @@ Units: preset sun strength (Blender W/m²) × 0.383 = viewer intensity, so the
 old generic rig's 3.0 sun is the viewer's historical 1.15; sky strength ×
 0.35 = hemisphere intensity; lamps are in watts after `lights.ts` undoes the
 exporter's W→cd conversion, and a preset scales them *relative to* the power
-the build already applied.
+the build already applied. Interiors are lit by lamps far closer to a surface
+than the sun's scale expects, so `lampExposure` brings a building's typical lamp
+down to `TYPICAL_LAMP_LIMIT` and scales the rest with it; relative brightness
+between rooms is kept.
 
 ## 10. Performance
 

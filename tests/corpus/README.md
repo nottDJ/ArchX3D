@@ -135,25 +135,23 @@ the rest. What a drawing is made of changes what is achievable:
 | metric | floor | where it comes from |
 |---|---|---|
 | `unit_accuracy` | **1.0**, exact | Getting the scale wrong is not a degraded model, it is a wrong one — the founding bug was a house rebuilt 0.8 m across. Nothing below 100% is acceptable, and the corpus has never missed one. |
-| `door_precision` / `window_precision` | 0.96–0.99 | An invented opening is a hole in a wall that is not there. Precision is held near the ceiling deliberately, so recall may never be bought with false positives. |
-| `window_recall` | 0.72 (buildingSMART), 0.93–0.94 (ResPlan) | The split is the point. Converted BIM sheets include models that draw windows as bare gaps with no glazing line; the engine will not call those windows without evidence. See the Schependomlaan note above and P1.2. |
-| `door_recall` | 0.83–0.87 | Same reasoning, one step easier: a swing is drawn more reliably than glazing. |
-| `room_recall` | 0.72 (composed), 0.83 (ResPlan), 0.88 (BIM) | Composed sheets are lowest because several buildings on one sheet give the segmentation more ways to join two rooms through a doorway jog. |
-| `footprint_iou_median` | 0.80 (composed), 0.90 (BIM), 0.97 (ResPlan) | Composed and BIM sheets carry geometry outside the building — site work, curtain walls, balconies — and the truth footprint draws the line in a place the drawing does not mark. |
-| `structure_accuracy` | 0.89–1.0 | How often the right number of buildings and storeys came out. |
+| `door_precision` / `window_precision` | 0.98–0.99 | An invented opening is a hole in a wall that is not there. Precision is held near the ceiling deliberately, so recall may never be bought with false positives. |
+| `window_recall` | 0.82 (buildingSMART), 0.96 (composed), 0.97 (ResPlan) | The split is the point. Converted BIM sheets include models that draw windows as bare gaps with no glazing line; the engine will not call those windows without evidence. See the Schependomlaan note above and P1.2. |
+| `door_recall` | 0.90 (buildingSMART), 0.94 (composed), 0.95 (ResPlan) | Same reasoning. The BIM truth lists some openings of one building two or three times, so its recall cannot reach 1. |
+| `room_recall` | 0.89 (composed), 0.92 (BIM), 0.95 (ResPlan) | Composed sheets are lowest because several buildings on one sheet give the segmentation more ways to join two rooms through a doorway jog. |
+| `footprint_iou_median` | 0.95 (composed), 0.95 (BIM), 0.97 (ResPlan) | Composed and BIM sheets carry geometry outside the building — site work, curtain walls, balconies — and the truth footprint draws the line in a place the drawing does not mark. |
+| `structure_accuracy` | 0.97–1.0 | How often the right number of buildings and storeys came out. |
 
 The thresholds suggested as a starting point in the release brief were
 `footprint IoU >= 0.95`, `window precision >= 95%`, `room recall >= 90%`.
-Precision is met and exceeded. The other two are **not** appropriate as global
-gates on this corpus, and the measurements say why rather than the other way
-round:
+All three are now met by every dataset group (footprint as a median), though not
+by every single drawing. The floors are still kept per group: one global number
+would leave slack behind the groups that do better.
 
-* `footprint_iou >= 0.95` holds on ResPlan (0.9951) but not on the composed
-  site plans (0.8503), where the truth footprint is a judgement about where a
-  terrace ends, not a fact the drawing states.
-* `room_recall >= 90%` holds on the real BIM sheets (0.9173) but not on the
-  composed ones (0.7558). Raising the floor to 0.90 would not improve the
-  engine; it would fail the build on drawings the engine reads correctly.
+One truth file is known to be doubtful. `resplan_res_11216_A` omits the kitchen,
+living room and hall, because undrawn gaps leave its outline open. The engine now
+closes that house and is scored down for it (footprint IoU 0.384). The truth has
+not been changed to suit the result.
 
 So the gates are per group, at the measured level, and a change that improves
 a number should raise its floor rather than leave slack behind it.

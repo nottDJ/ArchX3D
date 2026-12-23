@@ -31,30 +31,39 @@ CORPUS = sorted(p for p in glob.glob(os.path.join(ROOT, "tests", "corpus", "**",
 #: group -> metric -> floor (or exact value for accuracies that are all-or-nothing)
 FLOORS = {
     "ResPlan": {
-        "door_precision": 0.99, "door_recall": 0.85,
-        "window_precision": 0.99, "window_recall": 0.94,
+        # Recall raised 2026-12 when openings that fill the gap between two
+        # walls, wide leaves and doors on displaced walls began to be kept
+        # (tests/test_recon_recall.py): measured 0.969 / 0.992, was
+        # 0.876 / 0.969.
+        "door_precision": 0.99, "door_recall": 0.95,
+        "window_precision": 0.99, "window_recall": 0.97,
         # Raised 2026-11 when rooms the walls bound but do not close began to
         # be recovered (topology._recover_bounded): measured 0.972 / 0.861.
         "room_recall": 0.95, "room_count_accuracy": 0.84,
         "footprint_iou_median": 0.97, "unit_accuracy": 1.0,
-        "structure_accuracy": 0.94,
+        "structure_accuracy": 0.97,
     },
     "buildingSMART Community Sample Test Files": {
-        "door_precision": 0.96, "door_recall": 0.87,
-        "window_precision": 0.97, "window_recall": 0.72,
+        # Measured 0.995 / 0.915 / 1.0 / 0.842 after the same change, was
+        # 0.981 / 0.901 / 0.992 / 0.766. The truth lists some openings of one
+        # building two or three times over, so recall cannot reach 1.
+        "door_precision": 0.98, "door_recall": 0.90,
+        "window_precision": 0.98, "window_recall": 0.82,
         # Measured 0.947 recall and 0.971 footprint IoU after the same change.
         "room_recall": 0.92, "room_count_accuracy": 0.90,
         "footprint_iou_median": 0.95, "unit_accuracy": 1.0,
         "structure_accuracy": 1.0,
     },
     "ResPlan + OpenStreetMap (composed)": {
-        "door_precision": 0.98, "door_recall": 0.83,
-        "window_precision": 0.99, "window_recall": 0.93,
+        # Measured 0.965 / 0.977 recall after the same change, was
+        # 0.866 / 0.959.
+        "door_precision": 0.98, "door_recall": 0.94,
+        "window_precision": 0.99, "window_recall": 0.96,
         # Measured 0.922 / 0.906 / 0.984 after the same change (was
         # 0.756 / 0.866 / 0.850): composed sites lost the most rooms to it.
         "room_recall": 0.89, "room_count_accuracy": 0.88,
         "footprint_iou_median": 0.95, "unit_accuracy": 1.0,
-        "structure_accuracy": 0.89,
+        "structure_accuracy": 1.0,
     },
 }
 
