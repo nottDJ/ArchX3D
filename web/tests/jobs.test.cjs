@@ -136,3 +136,47 @@ describe("project names", () => {
     assert.equal(defaultName({ project_id: "a", dxf: null, name: 7 }), "Untitled project");
   });
 });
+
+describe("requests to the engine", () => {
+  const { engineFetch } = require("../.test-build/viewer/lib/engineFetch.js");
+  const QUICK = [1, 1, 1];
+  const original = globalThis.fetch;
+  /** Refuse the first `refusals` connections, then answer. */
+  const flaky = (refusals) => {
+    const calls = [];
+    globalThis.fetch = async (url, init) => {
+      calls.push(`${init?.method ?? "GET"} ${new URL(url).pathname}`);
+      if (calls.length <= refusals) throw new TypeError("Failed to fetch");
+      return { ok: true, status: 200 };
+    };
+    return calls;
+  };
+  const restore = () => { globalThis.fetch = original; };
+
+  it("repeats a read that was refused", async () => {
+    const calls = flaky(2);
+    try {
+      assert.equal((await engineFetch("http://127.0.0.1:1/api/projects", undefined, QUICK)).status, 200);
+      assert.equal(calls.length, 3);
+    } finally { restore(); }
+  });
+
+  it("sends a write once, after making sure the engine answers", async () => {
+    const calls = flaky(2);
+    try {
+      await engineFetch("http://127.0.0.1:1/api/projects", { method: "POST" }, QUICK);
+      assert.deepEqual(calls.slice(-2), ["GET /api/health", "POST /api/projects"]);
+      assert.equal(calls.filter((call) => call.startsWith("POST")).length, 1);
+    } finally { restore(); }
+  });
+
+  it("gives up on an engine that is really gone, and never repeats a write", async () => {
+    const calls = flaky(Infinity);
+    try {
+      await assert.rejects(engineFetch("http://127.0.0.1:1/api/x", undefined, QUICK));
+      assert.equal(calls.length, 4);
+      await assert.rejects(engineFetch("http://127.0.0.1:1/api/x", { method: "DELETE" }, QUICK));
+      assert.equal(calls.filter((call) => call.startsWith("DELETE")).length, 1);
+    } finally { restore(); }
+  });
+});

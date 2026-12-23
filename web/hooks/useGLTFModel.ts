@@ -39,6 +39,8 @@ import { MeshoptDecoder } from "three/examples/jsm/libs/meshopt_decoder.module.j
 
 import { toViewerLightUnits } from "@/lib/viewer/lights";
 import { simplifyMaterials } from "@/lib/viewer/materials";
+import { API_BASE_URL } from "@/lib/api";
+import { engineReady } from "@/lib/engineFetch";
 import { parseManifest } from "@/lib/viewer/manifest";
 import type { LoadState, SceneManifest } from "@/types/viewer";
 
@@ -170,7 +172,7 @@ export function useGLTFModel(url: string | null): UseGLTFModel {
     // A retry must not be answered from the cache that produced the failure.
     const request = attempt === 0 ? url : `${url}${url.includes("?") ? "&" : "?"}retry=${attempt}`;
 
-    loader.load(
+    const load = () => loader.load(
       request,
       (gltf) => {
         if (cancelled) {
@@ -224,6 +226,15 @@ export function useGLTFModel(url: string | null): UseGLTFModel {
         });
       },
     );
+
+    // The model is one large request with no retry of its own; see engineFetch.
+    if (request.startsWith(API_BASE_URL)) {
+      void engineReady(request).then(() => {
+        if (!cancelled) load();
+      });
+    } else {
+      load();
+    }
 
     return () => {
       cancelled = true;

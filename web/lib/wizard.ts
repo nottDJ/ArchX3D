@@ -8,6 +8,7 @@
  */
 
 import { API_BASE_URL } from "./api";
+import { engineFetch } from "./engineFetch";
 
 // ---------------------------------------------------------------------------
 // Wizard steps
@@ -464,7 +465,7 @@ export class WizardApiError extends Error {
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   let response: Response;
   try {
-    response = await fetch(`${API_BASE_URL}${path}`, init);
+    response = await engineFetch(`${API_BASE_URL}${path}`, init);
   } catch {
     // A network-level failure is almost always "the backend is not running",
     // which is far more useful to say than "Failed to fetch".

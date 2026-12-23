@@ -49,10 +49,12 @@ def step_over_reserved(granted: Callable[[], bool] = _automatic_port_granted,
     return limit
 
 
-def keep_clear(interval: float = 1.0) -> threading.Event:
+def keep_clear(interval: float = 0.25) -> threading.Event:
     """Go on stepping over the block for as long as the program runs.
 
-    The counter comes round again after some 14,000 connections by any program.
+    A browser engine moves the counter about at random, so it can land inside
+    the block at any time. The page repeats what was refused meanwhile
+    (web/lib/engineFetch.ts).
     Returns an event that stops the checking when set.
     """
     stop = threading.Event()

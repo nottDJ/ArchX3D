@@ -22,6 +22,7 @@
  */
 
 import { API_BASE_URL } from "./api";
+import { engineFetch } from "./engineFetch";
 import {
   adoptServerProjects,
   defaultName,
@@ -266,7 +267,7 @@ export async function renameEverywhere(id: string, name: string): Promise<void> 
   const trimmed = name.trim().slice(0, 80);
   if (!trimmed) return;
   update(id, { name: trimmed });
-  const response = await fetch(`${API_BASE_URL}/api/projects/${encodeURIComponent(id)}`, {
+  const response = await engineFetch(`${API_BASE_URL}/api/projects/${encodeURIComponent(id)}`, {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ name: trimmed }),
@@ -282,7 +283,7 @@ export async function renameEverywhere(id: string, name: string): Promise<void> 
  * is running, a file is open) must leave the project visible.
  */
 export async function deleteEverywhere(id: string): Promise<void> {
-  const response = await fetch(`${API_BASE_URL}/api/projects/${encodeURIComponent(id)}`, {
+  const response = await engineFetch(`${API_BASE_URL}/api/projects/${encodeURIComponent(id)}`, {
     method: "DELETE",
   });
   // Already gone is the outcome that was asked for.
@@ -373,7 +374,7 @@ export interface ProjectList {
 
 /** Every project the backend has on disk, and every folder it could not read. */
 export async function fetchProjectList(signal?: AbortSignal): Promise<ProjectList> {
-  const response = await fetch(`${API_BASE_URL}/api/projects`, {
+  const response = await engineFetch(`${API_BASE_URL}/api/projects`, {
     signal,
     cache: "no-store",
     headers: { Accept: "application/json" },

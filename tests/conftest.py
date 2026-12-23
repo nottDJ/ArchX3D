@@ -19,6 +19,18 @@ for path in (REPO_ROOT, MODULES_DIR):
         sys.path.insert(0, path)
 
 
+@pytest.fixture(scope="session", autouse=True)
+def usable_local_ports():
+    """Tests that start servers fail at random on a machine where a VPN has
+    reserved a run of local ports. The app copes the same way."""
+    import local_ports
+
+    local_ports.step_over_reserved()
+    stop = local_ports.keep_clear()
+    yield
+    stop.set()
+
+
 @pytest.fixture
 def rect_geometry():
     """A 6 x 4 m rectangular room, in the shape ``dxf_extractor`` emits."""

@@ -102,7 +102,10 @@ def _serve(root: str) -> int:
     local_ports.step_over_reserved()
     local_ports.keep_clear()
 
-    uvicorn.run(server.app, host=host, port=port, log_level="info")
+    # Connections are kept for two minutes instead of five seconds, so that the
+    # window opens fewer new ones, each of which could be offered such a port.
+    uvicorn.run(server.app, host=host, port=port, log_level="info",
+                timeout_keep_alive=120)
     return 0
 
 

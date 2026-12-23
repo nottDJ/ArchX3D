@@ -5,6 +5,8 @@
  * every URL is built from a single configurable base.
  */
 
+import { engineFetch } from "./engineFetch";
+
 declare global {
   interface Window {
     /** Injected by the desktop shell before any page script runs. */
@@ -85,7 +87,7 @@ export interface Capabilities {
 }
 
 export async function fetchCapabilities(): Promise<Capabilities> {
-  const response = await fetch(`${API_BASE_URL}/api/capabilities`, { cache: "no-store" });
+  const response = await engineFetch(`${API_BASE_URL}/api/capabilities`, { cache: "no-store" });
   if (!response.ok) throw new Error(`Request failed (${response.status})`);
   return (await response.json()) as Capabilities;
 }
@@ -114,7 +116,7 @@ async function credentialRequest(
   method: "GET" | "PUT" | "DELETE",
   body?: unknown,
 ): Promise<ApiKeyStatus> {
-  const response = await fetch(`${API_BASE_URL}/api/settings/api-key`, {
+  const response = await engineFetch(`${API_BASE_URL}/api/settings/api-key`, {
     method,
     headers: body ? { "Content-Type": "application/json" } : undefined,
     body: body ? JSON.stringify(body) : undefined,
