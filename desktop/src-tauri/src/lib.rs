@@ -99,13 +99,16 @@ pub fn run() {
             let window = tauri::WebviewWindowBuilder::new(
                 app,
                 "main",
-                tauri::WebviewUrl::App("index.html".into()),
+                tauri::WebviewUrl::App("dashboard/index.html".into()),
             )
             .title("ArchX3D")
             .inner_size(1400.0, 900.0)
             .min_inner_size(900.0, 600.0)
             .center()
             .initialization_script(&init)
+            // Tauri otherwise takes file drops for itself, and the page's own
+            // drop areas for drawings and photographs never see them.
+            .disable_drag_drop_handler()
             .build()?;
 
             // The backend is a separate OS process; closing the window must
