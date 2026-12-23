@@ -252,7 +252,7 @@ def scene_manifest(graph=None, config=None, room_transforms=None, *,
         dx, dy, dz = transforms.get(room.id, (0.0, 0.0, 0.0))
         manifest["rooms"].append({
             "id": room.id,
-            "name": (room.room_type or "room").replace("_", " ").title(),
+            "name": _room_name(room.room_type),
             "room_type": room.room_type,
             "style": room.style,
             "area_m2": round(room.area, 2),
@@ -273,6 +273,12 @@ def scene_manifest(graph=None, config=None, room_transforms=None, *,
         })
 
     return manifest
+
+
+def _room_name(room_type):
+    """What to call a room in the viewer; one the drawing does not name is a "Room"."""
+    known = room_type if room_type and room_type != "unknown" else "room"
+    return known.replace("_", " ").title()
 
 
 def _rooms_from_building(building: dict, transforms: dict, config=None) -> list:

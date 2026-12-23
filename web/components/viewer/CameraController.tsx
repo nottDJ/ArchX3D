@@ -50,12 +50,14 @@ import {
 import { loadCamera, saveCamera } from "@/lib/viewer/settings";
 import {
   afterFallingOut,
+  bestRoomView,
   chooseWalkSpawn,
   hasFallenOut,
   openestYaw,
   spawnCandidates,
   supportAt,
 } from "@/lib/viewer/spawn";
+import { roomAt } from "@/lib/viewer/manifest";
 import type { CameraMode, CameraPose, RoomInfo, SavedCamera } from "@/types/viewer";
 
 // ---------------------------------------------------------------------------
@@ -468,7 +470,9 @@ export function CameraController({
       // The room's own storey, not the model's lowest point: flying to a
       // first-floor bedroom at ground level lands the camera under its floor.
       const floorY = (bounds?.min[1] ?? 0) + room.elevation;
-      const view = roomViewpoint(room.bounds_min, room.bounds_max, eyeHeight, floorY);
+      const view =
+        (collider && bestRoomView(room, collider, eyeHeight, floorY)) ||
+        roomViewpoint(room.bounds_min, room.bounds_max, eyeHeight, floorY);
 
       if (mode === "walk") {
         flyTo(groundedSpawn(view.position), view.target);
@@ -494,7 +498,7 @@ export function CameraController({
         centre,
       );
     },
-    [bounds, eyeHeight, flyTo, groundedSpawn, mode],
+    [bounds, collider, eyeHeight, flyTo, groundedSpawn, mode],
   );
 
   useFrame((_, delta) => {
@@ -537,16 +541,8 @@ export function CameraController({
     const x = camera.position.x;
     const y = -camera.position.z;
 
-    let found: string | null = null;
-    for (const room of rooms) {
-      if (
-        x >= room.bounds_min[0] && x <= room.bounds_max[0] &&
-        y >= room.bounds_min[1] && y <= room.bounds_max[1]
-      ) {
-        found = room.id;
-        break;
-      }
-    }
+    const height = camera.position.y - (bounds?.min[1] ?? 0);
+    const found = roomAt(rooms, x, y, height)?.id ?? null;
 
     if (found !== currentRoom.current) {
       currentRoom.current = found;

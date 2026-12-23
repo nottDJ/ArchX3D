@@ -31,7 +31,10 @@
  */
 
 import type { RoomInfo } from "../../types/viewer";
-import { boxCenter, planToViewer, type Box, type Vec3 } from "./bounds";
+import { boxCenter, lookAngles, planToViewer, type Box, type Vec3 } from "./bounds";
+import { pointInPolygon, type Point } from "./polygon";
+
+export { pointInPolygon };
 
 /** Anything that can say where the floor is below a point. `Collider` does. */
 export interface GroundProbe {
@@ -93,22 +96,6 @@ export interface WalkSpawn {
 // ---------------------------------------------------------------------------
 // A point inside a room
 // ---------------------------------------------------------------------------
-
-type Point = readonly [number, number];
-
-/** Even-odd containment. Points on an edge may go either way; that is fine. */
-export function pointInPolygon(point: Point, polygon: ReadonlyArray<Point>): boolean {
-  const [x, y] = point;
-  let inside = false;
-  for (let i = 0, j = polygon.length - 1; i < polygon.length; j = i, i += 1) {
-    const [xi, yi] = polygon[i];
-    const [xj, yj] = polygon[j];
-    if (yi > y !== yj > y && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) {
-      inside = !inside;
-    }
-  }
-  return inside;
-}
 
 function areaCentroid(polygon: ReadonlyArray<Point>): Point | null {
   let area = 0;
@@ -365,4 +352,92 @@ function exitDistance(x: number, z: number, dx: number, dz: number, box: Box): n
 function angleBetween(a: number, b: number): number {
   const d = Math.abs(a - b) % (Math.PI * 2);
   return d > Math.PI ? Math.PI * 2 - d : d;
+}
+
+// ---------------------------------------------------------------------------
+// Standing in a chosen room
+// ---------------------------------------------------------------------------
+
+/** Steps of the grid of places tried across a room, each way. */
+const VIEW_GRID = 7;
+
+/** Clear space wanted around the head, metres: not nose-first against a wardrobe. */
+const VIEW_ELBOW_ROOM = 0.45;
+
+/**
+ * Where to stand in a room to see the most of it, or `null` if nowhere works.
+ *
+ * Tries a grid of places inside the room's outline that have a floor and some
+ * space around them, each looking at the room's middle, and keeps the one with
+ * the longest view. Sight counts only as far as the room's own outline, so a
+ * line through a doorway is not mistaken for a view of the room.
+ */
+export function bestRoomView(
+  room: RoomInfo,
+  probe: GroundProbe & SightProbe,
+  eyeHeight: number,
+  floorY: number,
+): { position: Vec3; target: Vec3 } | null {
+  const polygon = room.polygon;
+  if (polygon.length < 3) return null;
+
+  const middle = interiorPoint(room);
+  const width = room.bounds_max[0] - room.bounds_min[0];
+  const depth = room.bounds_max[1] - room.bounds_min[1];
+  let best: { position: Vec3; target: Vec3 } | null = null;
+  let bestScore = 0;
+
+  for (let i = 0; i < VIEW_GRID; i += 1) {
+    for (let j = 0; j < VIEW_GRID; j += 1) {
+      const px = room.bounds_min[0] + (width * (i + 0.5)) / VIEW_GRID;
+      const py = room.bounds_min[1] + (depth * (j + 0.5)) / VIEW_GRID;
+      if (!pointInPolygon([px, py], polygon)) continue;
+
+      const position = planToViewer(px, py, floorY + eyeHeight);
+      const [x, y, z] = position;
+      if (supportAt(probe, position, eyeHeight) === null) continue;
+
+      let cramped = false;
+      for (let k = 0; k < 8 && !cramped; k += 1) {
+        const a = (k * Math.PI) / 4;
+        cramped = probe.clearance(x, y, z, Math.cos(a), Math.sin(a), VIEW_ELBOW_ROOM) < VIEW_ELBOW_ROOM;
+      }
+      if (cramped) continue;
+
+      const target = planToViewer(middle[0], middle[1], floorY + eyeHeight * 0.85);
+      if (Math.hypot(target[0] - x, target[2] - z) < 0.3) continue;
+      const { yaw } = lookAngles(position, target);
+
+      let score = 0;
+      for (let k = -SIGHT_HALF_WINDOW; k <= SIGHT_HALF_WINDOW; k += 1) {
+        const a = yaw + (k * Math.PI * 2) / SIGHT_SAMPLES;
+        const dx = -Math.sin(a);
+        const dz = -Math.cos(a);
+        const limit = outlineDistance([px, py], [dx, -dz], polygon);
+        score += limit > 0 ? probe.clearance(x, y, z, dx, dz, limit) : 0;
+      }
+      if (score > bestScore + 1e-3) {
+        bestScore = score;
+        best = { position, target };
+      }
+    }
+  }
+  return best;
+}
+
+/** Distance from a point along a direction to where it first leaves the outline. */
+function outlineDistance(from: Point, along: Point, polygon: ReadonlyArray<Point>): number {
+  let nearest = Infinity;
+  for (let i = 0, j = polygon.length - 1; i < polygon.length; j = i, i += 1) {
+    const ex = polygon[i][0] - polygon[j][0];
+    const ey = polygon[i][1] - polygon[j][1];
+    const cross = along[0] * ey - along[1] * ex;
+    if (Math.abs(cross) < 1e-9) continue;
+    const vx = polygon[j][0] - from[0];
+    const vy = polygon[j][1] - from[1];
+    const t = (vx * ey - vy * ex) / cross;
+    const u = (vx * along[1] - vy * along[0]) / cross;
+    if (t > 1e-6 && u >= 0 && u <= 1) nearest = Math.min(nearest, t);
+  }
+  return Number.isFinite(nearest) ? nearest : 0;
 }

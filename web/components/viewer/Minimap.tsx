@@ -32,7 +32,7 @@
 
 import { useMemo } from "react";
 
-import { roomsExtent } from "@/lib/viewer/manifest";
+import { roomsExtent, storeysOf } from "@/lib/viewer/manifest";
 import type { RoomInfo } from "@/types/viewer";
 
 export interface MinimapProps {
@@ -57,7 +57,13 @@ export function Minimap({
   occupied,
   onSelect,
 }: MinimapProps) {
+  // The frame covers every storey, so the plan does not jump between them; the
+  // rooms drawn are one storey's, or two floors would lie over each other.
   const extent = useMemo(() => roomsExtent(rooms), [rooms]);
+  const storeys = useMemo(() => storeysOf(rooms), [rooms]);
+  const at = (id: string | null) =>
+    id ? storeys.find((storey) => storey.rooms.some((room) => room.id === id)) : undefined;
+  const storey = at(occupied) ?? at(selected) ?? storeys[0];
 
   // No rooms, no plan. The infrastructure stays; the widget does not appear.
   if (!extent || rooms.length === 0) return null;
@@ -82,7 +88,7 @@ export function Minimap({
             way a floor plan is drawn.
           */}
           <g transform={`translate(${-originX} ${height + originY}) scale(1 -1)`}>
-            {rooms.map((room) => {
+            {storey.rooms.map((room) => {
               const isSelected = selected === room.id;
               const isOccupied = occupied === room.id;
 
@@ -140,6 +146,9 @@ export function Minimap({
             )}
           </g>
         </svg>
+        {storeys.length > 1 && (
+          <p className="mt-1 text-center text-[10px] text-tertiary">{storey.label}</p>
+        )}
       </div>
     </div>
   );

@@ -54,6 +54,7 @@ const {
   parseRoom,
   roomAt,
   roomsExtent,
+  storeysOf,
 } = require("../.test-build/viewer/lib/viewer/manifest.js");
 
 const {
@@ -681,12 +682,55 @@ describe("scene manifest", () => {
 
   it("finds the room containing a plan point", () => {
     const rooms = [
-      { ...room, id: "a", bounds_min: [0, 0], bounds_max: [6, 4] },
-      { ...room, id: "b", bounds_min: [6, 0], bounds_max: [10, 4] },
+      { ...room, id: "a", bounds_min: [0, 0], bounds_max: [6, 4], polygon: [] },
+      { ...room, id: "b", bounds_min: [6, 0], bounds_max: [10, 4], polygon: [] },
     ];
     assert.equal(roomAt(rooms, 3, 2).id, "a");
     assert.equal(roomAt(rooms, 8, 2).id, "b");
     assert.equal(roomAt(rooms, 20, 20), null);
+  });
+
+  it("tells rooms that lie over each other apart by storey", () => {
+    const rooms = [
+      { ...room, id: "down", elevation: 0, bounds_min: [0, 0], bounds_max: [6, 4], ceiling_height: 3, polygon: [] },
+      { ...room, id: "up", elevation: 3, bounds_min: [0, 0], bounds_max: [6, 4], ceiling_height: 3, polygon: [] },
+    ];
+    assert.equal(roomAt(rooms, 3, 2, 1.65).id, "down");
+    assert.equal(roomAt(rooms, 3, 2, 4.65).id, "up");
+    assert.equal(roomAt(rooms, 3, 2, 20), null);
+    assert.deepEqual(storeysOf(rooms).map((s) => s.rooms.map((r) => r.id)), [["down"], ["up"]]);
+  });
+
+  it("uses the outline of a room, not its box", () => {
+    const ell = [[0, 0], [6, 0], [6, 2], [2, 2], [2, 4], [0, 4]];
+    const rooms = [
+      { ...room, id: "ell", polygon: ell, bounds_min: [0, 0], bounds_max: [6, 4] },
+      { ...room, id: "corner", bounds_min: [2, 2], bounds_max: [6, 4], polygon: [] },
+    ];
+    assert.equal(roomAt(rooms, 5, 3).id, "corner");
+    assert.equal(roomAt(rooms, 1, 3).id, "ell");
+  });
+
+  it("stands clear of furniture, inside the room, when asked to show it", () => {
+    const { bestRoomView } = require("../.test-build/viewer/lib/viewer/spawn.js");
+    const square = { ...room, elevation: 0, bounds_min: [0, 0], bounds_max: [6, 4],
+      polygon: [[0, 0], [6, 0], [6, 4], [0, 4]] };
+    // A tall cupboard fills the plan's left third; anything else is open.
+    const probe = {
+      groundBelow: () => 0,
+      clearance: (x, y, z, dx, dz, reach) => {
+        if (x < 2) return 0;
+        return dx < 0 ? Math.min(reach, (x - 2) / -dx) : reach;
+      },
+    };
+    const view = bestRoomView(square, probe, 1.65, 0);
+    assert.ok(view.position[0] >= 2.45 && view.position[0] < 6);
+    assert.ok(-view.position[2] > 0 && -view.position[2] < 4);
+    assert.equal(bestRoomView(square, { groundBelow: () => null, clearance: () => 9 }, 1.65, 0), null);
+  });
+
+  it("calls a room the drawing does not name a Room", () => {
+    assert.equal(parseRoom({ ...room, name: "Unknown", room_type: "unknown" }).name, "Room");
   });
 });
 

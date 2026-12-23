@@ -17,6 +17,7 @@
  */
 
 import type { ManifestLighting, RoomInfo, SceneManifest } from "../../types/viewer";
+import { pointInPolygon } from "./polygon";
 
 const EMPTY: SceneManifest = {
   version: "0",
@@ -101,7 +102,7 @@ export function parseRoom(raw: unknown): RoomInfo | null {
 
   return {
     id,
-    name: str(input.name) || titleCase(roomType) || id,
+    name: roomName(str(input.name), roomType) || id,
     room_type: roomType,
     style: str(input.style) || undefined,
     area_m2: num(input.area_m2),
@@ -266,25 +267,64 @@ export function roomsExtent(
 /**
  * Which room contains a plan point, or `null` outside every room.
  *
- * Bounding-box test rather than point-in-polygon: room boxes rarely overlap in
- * a segmented plan, the boxes are always present where polygons may not be, and
- * being briefly wrong about which room you are in costs a minimap highlight
- * rather than anything structural.
+ * The outline decides where there is one: the box of an L-shaped living room
+ * covers the bedroom in its corner. `height` is above the model's datum and
+ * picks the storey; without it a two-storey house, whose rooms lie over each
+ * other in plan, named whichever room was larger.
  */
 export function roomAt(
   rooms: readonly RoomInfo[],
   x: number,
   y: number,
+  height?: number,
 ): RoomInfo | null {
   for (const room of rooms) {
+    if (
+      height !== undefined &&
+      (height < room.elevation || height > room.elevation + room.ceiling_height + STOREY_SLACK)
+    ) {
+      continue;
+    }
     if (
       x >= room.bounds_min[0] &&
       x <= room.bounds_max[0] &&
       y >= room.bounds_min[1] &&
-      y <= room.bounds_max[1]
+      y <= room.bounds_max[1] &&
+      (room.polygon.length < 3 || pointInPolygon([x, y], room.polygon))
     ) {
       return room;
     }
   }
   return null;
+}
+
+/** The thickness of a floor slab, which belongs to neither storey. */
+const STOREY_SLACK = 0.2;
+
+/** Rooms whose floors are closer than this are on one storey, split levels included. */
+const STOREY_GAP = 1.5;
+
+export interface Storey {
+  readonly label: string;
+  readonly rooms: readonly RoomInfo[];
+}
+
+/** Rooms by storey, lowest first. One entry for a single-storey building. */
+export function storeysOf(rooms: readonly RoomInfo[]): Storey[] {
+  const groups: { base: number; rooms: RoomInfo[] }[] = [];
+  for (const room of [...rooms].sort((a, b) => a.elevation - b.elevation)) {
+    const last = groups[groups.length - 1];
+    if (last && room.elevation - last.base < STOREY_GAP) last.rooms.push(room);
+    else groups.push({ base: room.elevation, rooms: [room] });
+  }
+  return groups.map((group, i) => ({
+    label: `Level ${i + 1}`,
+    rooms: group.rooms.sort((a, b) => b.area_m2 - a.area_m2),
+  }));
+}
+
+/** A room the drawing does not name is a "Room", not an "Unknown". */
+function roomName(name: string, roomType: string): string {
+  const known = name && name.toLowerCase() !== "unknown" ? name : titleCase(roomType);
+  return known.toLowerCase() === "unknown" ? "Room" : known;
 }

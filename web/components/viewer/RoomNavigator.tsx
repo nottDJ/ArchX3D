@@ -27,6 +27,7 @@
 
 import { useMemo } from "react";
 
+import { storeysOf } from "@/lib/viewer/manifest";
 import type { RoomInfo } from "@/types/viewer";
 import { CloseIcon } from "./icons";
 
@@ -56,6 +57,8 @@ export function RoomNavigator({
     return { area, objects };
   }, [rooms]);
 
+  const storeys = useMemo(() => storeysOf(rooms), [rooms]);
+
   // Nothing to navigate: render nothing. See the note above.
   if (!open || rooms.length === 0) return null;
 
@@ -81,8 +84,13 @@ export function RoomNavigator({
         </button>
       </header>
 
+      {storeys.map((storey) => (
+      <section key={storey.label} aria-label={storey.label}>
+      {storeys.length > 1 && (
+        <h3 className="px-5 pt-3 text-[11px] font-medium text-tertiary">{storey.label}</h3>
+      )}
       <ul className="p-2">
-        {rooms.map((room) => {
+        {storey.rooms.map((room) => {
           const isSelected = selected === room.id;
           const isOccupied = occupied === room.id;
 
@@ -129,6 +137,8 @@ export function RoomNavigator({
           );
         })}
       </ul>
+      </section>
+      ))}
 
       {selected && (
         <div className="px-4 pb-4">
