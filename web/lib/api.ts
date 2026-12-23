@@ -48,16 +48,15 @@ export function projectViewerUrl(projectId: string): string {
 }
 
 /**
- * The GLB produced by the one-shot `/api/generate` pipeline.
+ * The GLB a generation job produced.
  *
- * That pipeline writes to the shared `output/` directory rather than to a
- * per-project one, so the URL carries no job id — the job id identifies the
- * *run*, and the run's artefact is whatever is currently in `output/`. A cache
- * buster is therefore essential: two runs produce the same URL, and without it
- * a user's second model is served from the first one's cache.
+ * The server resolves the job to its project's own model, and falls back to
+ * the shared `output/model.glb` (what the one-shot `/api/generate` pipeline
+ * writes) for a job it no longer knows, e.g. after a restart. The job id is
+ * part of the path, so two builds never share a cache entry.
  */
 export function jobModelUrl(jobId: string): string {
-  return `${API_BASE_URL}/output/model.glb?job=${encodeURIComponent(jobId)}`;
+  return `${API_BASE_URL}/api/jobs/${encodeURIComponent(jobId)}/model.glb`;
 }
 
 /** The GLB produced by the wizard for one project. */

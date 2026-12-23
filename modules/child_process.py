@@ -79,3 +79,59 @@ def child_command(script_path: str, args: Sequence[str] = ()) -> List[str]:
     if is_frozen():
         return [sys.executable, "--child", module_for(script_path), *args]
     return [sys.executable, script_path, *args]
+
+
+#: Windows ``CREATE_NO_WINDOW``.
+_CREATE_NO_WINDOW = 0x08000000
+
+
+def quiet_spawn_kwargs() -> dict:
+    """Keyword arguments that stop a child from opening a console window.
+
+    The desktop shell starts the backend without a console. A console program
+    started from a process that has none is given a *new, visible* one by
+    Windows — so every pipeline stage, and Blender itself, flashed a terminal
+    over the app for as long as it ran. Every stage's output is captured
+    through pipes, so the window never had anything to show.
+
+    Harmless from a terminal: the child still writes to the pipes it was
+    given. Empty on other platforms, so it can be splatted unconditionally.
+    """
+    if os.name == "nt":
+        return {"creationflags": _CREATE_NO_WINDOW}
+    return {}
+
+
+def kill_process_tree(process) -> None:
+    """Stop ``process`` and everything it started.
+
+    ``Popen.kill`` ends one process. The pipeline is a chain — the server
+    starts ``main.py``, which starts Blender — so killing only the first link
+    left Blender running, holding a core and its output files, after a job
+    was cancelled or timed out. ``taskkill /T`` walks the tree on Windows; on
+    POSIX the child is expected to lead its own process group (start it with
+    ``start_new_session=True``).
+
+    Never raises: this runs on failure paths, and a process that has already
+    gone is the outcome being asked for.
+    """
+    import signal
+    import subprocess
+
+    if process is None or process.poll() is not None:
+        return
+    try:
+        if os.name == "nt":
+            subprocess.run(
+                ["taskkill", "/PID", str(process.pid), "/T", "/F"],
+                capture_output=True, timeout=30, **quiet_spawn_kwargs(),
+            )
+        else:  # pragma: no cover - exercised on POSIX only
+            os.killpg(os.getpgid(process.pid), signal.SIGKILL)
+    except Exception:  # noqa: BLE001 - best effort, see the docstring
+        pass
+    try:
+        if process.poll() is None:
+            process.kill()
+    except Exception:  # noqa: BLE001
+        pass

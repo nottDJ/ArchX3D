@@ -28,6 +28,26 @@ rather than by insetting a fixed amount is what keeps a room bounded by a
 100 mm partition on one side and a 200 mm exterior wall on the other correct
 on both sides.
 
+Rooms the walls bound but do not close
+--------------------------------------
+The graph is exact, and exactness has a cost: one break in the wall line and a
+face does not exist. Real drawings have such breaks — a doorway at the very
+end of a wall, drawn with no symbol; a four-metre folding door shown as a thin
+line on another layer; a living hall open to its stair. Measured against the
+corpus truth, the rooms lost this way were not marginal ones: they were the
+living rooms, and the building's floor went with them, because the floor is
+the union of the rooms.
+
+So after the faces, the space the wall *mass* bounds is found a second way:
+the wall solids are closed over breaks up to ``OPEN_SPAN`` wide, and whatever
+that encloses beyond the rooms already found is a candidate. A candidate is
+kept only if walls run along at least ``MIN_ENCLOSURE`` of its boundary. That
+threshold is measured, not chosen: over the corpus, 53 of the 56 candidates
+at or above it were true rooms the truth lists and the graph had missed, and
+below 0.80 nearly all were notches in the outside of a building. A recovered
+room records how much of its boundary is open (``enclosure``,
+``open_length``) and validation reports it, so nothing is closed silently.
+
 Openings do not divide rooms
 ----------------------------
 A doorway is a hole in a wall, not a wall, so it never appears in the graph
@@ -60,6 +80,18 @@ MIN_ROOM_AREA = 0.85
 #: A face bigger than this is the outside world leaking in through a gap in
 #: the envelope, not a room, in m^2.
 MAX_ROOM_AREA = 400.0
+
+#: The widest break in the walls around a space that still leaves it a room,
+#: in metres. Wide enough for a folding or sliding door wall, or a hall open to
+#: a stair; beyond it the two sides are different spaces.
+OPEN_SPAN = 3.0
+
+#: Share of a recovered space's boundary that must be wall for it to be a
+#: room. Measured on the corpus truth — see the module docstring.
+MIN_ENCLOSURE = 0.87
+
+#: A recovered space smaller than this is a notch or a jamb, in m^2.
+MIN_RECOVERED_AREA = 3.0
 
 #: A label must be at least this far inside a face to name it, in metres.
 #: Keeps a label sitting on a wall from naming the room on the wrong side.
@@ -358,8 +390,14 @@ def _grown(bounds: Tuple[float, float, float, float], pad: float
 def extract(walls: Sequence[Wall], drawing: Optional[CadDrawing] = None, *,
             min_area: float = MIN_ROOM_AREA,
             max_area: float = MAX_ROOM_AREA,
-            envelope=None) -> RoomResult:
-    """Find rooms as the bounded faces of the wall-centreline graph."""
+            envelope=None,
+            groups: Optional[Dict[str, str]] = None) -> RoomResult:
+    """Find rooms as the bounded faces of the wall-centreline graph.
+
+    ``groups`` maps a wall id to the connected wall group (structure) it is
+    in. It lets the recovery of unclosed rooms tell a room from the gap
+    between two buildings; without it every wall is taken as one group.
+    """
     from shapely.geometry import LineString, MultiPolygon, Point, Polygon
     from shapely.ops import polygonize, unary_union
 
@@ -433,6 +471,11 @@ def extract(walls: Sequence[Wall], drawing: Optional[CadDrawing] = None, *,
                 rooms.append(_make_room("r%d" % n, piece, text,
                                         open_plan=len(pieces) > 1))
 
+    recovered = _recover_bounded(rooms, solids, labels, start_index=n,
+                                 max_area=max_area, walls=walls, groups=groups)
+    rooms.extend(recovered)
+    n += len(recovered)
+
     outside, unenclosed = _envelope_spaces(envelope, rooms, solids, labels,
                                            start_index=n)
     rooms.extend(outside)
@@ -454,9 +497,141 @@ def extract(walls: Sequence[Wall], drawing: Optional[CadDrawing] = None, *,
             "labels": len(labels),
             "named": sum(1 for r in rooms if r.label),
             "exterior_spaces": len(outside),
+            "recovered": len(recovered),
+            "recovered_m2": round(sum(r.area for r in recovered), 2),
+            "recovered_open_m": round(sum(r.open_length for r in recovered), 2),
             "unenclosed_envelope_m2": round(unenclosed, 2),
             "seconds": round(time.perf_counter() - t0, 3),
         })
+
+
+#: Share of a candidate's boundary a wall group must supply to count as one
+#: of the things bounding it.
+GROUP_SHARE = 0.15
+
+
+def _roomed_groups(rooms: Sequence[Room], walls: Sequence[Wall],
+                   groups: Optional[Dict[str, str]]) -> Dict[str, object]:
+    """The wall solids of every wall group that already encloses a room.
+
+    Such a group is a building in its own right. Space bounded by two of them
+    is what lies *between* buildings — an alley, a setback — however walled-in
+    it looks from the middle.
+    """
+    if not groups:
+        return {}
+    from shapely.geometry import Polygon
+    by_group: Dict[str, List[Wall]] = {}
+    for w in walls:
+        key = groups.get(w.id)
+        if key is not None:
+            by_group.setdefault(key, []).append(w)
+    if len(by_group) < 2:
+        return {}
+    polys = []
+    for r in rooms:
+        try:
+            polys.append(Polygon(r.polygon).buffer(0.08))
+        except Exception:
+            continue
+    out: Dict[str, object] = {}
+    for key, members in by_group.items():
+        solid = wall_solids(members, grow=0.004)
+        if solid is None:
+            continue
+        if any(p.intersects(solid) for p in polys):
+            out[key] = solid.buffer(0.06)
+    return out
+
+
+def _recover_bounded(rooms: Sequence[Room], solids, labels: Sequence[Label], *,
+                     start_index: int, max_area: float,
+                     walls: Sequence[Wall] = (),
+                     groups: Optional[Dict[str, str]] = None) -> List[Room]:
+    """Rooms the walls bound without the wall graph closing around them.
+
+    See "Rooms the walls bound but do not close" in the module docstring. The
+    wall mass (solids plus the rooms already found) is closed morphologically
+    — grown by half ``OPEN_SPAN`` and shrunk back, with square joins so wall
+    faces stay where they are — which bridges every break up to ``OPEN_SPAN``
+    wide. What lies inside that and is neither wall nor room is space the
+    walls surround.
+
+    Each piece keeps its exact shape: its edges are the wall faces themselves,
+    and across a break, the straight line between the two wall ends.
+    """
+    if solids is None:
+        return []
+    from shapely.geometry import Point, Polygon
+    from shapely.ops import unary_union
+
+    taken = [solids]
+    for r in rooms:
+        try:
+            taken.append(Polygon(r.polygon, r.holes).buffer(0))
+        except Exception:
+            continue
+    try:
+        mass = unary_union(taken)
+        half = OPEN_SPAN / 2.0
+        closed = mass.buffer(half, join_style=2).buffer(-half, join_style=2)
+        shells = [Polygon(p.exterior) for p in _as_polygons(closed)]
+        if not shells:
+            return []
+        leftover = unary_union(shells).difference(mass)
+        # Wall faces, with a little slack for the 4 mm the solids were grown.
+        faces = solids.buffer(0.06)
+        buildings = _roomed_groups(rooms, walls, groups)
+    except Exception:       # degenerate wall geometry: recover nothing
+        return []
+
+    out: List[Room] = []
+    n = start_index
+    for raw in _as_polygons(leftover):
+        if raw.area < MIN_RECOVERED_AREA or raw.area > max_area:
+            continue
+        # The difference of two unions leaves hairline spikes and repeated
+        # points along shared wall faces; a millimetre in and out removes
+        # them, so the ring is still valid once rounded into the model.
+        cleaned = _as_polygons(raw.buffer(-0.001).buffer(0.001).simplify(0.002))
+        if not cleaned:
+            continue
+        part = max(cleaned, key=lambda p: p.area)
+        if not part.is_valid or part.area < MIN_RECOVERED_AREA:
+            continue
+        # Something a person could stand in, not a sliver along a wall: it
+        # must survive being shrunk by a forearm's length.
+        core = part.buffer(-0.3)
+        if core.is_empty or core.area < 0.25 * part.area:
+            continue
+        ring = part.exterior
+        if ring.length <= 1e-9:
+            continue
+        walled = ring.intersection(faces).length
+        enclosure = walled / ring.length
+        if enclosure < MIN_ENCLOSURE:
+            continue
+        # Bounded by two buildings: the space between them, not a room.
+        if sum(1 for band in buildings.values()
+               if ring.intersection(band).length >= GROUP_SHARE * ring.length) >= 2:
+            continue
+        open_length = max(0.0, ring.length - walled)
+
+        x0, y0, x1, y1 = part.bounds
+        nearby = [t for t in labels
+                  if x0 <= t.point[0] <= x1 and y0 <= t.point[1] <= y1]
+        inset = part.buffer(-LABEL_INSET) if nearby else None
+        inside = [t for t in nearby if inset.covers(Point(*t.point))]
+        pieces = _split_open_plan(part, inside)
+        for piece, text in pieces:
+            n += 1
+            room = _make_room("r%d" % n, piece, text, open_plan=len(pieces) > 1)
+            room.enclosure = round(min(1.0, enclosure), 4)
+            # A break of a few centimetres is the slack in the test above,
+            # not an opening anyone drew.
+            room.open_length = round(open_length, 3) if open_length >= 0.3 else 0.0
+            out.append(room)
+    return out
 
 
 def _envelope_spaces(envelope, rooms: Sequence[Room], solids,
@@ -603,7 +778,9 @@ def _footprint(rooms: Sequence[Room], solids
     parts = []
     for r in rooms:
         try:
-            parts.append(Polygon(r.polygon, r.holes))
+            # buffer(0): a ring rounded to tenths of a millimetre can touch
+            # itself, and one invalid room must not cost the whole footprint.
+            parts.append(Polygon(r.polygon, r.holes).buffer(0))
         except Exception:
             continue
     if solids is not None:

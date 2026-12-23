@@ -39,6 +39,7 @@ import {
   type AlignMode,
   type SnapSettings,
 } from "@/lib/snapping";
+import { NAMED_PRESETS } from "@/lib/viewer/lighting";
 import { EditorToolbar } from "./EditorToolbar";
 import { Inspector } from "./Inspector";
 import { PlanMap } from "./PlanMap";
@@ -54,7 +55,8 @@ export interface ReviewStepProps {
   review: ReviewPayload;
   busy: boolean;
   onApply: (edits: ReviewEdits) => Promise<void>;
-  onGenerate: () => void;
+  /** `lighting` is a preset id for the build, or "auto"; see modules/lighting_config.py. */
+  onGenerate: (options: { lighting: string; video: boolean }) => void;
 }
 
 /**
@@ -75,6 +77,10 @@ export function ReviewStep({ projectId, review, busy, onApply, onGenerate }: Rev
   const [showIgnored, setShowIgnored] = useState(false);
   const [validation, setValidation] = useState<ValidationReport | null>(null);
   const [checking, setChecking] = useState(false);
+  const [lighting, setLighting] = useState("auto");
+  // Off by default: the video renders every frame in Blender and turns a
+  // build of seconds into one of minutes.
+  const [video, setVideo] = useState(false);
 
   const { doc, selection, clipboard, past, future } = state;
   const dirty = isDirty(doc);
@@ -552,11 +558,47 @@ export function ReviewStep({ projectId, review, busy, onApply, onGenerate }: Rev
               Apply changes
             </button>
           )}
+          {/* The build's lighting: the same presets the viewer offers. It can
+              still be changed in the viewer afterwards; this decides the
+              .blend, the walkthrough render and what "As built" means. */}
+          <label className="sr-only" htmlFor="archx-build-lighting">
+            Lighting for the build
+          </label>
+          <select
+            id="archx-build-lighting"
+            value={lighting}
+            disabled={busy}
+            onChange={(event) => setLighting(event.target.value)}
+            title="Lighting for the build"
+            className="h-9 cursor-pointer rounded-lg border border-white/15 bg-transparent px-2.5 text-sm text-primary disabled:opacity-50"
+          >
+            <option value="auto" className="bg-raised">
+              Lighting: auto
+            </option>
+            {NAMED_PRESETS.map((preset) => (
+              <option key={preset.id} value={preset.id} className="bg-raised">
+                Lighting: {preset.label}
+              </option>
+            ))}
+          </select>
+          <label
+            className="flex h-9 cursor-pointer items-center gap-2 rounded-lg border border-white/15 px-2.5 text-sm text-primary"
+            title="Also render a walkthrough video (MP4). Adds a few minutes to the build."
+          >
+            <input
+              type="checkbox"
+              checked={video}
+              disabled={busy}
+              onChange={(event) => setVideo(event.target.checked)}
+              className="size-3.5 accent-[--color-accent-solid]"
+            />
+            Walkthrough video
+          </label>
           <button
             type="button"
             disabled={busy || dirty}
             title={dirty ? "Apply your changes first" : undefined}
-            onClick={onGenerate}
+            onClick={() => onGenerate({ lighting, video })}
             className="rounded-lg bg-white px-5 py-2 text-sm font-medium text-on-solid transition-transform hover:-translate-y-px active:translate-y-0 disabled:translate-y-0 disabled:opacity-40"
           >
             Generate 3D model

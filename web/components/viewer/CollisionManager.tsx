@@ -46,7 +46,7 @@ import * as THREE from "three";
 import { MeshBVHHelper } from "three-mesh-bvh";
 
 import type { ModelIndex } from "@/hooks/useRoofDetection";
-import { buildCollider, type Collider } from "@/lib/viewer/collider";
+import { buildCollider, terrainFor, type Collider } from "@/lib/viewer/collider";
 import { MOVEMENT } from "@/lib/viewer/movement";
 
 export { CAPSULE, Collider, buildCollider } from "@/lib/viewer/collider";
@@ -64,6 +64,7 @@ export function useCollider(index: ModelIndex | null): Collider | null {
   const [collider, setCollider] = useState<Collider | null>(null);
 
   const colliders = useMemo(() => index?.colliders ?? [], [index]);
+  const bounds = index?.bounds ?? null;
 
   useEffect(() => {
     if (colliders.length === 0) {
@@ -71,14 +72,16 @@ export function useCollider(index: ModelIndex | null): Collider | null {
       return;
     }
 
-    const built = buildCollider(colliders);
+    // With ground around the building, so that stepping outside is a step
+    // onto something. See `buildCollider`.
+    const built = buildCollider(colliders, bounds ? terrainFor(bounds) : null);
     setCollider(built);
 
     return () => {
       built?.dispose();
       setCollider(null);
     };
-  }, [colliders]);
+  }, [colliders, bounds]);
 
   return collider;
 }

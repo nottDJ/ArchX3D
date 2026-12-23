@@ -23,6 +23,8 @@ export interface ManifestSummary {
   dxf?: { filename: string; bytes?: number } | null;
   images?: Array<{ filename: string; bytes?: number }>;
   stage?: string;
+  /** The name stored with the project on disk, once it has one. */
+  name?: string;
 }
 
 export interface IndexRecord {
@@ -44,6 +46,10 @@ export interface IndexRecord {
  * so it is what they think the project is. A hex id is not a name.
  */
 export function defaultName(manifest: ManifestSummary): string {
+  // A name saved with the project belongs to the project, and outlives any
+  // one browser profile; it is used as-is.
+  const stored = typeof manifest.name === "string" ? manifest.name.trim() : "";
+  if (stored) return stored.slice(0, 80);
   const filename = manifest.dxf?.filename;
   if (!filename) return "Untitled project";
   return filename.replace(/\.[^.]+$/, "").replace(/[_-]+/g, " ").trim() || "Untitled project";

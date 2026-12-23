@@ -61,6 +61,8 @@ web/out/
 desktop/build/
 desktop/dist/
 desktop/testdata/
+# Written by desktop/verify-install.ps1: a record of one machine's check.
+desktop/verify-install-report.txt
 # Rust build artefacts and the generated installers
 desktop/src-tauri/target/
 desktop/src-tauri/binaries/

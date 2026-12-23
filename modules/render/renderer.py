@@ -78,6 +78,7 @@ from __future__ import annotations
 import glob
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -88,6 +89,12 @@ from typing import Any, Dict, List, Optional, Tuple
 from . import cache as cache_mod
 from . import passes as passes_mod
 from .scheduler import Batch, RenderOutcome
+
+#: Windows ``CREATE_NO_WINDOW`` (0 elsewhere, where it means "no flags").
+#: The desktop app runs the backend without a console, and Windows gives a
+#: console program started from such a process a new, visible terminal of its
+#: own. Output is captured through pipes, so there is nothing for it to show.
+_NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 
 #: Re-exported by the package as ``render.RENDER_PIPELINE_VERSION``. It lives
 #: here, beside the settings table it describes, so there is one value to bump
@@ -230,14 +237,31 @@ class RenderSettings:
 # ---------------------------------------------------------------------------
 
 
-def blender_executable(explicit: str = "") -> Optional[str]:
-    """Find a Blender to render with.
+#: Install layouts searched when nothing more specific names a Blender. The
+#: Windows entries are globs over versioned folders ("Blender 4.2",
+#: "Blender 5.0"); they are ordered newest-first by `_version_key`, not
+#: lexically, so "Blender 10.0" is not mistaken for older than "Blender 5.0".
+_INSTALL_PATTERNS = (
+    r"C:\Program Files\Blender Foundation\Blender *\blender.exe",
+    r"C:\Program Files (x86)\Blender Foundation\Blender *\blender.exe",
+    r"C:\Program Files (x86)\Steam\steamapps\common\Blender\blender.exe",
+    "/Applications/Blender.app/Contents/MacOS/Blender",
+    "/usr/bin/blender",
+    "/usr/local/bin/blender",
+    "/snap/bin/blender",
+)
 
-    In order: an explicit path, ``ARCHX3D_BLENDER``, the path ``main.py`` uses,
-    ``blender`` on ``PATH``, then the usual install locations per platform. The
-    caller is expected to handle ``None`` by reporting a skipped preview pass
-    rather than failing the build — previews are diagnostics, and a machine
-    without Blender can still run everything upstream of them.
+
+def _version_key(path: str):
+    """Sort key: the version numbers in a path, compared numerically."""
+    return [int(n) for n in re.findall(r"\d+", os.path.dirname(path))]
+
+
+def blender_candidates(explicit: str = "") -> List[str]:
+    """Every place a Blender is looked for, in the order it is looked for.
+
+    Exposed so a "Blender not found" message can say exactly where it looked
+    instead of naming one hard-coded path.
     """
     candidates: List[str] = []
     if explicit:
@@ -245,27 +269,35 @@ def blender_executable(explicit: str = "") -> Optional[str]:
     if os.environ.get("ARCHX3D_BLENDER"):
         candidates.append(os.environ["ARCHX3D_BLENDER"])
     candidates.append(_WINDOWS_DEFAULT)
-
-    for candidate in candidates:
-        if candidate and os.path.isfile(candidate):
-            return candidate
-
     found = shutil.which("blender")
     if found:
-        return found
+        candidates.append(found)
+    for pattern in _INSTALL_PATTERNS:
+        candidates.extend(sorted(glob.glob(pattern), key=_version_key, reverse=True))
+    return candidates
 
-    patterns = [
-        r"C:\Program Files\Blender Foundation\Blender *\blender.exe",
-        "/Applications/Blender.app/Contents/MacOS/Blender",
-        "/usr/bin/blender",
-        "/usr/local/bin/blender",
-        "/snap/bin/blender",
-    ]
-    for pattern in patterns:
-        matches = sorted(glob.glob(pattern), reverse=True)  # newest version first
-        for match in matches:
-            if os.path.isfile(match):
-                return match
+
+def blender_executable(explicit: str = "") -> Optional[str]:
+    """Find a Blender to run.
+
+    In order: an explicit path, ``ARCHX3D_BLENDER``, the reference machine's
+    Blender 5.0, ``blender`` on ``PATH``, then the usual install locations per
+    platform, newest version first. Every caller — ``main.py``'s build step,
+    the preview renderer, the optimiser — goes through here, so they cannot
+    disagree about which Blender is in use. The desktop shell's
+    ``desktop/src-tauri/src/blender.rs`` mirrors this order and exports what it
+    found as ``ARCHX3D_BLENDER``.
+
+    An explicit path or ``ARCHX3D_BLENDER`` that does not exist is *skipped*,
+    not trusted: the search continues, and the caller that needs to explain a
+    failure can compare its request against ``blender_candidates()``.
+
+    Returns ``None`` when there is no Blender. The build step treats that as
+    fatal with an explanation; the preview pass reports it as skipped.
+    """
+    for candidate in blender_candidates(explicit):
+        if candidate and os.path.isfile(candidate):
+            return candidate
     return None
 
 
@@ -384,6 +416,7 @@ class SubprocessRenderer:
                 encoding="utf-8",
                 errors="replace",
                 timeout=self.timeout,
+                creationflags=_NO_WINDOW,
             )
         except subprocess.TimeoutExpired as exc:
             raise RuntimeError(f"Blender timed out after {self.timeout}s") from exc

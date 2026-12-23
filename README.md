@@ -6,6 +6,11 @@ the CPU: **no API key is needed to reconstruct a building**. AI is an optional
 enrichment layer that adds furniture, finishes and lighting from reference
 photographs — it never decides where a wall is.
 
+**Using it rather than building it?** Start with the
+[User guide](docs/USER_GUIDE.md): installing, the workflow, the viewer, where
+your files are, and troubleshooting. Release state and evidence:
+[`RELEASE_STATUS.md`](RELEASE_STATUS.md).
+
 ## Features
 - **Deterministic CAD reconstruction** (`modules/recon/`): resolves the
   drawing's units from its own evidence, classifies every entity as building
@@ -87,8 +92,12 @@ and measured in [`docs/CORPUS_REPORT.md`](docs/CORPUS_REPORT.md).
 
 ## Prerequisites
 - Python 3.9+
-- **Blender 5.0** installed on your system. 
-  *(Ensure the path in `main.py` under `BLENDER_EXECUTABLE_PATH` matches your Blender installation path. Default is `C:\Program Files\Blender Foundation\Blender 5.0\blender.exe`)*.
+- **Blender 4.2 or newer** (5.0 is what the project is developed against).
+  Found automatically: `--blender <path>` if given, else the `ARCHX3D_BLENDER`
+  environment variable, else `blender` on `PATH` and the standard install
+  folders (`C:\Program Files\Blender Foundation\Blender *`, newest version
+  first). A requested path that does not exist is an error, not silently
+  replaced by another install.
 - **GEMINI_API_KEY** environment variable — **optional**. Needed only for
   vision-based furnishing and styling. Without it the pipeline still produces
   a complete, geometrically correct building; run `--offline` to state that
@@ -109,12 +118,13 @@ than bundled, and must be installed separately.
 
 ```powershell
 .\desktop\build.ps1
-# -> desktop/src-tauri/target/release/bundle/nsis/ArchX3D_2.0.0_x64-setup.exe
+# -> desktop/src-tauri/target/release/bundle/nsis/ArchX3D_<version>_x64-setup.exe
 ```
 
 Projects are written to `%LOCALAPPDATA%\ArchX3D\` and survive uninstalling.
 See [`docs/DESKTOP.md`](docs/DESKTOP.md) for the architecture, build
-prerequisites and troubleshooting.
+prerequisites and troubleshooting, and [`docs/RELEASING.md`](docs/RELEASING.md)
+for how a release is built and what is verified before it ships.
 
 ## Usage
 
@@ -127,14 +137,35 @@ python main.py path/to/your_file.dxf
 **Options:**
 - `--offline`: Deterministic CPU-only build — no vision, no styling, no
   network. The geometry engine never needed a key; this says so out loud.
+- `--furnish`: Furnish every room from its drawn type (bedroom, kitchen, …)
+  with the same deterministic programme the wizard uses. No AI and no network,
+  so it combines with `--offline`. Without it a CLI build with no reference
+  photos is the unfurnished architectural shell.
+- `--wall-height`: Storey height in metres (1.5–20), overriding `config.json`
+  `wall_height` for this build.
 - `--skip-styling`: Bypass the Gemini AI material generation for a faster, unstyled export.
 - `--skip-render`: Skip rendering animation frames and stitching a video, exporting only the GLB model and Blend file.
 - `--scale`: Metres per DXF unit, overriding the engine's own unit resolution.
   Use only when the drawing's evidence is genuinely wrong.
 - `--diagnostics DIR`: Where to write the per-stage diagnostics bundle
   (default `output/diagnostics`; pass `''` to disable).
+- `--lighting PRESET|file.json`: Lighting for the build — `auto` (default: the
+  lighting observed in reference photos, else daylight), `daylight`, `overcast`,
+  `golden_hour`, `evening`, `night`, `studio`, or a JSON file in the shape
+  documented in `modules/lighting_config.py`. The same presets drive the web
+  viewer's Lighting panel.
+- `--blender PATH`: The Blender to build with. Default: `ARCHX3D_BLENDER`, else
+  the newest standard install.
 - `--evaluate`: Score the reconstruction against the reference photographs and write `output/evaluation/`.
 - `--refine`: Plan improvements from the evaluation and run the optimisation loop (implies `--evaluate`; budget minutes).
+
+**DWG input.** `python main.py plan.dwg` works when a DWG converter is
+installed — the free [ODA File Converter](https://www.opendesign.com/guestfiles/oda_file_converter)
+(preferred) or LibreDWG's `dwg2dxf` — or when `ARCHX3D_DWG_CONVERTER` names
+one. The DWG is converted to DXF locally and the normal pipeline runs on the
+result. There is no reliable Python DWG reader, so without a converter a DWG is
+refused with instructions (or save it as DXF from your CAD program). DXF input
+never needs a converter. See `modules/cad/dwg.py`.
 
 The reconstruction can also be run on its own, with no Blender and no config:
 
@@ -145,28 +176,48 @@ python -m modules.recon.pipeline plan.dxf building.json --diagnostics diag/
 ### 2. Running the API Server
 Start the FastAPI bridge server to connect with your web frontend:
 ```bash
-uvicorn server:app --host 0.0.0.0 --port 8000 --reload
+python -m uvicorn server:app --host 127.0.0.1 --port 8000
 ```
+The API has no authentication and starts Blender builds, so it is built to
+be used from this machine only: it answers to loopback host names, and refuses
+requests that change anything when they come from a web page that is not the
+app's own (see `server.local_requests_only`). To serve it deliberately under
+another name or to another origin, set `ARCHX3D_ALLOWED_HOSTS` and
+`ARCHX3D_ALLOWED_ORIGINS` (comma-separated).
 **Endpoints:**
 
 *One-shot pipeline*
-- `POST /api/generate` — Accepts a `.dxf` file, processes it, and returns paths to the generated assets.
+- `POST /api/generate` — Accepts a `.dxf` file, processes it, and returns paths to the generated assets. Builds the unfurnished shell plus the walkthrough video; reference photographs go through the wizard.
 - `GET /output/{filename}` — Serves static output files like `model.glb` or `walkthrough.mp4`.
+- `GET /api/capabilities` — Which inputs this machine accepts (`.dwg` only with a converter) and whether Blender was found.
 
 *Wizard (upload → analyse → review and edit → generate)*
 - `POST /api/projects` — Create a project from a DXF.
+- `GET  /api/projects` — Every project on disk, with any job it is running.
+- `GET  /api/projects/{id}` — One project: manifest, folder, generated files, running job.
+- `PATCH /api/projects/{id}` — Rename (`{"name": "..."}`); stored with the project.
+- `DELETE /api/projects/{id}` — Delete the project's folder. `409` while it has a job running.
 - `POST /api/projects/{id}/images` — Attach reference images.
-- `POST /api/projects/{id}/analyse` — Run the vision pipeline.
+- `POST /api/projects/{id}/analyse` — Reconstruct the drawing and furnish it. Photographs are sent to Gemini only if images are attached, a key is configured, and the body does not say `{"use_ai": false}`.
 - `GET  /api/projects/{id}/review` — Everything the review step renders.
 - `POST /api/projects/{id}/edits` — Apply the user's corrections.
 - `POST /api/projects/{id}/validate` — Deterministic re-check of the edited graph (no AI).
-- `POST /api/projects/{id}/generate` — Build the Blender scene from the reviewed graph.
+- `POST /api/projects/{id}/generate` — Build the Blender scene from the reviewed graph. Body: `{"lighting": "<preset>"}` (optional), `{"skip_render": false}` to also render the walkthrough video. Builds in a private directory and replaces the project's outputs only on success. `409` if the project is already running a job.
 - `GET  /api/projects/{id}/model.glb` — Download the result.
+- `GET  /api/projects/{id}/files/{name}` — `scene.blend`, `walkthrough.mp4`, `build.log`.
+- `GET  /api/jobs/{job_id}` — Poll a background job (analysis or generation).
+- `POST /api/jobs/{job_id}/cancel` — Stop a job and everything it started; the project is left as it was.
+- `GET  /api/jobs/{job_id}/stream` — The same job as Server-Sent Events: replays its log, then follows it to completion. Drives the `/generate?job_id=` dashboard.
+- `GET  /api/jobs/{job_id}/model.glb` — The model that job produced.
 
 ### 3. Running the web app
 ```bash
 cd web && npm install && npm run dev
 ```
+In the 3D viewer, the sun button (or **L**) opens the Lighting panel: presets
+(As built, Daylight, Overcast, Golden hour, Evening, Night, Studio), sun
+direction/height/strength/colour, sky fill, environment, the model's own lamps
+(on/off, brightness, recolour), a headlight, exposure and tone mapping.
 
 ### 4. Evaluation previews
 Deterministic low-resolution renders — one per stored viewpoint — used to score
@@ -254,9 +305,10 @@ How the code works today.
 
 ## Testing
 ```bash
-python -m pytest tests/ -q     # pipeline, editor, validation
-cd web && npm test             # editor document, history, snapping, alignment
+python -m pytest tests/ -q     # pipeline, engine, API, furnishing (about 2 minutes)
+cd web && npm test             # editor, viewer, walk mode, lighting, jobs
 cd web && npm run typecheck
+ARCHX3D_RENDER_INTEGRATION=1 python -m pytest tests/test_render_blender.py   # needs Blender
 ```
 
 The reconstruction engine is also *measured*, not only asserted on. The corpus
@@ -279,7 +331,13 @@ All generated content is saved to the following directories:
   `debug_normalized`, `debug_walls`, `debug_rooms`, `debug_openings`,
   `debug_topology`, `debug_structures`, `reconstruction`. Written on failure as
   well as on success.
-- `output/` — Contains the final deliverables: `model.glb`, `scene.blend`, and `walkthrough.mp4`.
+- `output/` — Contains the final deliverables: `model.glb`, `scene.blend`, and `walkthrough.mp4`
+  (H.264 at `render.fps` when ffmpeg is installed, otherwise OpenCV's MPEG-4,
+  which desktop players open but browsers do not). The walkthrough orbits the
+  building with its ceilings left out so the rooms are visible
+  (`render.hide_ceiling` in `config.json`). `glb_validation.json` is the check
+  of the exported GLB against `building.json`; a build whose Blender step
+  crashed or wrote no readable GLB exits non-zero.
 - `output/preview/` — Evaluation renders (`<room>/viewpoint_NN.png`, auxiliary passes, `manifest.json`). Diagnostics, not deliverables.
 - `output/evaluation/` — Scores, findings and the HTML report (`evaluation.json`, `per_viewpoint.json`, `per_room.json`, `building_summary.json`, `report.html`).
 - `output/refinement/` — The action plan and what came of it (`planner_report.json`, `optimization_history.json`, `metrics.json`).

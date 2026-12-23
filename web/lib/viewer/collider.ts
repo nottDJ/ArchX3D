@@ -237,19 +237,70 @@ export class Collider {
  * a model in Furniture-only view, or a GLB whose meshes all failed to classify
  * as structure. The caller falls back to free movement rather than trapping the
  * user at the origin.
+ *
+ * `terrain`, when given, is ground to stand on around the building. The model
+ * is a building and nothing else: outside its slab there is no geometry, so
+ * walking out of any exterior door — or through a wall the drawing leaves open
+ * — was a step into a void. Gravity took the camera, the fall-out guard put it
+ * back at the spawn, and from the user's side the front door teleported them
+ * to the living room. A flat sheet at the level of the lowest floor makes the
+ * outside a place: a step down from the slab, and then ground.
  */
-export function buildCollider(meshes: readonly THREE.Mesh[]): Collider | null {
+/** Flat ground around the model: its height, and the square it covers. */
+export interface Terrain {
+  /** World height of the ground surface. */
+  readonly y: number;
+  /** Centre of the square in plan, as world `[x, z]`. */
+  readonly centre: readonly [number, number];
+  /** Half the square's side, in metres. */
+  readonly halfSize: number;
+}
+
+/**
+ * The ground a model stands on: level with its lowest geometry — the underside
+ * of the ground slab, so the slab reads as a step up — and wide enough that
+ * nobody walks off the edge of it by accident.
+ */
+export function terrainFor(bounds: {
+  readonly min: readonly [number, number, number];
+  readonly max: readonly [number, number, number];
+}): Terrain {
+  const width = bounds.max[0] - bounds.min[0];
+  const depth = bounds.max[2] - bounds.min[2];
+  return {
+    y: bounds.min[1],
+    centre: [(bounds.min[0] + bounds.max[0]) / 2, (bounds.min[2] + bounds.max[2]) / 2],
+    halfSize: Math.max(60, Math.max(width, depth) * 4),
+  };
+}
+
+export function buildCollider(
+  meshes: readonly THREE.Mesh[],
+  terrain: Terrain | null = null,
+): Collider | null {
   const usable = meshes.filter(
     (mesh) => mesh.geometry && mesh.geometry.getAttribute("position"),
   );
   if (usable.length === 0) return null;
 
   try {
-    const generator = new StaticGeometryGenerator(usable as THREE.Mesh[]);
+    const solids: THREE.Mesh[] = [...usable];
+    let ground: THREE.BufferGeometry | null = null;
+    if (terrain && Number.isFinite(terrain.y) && terrain.halfSize > 0) {
+      ground = new THREE.PlaneGeometry(terrain.halfSize * 2, terrain.halfSize * 2);
+      // PlaneGeometry faces +Z; laid flat it must face up, because the floor
+      // probe only accepts surfaces seen from above.
+      ground.rotateX(-Math.PI / 2);
+      ground.translate(terrain.centre[0], terrain.y, terrain.centre[1]);
+      solids.push(new THREE.Mesh(ground));
+    }
+
+    const generator = new StaticGeometryGenerator(solids);
     generator.attributes = ["position"];
     generator.useGroups = false;
 
     const merged = generator.generate();
+    ground?.dispose();
     if (!merged.getAttribute("position")) return null;
 
     return new Collider(merged);

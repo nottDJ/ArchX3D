@@ -52,8 +52,10 @@ export function ViewerPageClient() {
   return (
     <ViewerClient
       source={source}
-      backHref={projectId ? "/new" : "/"}
-      backLabel={projectId ? "Wizard" : "Home"}
+      // Back to *this* project in the wizard — its review, where it can be
+      // edited and rebuilt. A bare "/new" opened a blank wizard instead.
+      backHref={projectId ? `/new?project_id=${encodeURIComponent(projectId)}` : "/projects"}
+      backLabel={projectId ? "Project" : "Projects"}
     />
   );
 }

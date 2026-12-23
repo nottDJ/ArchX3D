@@ -20,8 +20,8 @@
  *
  * * **How am I moving?** — orbit / walk. A segmented control, because they are
  *   mutually exclusive and the current one must be obvious at a glance.
- * * **What am I looking at?** — view mode, roof. State, not actions: each shows
- *   whether it is on.
+ * * **What am I looking at?** — view mode, roof, rooms, lighting. State, not
+ *   actions: each shows whether it is on.
  * * **Do this** — fit, screenshot, fullscreen, settings. Momentary actions.
  *
  * Every control carries a keyboard shortcut in its tooltip. A viewer used for
@@ -44,6 +44,7 @@ import {
   RoofOffIcon,
   RoomsIcon,
   SettingsIcon,
+  SunIcon,
   WalkIcon,
   WireframeIcon,
 } from "./icons";
@@ -56,6 +57,8 @@ export interface ToolbarProps {
   readonly onToggleFullscreen: () => void;
   readonly onToggleSettings: () => void;
   readonly onToggleRooms: () => void;
+  readonly onToggleLighting: () => void;
+  readonly lightingOpen: boolean;
   readonly isFullscreen: boolean;
   readonly settingsOpen: boolean;
   readonly roomsOpen: boolean;
@@ -74,6 +77,8 @@ export function Toolbar({
   onToggleFullscreen,
   onToggleSettings,
   onToggleRooms,
+  onToggleLighting,
+  lightingOpen,
   isFullscreen,
   settingsOpen,
   roomsOpen,
@@ -188,6 +193,15 @@ export function Toolbar({
           label={hasRooms ? "Rooms" : "No room data in this model"}
           shortcut="M"
           icon={<RoomsIcon className="h-4 w-4" />}
+        />
+
+        <ToolButton
+          active={lightingOpen}
+          disabled={disabled}
+          onClick={onToggleLighting}
+          label="Lighting"
+          shortcut="L"
+          icon={<SunIcon className="h-4 w-4" />}
         />
 
         <Divider />

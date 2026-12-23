@@ -33,8 +33,13 @@
  * So this is the brightest scale at which the lamps still add no clipping of
  * their own.
  *
- * Directional lights are left alone: glTF gives them in lux, the generator
- * exports none, and the viewer supplies its own sun.
+ * Directional lights are left alone here. glTF gives them in lux, and the
+ * generator *does* export one — every build's sun, at strength × 683 (a
+ * 3.0 W/m² sun arrives as 2049). Passed to three.js as-is that washed the
+ * whole scene out, so `LightRig.tsx` takes every file light off the render
+ * layer and the viewer's own sun (`Lighting.tsx`) stands in for it, aimed and
+ * scaled from the manifest's lighting or, for an older file, from this light
+ * (`lighting.ts#modelSettings`).
  */
 
 import type * as THREE from "three";

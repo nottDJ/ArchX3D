@@ -149,3 +149,102 @@ class TestValidatedShapes:
     def test_boundary_walls_are_recorded(self):
         res = T.extract(box_walls())
         assert len(res.rooms[0].boundary_wall_ids) == 4
+
+
+class TestRoomsTheWallsBoundButDoNotClose:
+    """One break in a wall line used to cost the room, and its floor with it.
+
+    The face graph is exact: a doorway drawn with no symbol at the end of a
+    wall, or a wide opening onto a stair, and the face does not exist. Against
+    the corpus truth the rooms lost this way were the living rooms. They are
+    recovered from what the wall mass surrounds — and only when walls run
+    along at least ``MIN_ENCLOSURE`` of the boundary, a threshold measured on
+    that truth (see the module docstring).
+    """
+
+    def broken_box(self, gap=2.0):
+        """A 10 x 8 room whose bottom wall has a ``gap`` metre break in it."""
+        a = (10.0 - gap) / 2.0
+        return [wall(1, (0, 0), (a, 0), 0.2), wall(6, (a + gap, 0), (10, 0), 0.2),
+                wall(2, (10, 0), (10, 8), 0.2), wall(3, (10, 8), (0, 8), 0.2),
+                wall(4, (0, 8), (0, 0), 0.2)]
+
+    def test_a_room_with_a_two_metre_break_is_still_a_room(self):
+        res = T.extract(self.broken_box(2.0))
+        assert len(res.rooms) == 1
+        room = res.rooms[0]
+        assert room.area == pytest.approx(9.8 * 7.8, rel=0.03)
+        assert 0.87 <= room.enclosure < 1.0
+        # What is open is said, to within the wall thickness at each jamb.
+        assert room.open_length == pytest.approx(2.0, abs=0.5)
+        assert res.stats["recovered"] == 1
+
+    def test_the_floor_follows_the_recovered_room(self):
+        """No room meant no floor: the slab is the union of the rooms."""
+        from shapely.geometry import Point, Polygon
+
+        res = T.extract(self.broken_box(2.0))
+        footprint = Polygon(res.footprint)
+        assert footprint.area == pytest.approx(10.2 * 8.2, rel=0.03)
+        assert footprint.contains(Point(5, 4)), "the middle of the room has a floor"
+
+    def test_a_break_wider_than_the_limit_is_not_closed(self):
+        res = T.extract(self.broken_box(T.OPEN_SPAN + 1.0))
+        assert res.rooms == []
+        assert res.stats["recovered"] == 0
+
+    def test_a_space_open_along_a_whole_side_is_not_a_room(self):
+        """Three walls of a small alcove: bounded on 3/4 of its outline."""
+        walls = [wall(1, (0, 0), (2.5, 0), 0.2), wall(2, (2.5, 0), (2.5, 2.5), 0.2),
+                 wall(3, (0, 2.5), (0, 0), 0.2)]
+        res = T.extract(walls)
+        assert res.rooms == []
+
+    def test_a_closed_room_is_untouched_and_fully_enclosed(self):
+        res = T.extract(box_walls())
+        assert len(res.rooms) == 1
+        assert res.rooms[0].enclosure == 1.0 and res.rooms[0].open_length == 0.0
+        assert res.stats["recovered"] == 0
+
+    def test_a_recovered_room_takes_its_name_from_the_drawing(self):
+        res = T.extract(self.broken_box(1.5), drawing_with([("LIVING ROOM", (5, 4))]))
+        assert [r.label for r in res.rooms] == ["LIVING ROOM"]
+        assert res.rooms[0].room_type == "living"
+
+    def test_the_gap_between_two_buildings_is_not_a_room(self):
+        """Two houses 0.9 m apart: the alley is walled on both sides, and is
+        still the outside. Each wall group already encloses rooms of its own,
+        which is what tells an alley from a room with a break in its wall."""
+        def house(x0, prefix):
+            return [Wall(id="%s1" % prefix, start=(x0, 0), end=(x0 + 6, 0), thickness=0.2),
+                    Wall(id="%s2" % prefix, start=(x0 + 6, 0), end=(x0 + 6, 9), thickness=0.2),
+                    Wall(id="%s3" % prefix, start=(x0 + 6, 9), end=(x0, 9), thickness=0.2),
+                    Wall(id="%s4" % prefix, start=(x0, 9), end=(x0, 0), thickness=0.2)]
+
+        walls = house(0.0, "a") + house(7.1, "b")
+        groups = {w.id: w.id[0] for w in walls}
+        res = T.extract(walls, groups=groups)
+        assert len(res.rooms) == 2, [(r.id, r.area) for r in res.rooms]
+        assert res.stats["recovered"] == 0
+
+    def test_validation_reports_a_room_closed_across_a_break(self):
+        from modules.recon import validate as V
+        from modules.recon.ir import Level
+
+        res = T.extract(self.broken_box(2.0))
+        level = Level(id="l0", name="Ground", walls=self.broken_box(2.0), rooms=res.rooms,
+                      footprint=res.footprint, footprint_parts=res.footprint_parts)
+        report = V.Report()
+        V._check_rooms(level, report)
+        assert report.checks["rooms_closed_across_a_break"] == 1
+        assert any("break" in w and "m open" in w for w in report.warnings), report.warnings
+
+    def test_the_new_fields_survive_a_round_trip(self):
+        from modules.recon.ir import Room
+
+        room = T.extract(self.broken_box(2.0)).rooms[0]
+        data = room.as_dict()
+        assert data["enclosure"] == room.enclosure and data["open_length"] == room.open_length
+        # A model written before the fields existed reads as fully enclosed.
+        assert Room(id="r", polygon=[(0, 0), (1, 0), (1, 1)], area=0.5,
+                    centroid=(0.5, 0.5)).enclosure == 1.0

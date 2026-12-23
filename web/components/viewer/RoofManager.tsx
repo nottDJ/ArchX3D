@@ -67,6 +67,14 @@ export function RoofManager({ index, visible, immediate = false }: RoofManagerPr
   const progress = useRef(visible ? 1 : 0);
   const target = useRef(visible ? 1 : 0);
   const states = useRef<RoofMaterialState[]>([]);
+  /**
+   * Set when a model arrives: its roof must be put into the current state
+   * even though no fade is pending. Without this, a viewer that *opened* with
+   * the roof hidden — "Interior" mode or the roof toggle, both persisted —
+   * started with progress already equal to the goal, the fade loop returned
+   * at once, and the ceiling stayed drawn while the toolbar said it was off.
+   */
+  const needsApply = useRef(true);
 
   // Capture the roof materials' original state once per model, so the fade has
   // something to return to and a restore can never invent values.
@@ -97,6 +105,8 @@ export function RoofManager({ index, visible, immediate = false }: RoofManagerPr
     }
 
     states.current = captured;
+    needsApply.current = true;
+    invalidate();
 
     return () => {
       for (const state of captured) {
@@ -106,7 +116,7 @@ export function RoofManager({ index, visible, immediate = false }: RoofManagerPr
       }
       states.current = [];
     };
-  }, [index]);
+  }, [index, invalidate]);
 
   useEffect(() => {
     target.current = visible ? 1 : 0;
@@ -121,13 +131,16 @@ export function RoofManager({ index, visible, immediate = false }: RoofManagerPr
     if (!index || states.current.length === 0) return;
 
     const goal = target.current;
-    if (progress.current === goal) return;
+    if (progress.current === goal && !needsApply.current) return;
+    needsApply.current = false;
 
-    const step = delta / FADE_SECONDS;
-    progress.current =
-      goal > progress.current
-        ? Math.min(goal, progress.current + step)
-        : Math.max(goal, progress.current - step);
+    if (progress.current !== goal) {
+      const step = delta / FADE_SECONDS;
+      progress.current =
+        goal > progress.current
+          ? Math.min(goal, progress.current + step)
+          : Math.max(goal, progress.current - step);
+    }
 
     const t = progress.current;
     const hidden = t <= 0.001;

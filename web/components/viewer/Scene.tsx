@@ -30,14 +30,24 @@ import * as THREE from "three";
 import { CameraController, type ViewerCommands } from "./CameraController";
 import { useCollider } from "./CollisionManager";
 import { Lighting } from "./Lighting";
+import { LightRig, type FileSun } from "./LightRig";
 import { Model } from "./Model";
 import { RoofManager } from "./RoofManager";
 import { VisibilityManager, roofVisibleInMode } from "./VisibilityManager";
 import { useModelIndex, type ModelIndex } from "@/hooks/useRoofDetection";
+import { Backdrop } from "./Backdrop";
 import type { Box } from "@/lib/viewer/bounds";
 import { boxCenter, boxRadius } from "@/lib/viewer/bounds";
 import type { QualityPlan } from "@/lib/viewer/quality";
 import type { RoomInfo, ViewerSettings } from "@/types/viewer";
+
+/**
+ * Lamps rendered at once. Twelve point lights is cheap on any GPU that runs
+ * this viewer and covers the room you are in and its neighbours; the rest of
+ * the model's lamps wait their turn. See `LightRig.tsx`.
+ */
+const LAMP_BUDGET = 12;
+const LAMP_BUDGET_REDUCED = 6;
 
 export interface SceneProps {
   readonly scene: THREE.Group | null;
@@ -59,6 +69,8 @@ export interface SceneProps {
   readonly onFps?: (fps: number) => void;
   /** Camera position in plan metres and heading in radians, for the minimap. */
   readonly onPose?: (position: readonly [number, number], heading: number) => void;
+  /** The model's lamps and sun, reported once per model; see `LightRig`. */
+  readonly onLightInventory?: (inventory: { lamps: number; sun: FileSun | null }) => void;
 }
 
 export function Scene({
@@ -74,6 +86,7 @@ export function Scene({
   onRoomChange,
   onFps,
   onPose,
+  onLightInventory,
 }: SceneProps) {
   const index = useModelIndex(scene);
   const collider = useCollider(settings.collisionEnabled ? index : null);
@@ -105,11 +118,26 @@ export function Scene({
         preset={settings.environment}
         exposure={settings.exposure}
         ambientIntensity={settings.ambientIntensity}
+        lighting={settings}
         shadows={quality.shadows}
         shadowMapSize={quality.shadowMapSize}
       />
 
-      {settings.showGrid && <GroundGrid bounds={bounds} />}
+      <LightRig
+        scene={scene}
+        settings={settings}
+        // Fewer lamps when the quality plan had to step down for a heavy model.
+        budget={quality.shadowMapSize >= 2048 ? LAMP_BUDGET : LAMP_BUDGET_REDUCED}
+        onInventory={onLightInventory}
+      />
+
+      {/* On foot, outside is a place: sky above, ground to the horizon. From
+          an orbit the model stays on its dark drafting surface. */}
+      {settings.cameraMode === "walk" && (
+        <Backdrop bounds={bounds} lighting={settings} shadows={quality.shadows} />
+      )}
+
+      {settings.showGrid && settings.cameraMode !== "walk" && <GroundGrid bounds={bounds} />}
 
       {scene && <Model scene={scene} shadows={quality.shadows} />}
 
@@ -277,10 +305,12 @@ export function RendererSettings({ shadows }: { shadows: boolean }) {
 
   useEffect(() => {
     gl.shadowMap.enabled = shadows;
-    // Soft shadows at no extra sample cost — the right default for
-    // architectural surfaces, which are large, flat and unforgiving of the
-    // stair-stepping a hard shadow map produces.
-    gl.shadowMap.type = THREE.PCFSoftShadowMap;
+    // Filtered (soft-edged) shadows — the right default for architectural
+    // surfaces, which are large, flat and unforgiving of the stair-stepping a
+    // hard shadow map produces. three r185 deprecated PCFSoftShadowMap and
+    // substitutes PCFShadowMap with a console warning on every load; asking
+    // for PCF directly renders the same image without the warning.
+    gl.shadowMap.type = THREE.PCFShadowMap;
     gl.shadowMap.needsUpdate = true;
   }, [gl, shadows]);
 

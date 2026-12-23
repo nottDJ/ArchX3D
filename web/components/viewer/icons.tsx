@@ -20,6 +20,7 @@ export {
   RoomsIcon,
   SettingsIcon,
   SpinnerIcon,
+  SunIcon,
   WalkIcon,
   WarningIcon,
   WireframeIcon,

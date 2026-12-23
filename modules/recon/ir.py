@@ -295,6 +295,12 @@ class Room:
     neighbour_ids: List[str] = field(default_factory=list)
     is_exterior: bool = False      # porch / deck / balcony — unroofed or open
     open_plan: bool = False        # bounded by a named neighbour, not a wall
+    #: Share of the boundary that is wall, 0-1. 1.0 for a room the wall graph
+    #: closes. Less for one recovered across a break in the walls (see
+    #: ``topology._recover_bounded``): ``open_length`` metres of its boundary
+    #: have no wall drawn along them.
+    enclosure: float = 1.0
+    open_length: float = 0.0
     source_ids: List[str] = field(default_factory=list)
     level_id: str = ""
 
@@ -772,6 +778,8 @@ def level_from_dict(data: dict, units: Optional[UnitDecision] = None) -> Level:
             neighbour_ids=list(r.get("neighbour_ids", [])),
             is_exterior=bool(r.get("is_exterior", False)),
             open_plan=bool(r.get("open_plan", False)),
+            enclosure=float(r.get("enclosure", 1.0)),
+            open_length=float(r.get("open_length", 0.0)),
             source_ids=list(r.get("source_ids", [])),
             level_id=r.get("level_id", ""),
         )

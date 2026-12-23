@@ -25,12 +25,20 @@
 import type {
   CameraMode,
   EnvironmentPreset,
+  LightingPresetId,
   SavedCamera,
+  ToneMappingMode,
   ViewerSettings,
   ViewerTheme,
   ViewMode,
 } from "../../types/viewer";
-import { ENVIRONMENT_PRESETS, VIEW_MODES } from "../../types/viewer";
+import {
+  ENVIRONMENT_PRESETS,
+  LIGHTING_PRESET_IDS,
+  TONE_MAPPINGS,
+  VIEW_MODES,
+} from "../../types/viewer";
+import { LEGACY_LIGHTING } from "./lighting";
 
 // ---------------------------------------------------------------------------
 // Defaults and bounds
@@ -63,6 +71,14 @@ export const DEFAULT_SETTINGS: ViewerSettings = {
   environment: "studio",
   exposure: 1,
   ambientIntensity: 0.35,
+  // Follow the model's own lighting (the GLB manifest) until the user picks
+  // something else. The values are the viewer's pre-controls lighting, which
+  // is also what "As built" resolves to for a GLB that records none — so an
+  // old model opens exactly as it did. See lib/viewer/lighting.ts.
+  lightingPreset: "model",
+  ...LEGACY_LIGHTING,
+  toneMapping: "aces",
+  headlight: false,
   theme: "dark",
   showGrid: true,
   showStats: false,
@@ -77,6 +93,14 @@ export const SETTING_BOUNDS = {
   lookSensitivity: { min: 0.0005, max: 0.008, step: 0.0001 },
   exposure: { min: 0.2, max: 3, step: 0.05 },
   ambientIntensity: { min: 0, max: 2, step: 0.05 },
+  sunAzimuth: { min: 0, max: 360, step: 1 },
+  sunElevation: { min: 1, max: 90, step: 1 },
+  sunIntensity: { min: 0, max: 5, step: 0.05 },
+  sunTemperature: { min: 1500, max: 12000, step: 100 },
+  skyIntensity: { min: 0, max: 3, step: 0.05 },
+  skyTemperature: { min: 1500, max: 12000, step: 100 },
+  interiorIntensity: { min: 0, max: 4, step: 0.05 },
+  interiorTemperature: { min: 1500, max: 8000, step: 100 },
 } as const;
 
 export type NumericSetting = keyof typeof SETTING_BOUNDS;
@@ -93,6 +117,8 @@ export function clampSetting(key: NumericSetting, value: number): number {
 
 const VIEW_MODE_IDS = new Set<string>(VIEW_MODES.map((m) => m.id));
 const ENVIRONMENT_IDS = new Set<string>(ENVIRONMENT_PRESETS);
+const LIGHTING_PRESET_SET = new Set<string>(LIGHTING_PRESET_IDS);
+const TONE_MAPPING_SET = new Set<string>(TONE_MAPPINGS);
 
 function bool(value: unknown, fallback: boolean): boolean {
   return typeof value === "boolean" ? value : fallback;
@@ -137,6 +163,26 @@ export function parseSettings(raw: unknown): ViewerSettings {
         : DEFAULT_SETTINGS.environment,
     exposure: num("exposure", input.exposure),
     ambientIntensity: num("ambientIntensity", input.ambientIntensity),
+    lightingPreset:
+      typeof input.lightingPreset === "string" && LIGHTING_PRESET_SET.has(input.lightingPreset)
+        ? (input.lightingPreset as LightingPresetId)
+        : DEFAULT_SETTINGS.lightingPreset,
+    sunEnabled: bool(input.sunEnabled, DEFAULT_SETTINGS.sunEnabled),
+    sunAzimuth: num("sunAzimuth", input.sunAzimuth),
+    sunElevation: num("sunElevation", input.sunElevation),
+    sunIntensity: num("sunIntensity", input.sunIntensity),
+    sunTemperature: num("sunTemperature", input.sunTemperature),
+    skyIntensity: num("skyIntensity", input.skyIntensity),
+    skyTemperature: num("skyTemperature", input.skyTemperature),
+    interiorLights: bool(input.interiorLights, DEFAULT_SETTINGS.interiorLights),
+    interiorIntensity: num("interiorIntensity", input.interiorIntensity),
+    interiorTint: bool(input.interiorTint, DEFAULT_SETTINGS.interiorTint),
+    interiorTemperature: num("interiorTemperature", input.interiorTemperature),
+    toneMapping:
+      typeof input.toneMapping === "string" && TONE_MAPPING_SET.has(input.toneMapping)
+        ? (input.toneMapping as ToneMappingMode)
+        : DEFAULT_SETTINGS.toneMapping,
+    headlight: bool(input.headlight, DEFAULT_SETTINGS.headlight),
     theme:
       input.theme === "light" || input.theme === "dark"
         ? (input.theme as ViewerTheme)

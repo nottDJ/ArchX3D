@@ -9,6 +9,11 @@ import pytest
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 MODULES_DIR = os.path.join(REPO_ROOT, "modules")
+# The API answers only to loopback host names (see server.local_requests_only).
+# Starlette's TestClient calls it as "testserver", which is allowed here, for
+# the test run only, rather than being a name the shipped server trusts.
+os.environ.setdefault("ARCHX3D_ALLOWED_HOSTS", "testserver")
+
 for path in (REPO_ROOT, MODULES_DIR):
     if path not in sys.path:
         sys.path.insert(0, path)

@@ -122,10 +122,10 @@ export function DropZone({
         <label
           htmlFor={inputId}
           className={[
-            "mt-1 rounded-lg px-4 py-2 text-sm font-medium transition-transform",
+            "mt-1 rounded-lg border px-4 py-2 text-sm font-medium transition-transform",
             disabled
-              ? "cursor-not-allowed bg-surface-active text-tertiary"
-              : "cursor-pointer bg-white text-on-solid hover:-translate-y-px active:translate-y-0",
+              ? "cursor-not-allowed border-transparent bg-surface-active text-tertiary"
+              : "cursor-pointer border-black bg-white text-black hover:-translate-y-px active:translate-y-0",
           ].join(" ")}
         >
           {multiple ? "Choose files" : "Choose file"}

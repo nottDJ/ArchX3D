@@ -561,6 +561,42 @@ labelled "here" in the list.
 
 ---
 
+## 9a. Lighting
+
+The viewer and the Blender build share one lighting model
+(`modules/lighting_config.py`, presets in `modules/lighting_presets.json`,
+copied to `web/lib/viewer/lightingPresets.json` and held identical by a test).
+The sun button (**L**) opens `LightingPanel`:
+
+- **Presets** — *As built* (the lighting recorded in the GLB manifest, 1.2+),
+  Daylight, Overcast, Golden hour, Evening, Night, Studio. Editing anything
+  makes it *Custom*.
+- **Sun** — on/off, direction (bearing from the top of the drawing), height,
+  strength, colour temperature. Rendered by `Lighting.tsx` as one
+  shadow-casting directional light; kept mounted at intensity 0 when off so
+  shaders never recompile.
+- **Sky and surroundings** — hemisphere sky fill and colour, HDRI, ambient.
+- **Lamps** — the model's own point/spot lights: on/off, brightness,
+  recolour, plus an optional headlight.
+- **Camera** — exposure and tone mapping (ACES, AgX, Neutral, Linear).
+
+**The GLB's lights are never rendered directly.** `LightRig.tsx` moves every
+file light to render layer 31. A fixed pool of 12 proxy point lights (6 on a
+model the quality plan reduced) stands in for the lamps nearest the camera,
+re-chosen as it moves. A 250-room model exports 250 lamps, which would
+exceed the fragment shader's uniform budget; a fixed pool also means the
+shader never recompiles mid-walk. The file's directional light is replaced by
+the viewer's sun, aimed and scaled from the manifest's lighting — or, for a
+file older than manifest 1.2, from that light converted out of lux (glTF
+directional intensity is W/m² × 683; three.js would otherwise read a 3 W/m²
+sun as 2049).
+
+Units: preset sun strength (Blender W/m²) × 0.383 = viewer intensity, so the
+old generic rig's 3.0 sun is the viewer's historical 1.15; sky strength ×
+0.35 = hemisphere intensity; lamps are in watts after `lights.ts` undoes the
+exporter's W→cd conversion, and a preset scales them *relative to* the power
+the build already applied.
+
 ## 10. Performance
 
 ### Measured

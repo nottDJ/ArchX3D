@@ -32,6 +32,15 @@
  * One shadow-casting directional light, not several. Shadow maps are the single
  * most expensive thing a WebGL scene can do, and a building has large flat
  * surfaces where a second map buys almost nothing and costs a full extra pass.
+ *
+ * User control
+ * ------------
+ * Every term here is a setting (`lib/viewer/lighting.ts`): the sun's bearing,
+ * height, strength and colour temperature, a hemisphere sky fill, the HDRI,
+ * exposure and the tone-mapping operator. The model's own lamps are
+ * `LightRig`'s. Lights stay mounted when switched off — at intensity 0 —
+ * because adding or removing a light recompiles every material's shader, a
+ * visible hitch on a slider drag.
  */
 
 import { Environment } from "@react-three/drei";
@@ -42,7 +51,38 @@ import * as THREE from "three";
 import type { Box } from "@/lib/viewer/bounds";
 import { boxCenter, boxRadius } from "@/lib/viewer/bounds";
 import { environmentUrl } from "@/lib/viewer/environment";
-import type { EnvironmentPreset } from "@/types/viewer";
+import { kelvinToRgb, sunDirection } from "@/lib/viewer/lighting";
+import type { EnvironmentPreset, ToneMappingMode, ViewerSettings } from "@/types/viewer";
+
+const TONE_MAPPING: Record<ToneMappingMode, THREE.ToneMapping> = {
+  aces: THREE.ACESFilmicToneMapping,
+  agx: THREE.AgXToneMapping,
+  neutral: THREE.NeutralToneMapping,
+  linear: THREE.LinearToneMapping,
+};
+
+/**
+ * How far along its normal a surface is pushed before the shadow test, in
+ * metres, for a shadow camera `extent` wide (half-width) on a `mapSize` map.
+ *
+ * It has to be a few shadow texels, and a texel's size in the world depends
+ * on both of those. A fixed 2 cm was a little over one texel on a small flat
+ * at 2048 and under half a texel on a large building at 1024 — where every
+ * wall the sun grazed self-shadowed in moiré bands. Bounded above so a very
+ * large model does not visibly detach its shadows from the walls casting them.
+ */
+export function shadowNormalBias(extent: number, mapSize: number): number {
+  const texel = (2 * extent) / Math.max(256, mapSize);
+  return Math.min(0.12, Math.max(0.02, texel * 2.5));
+}
+
+/** What the ground bounces back into a hemisphere fill: a warm, dark grey. */
+const GROUND_BOUNCE = new THREE.Color(0.18, 0.16, 0.14);
+
+function kelvinColor(kelvin: number): THREE.Color {
+  const [r, g, b] = kelvinToRgb(kelvin);
+  return new THREE.Color().setRGB(r, g, b);
+}
 
 /**
  * Contains a failure of something the scene can do without.
@@ -67,11 +107,24 @@ class Optional extends Component<{ readonly what: string; readonly children: Rea
   }
 }
 
+export type LightingSettings = Pick<
+  ViewerSettings,
+  | "sunEnabled"
+  | "sunAzimuth"
+  | "sunElevation"
+  | "sunIntensity"
+  | "sunTemperature"
+  | "skyIntensity"
+  | "skyTemperature"
+  | "toneMapping"
+>;
+
 export interface LightingProps {
   readonly bounds: Box | null;
   readonly preset: EnvironmentPreset;
   readonly exposure: number;
   readonly ambientIntensity: number;
+  readonly lighting: LightingSettings;
   readonly shadows: boolean;
   /**
    * Square shadow map resolution. Lower on a heavy scene: the depth pass costs
@@ -85,17 +138,33 @@ export function Lighting({
   preset,
   exposure,
   ambientIntensity,
+  lighting,
   shadows,
   shadowMapSize = 2048,
 }: LightingProps) {
   const gl = useThree((state) => state.gl);
+  const scene = useThree((state) => state.scene);
 
   // Tone mapping and exposure live on the renderer, not on a material, so they
-  // are set imperatively rather than declared.
+  // are set imperatively rather than declared. Changing the operator changes
+  // every material's shader, so the materials are told.
   useEffect(() => {
-    gl.toneMapping = THREE.ACESFilmicToneMapping;
+    const mapping = TONE_MAPPING[lighting.toneMapping] ?? THREE.ACESFilmicToneMapping;
+    if (gl.toneMapping !== mapping) {
+      gl.toneMapping = mapping;
+      scene.traverse((object) => {
+        const materials = (object as THREE.Mesh).material;
+        if (!materials) return;
+        for (const material of Array.isArray(materials) ? materials : [materials]) {
+          material.needsUpdate = true;
+        }
+      });
+    }
     gl.toneMappingExposure = exposure;
-  }, [gl, exposure]);
+  }, [gl, scene, exposure, lighting.toneMapping]);
+
+  const sunColor = useMemo(() => kelvinColor(lighting.sunTemperature), [lighting.sunTemperature]);
+  const skyColor = useMemo(() => kelvinColor(lighting.skyTemperature), [lighting.skyTemperature]);
 
   /**
    * Scale the sun to the building.
@@ -106,26 +175,33 @@ export function Lighting({
    * keeps texel density roughly constant whatever the building.
    */
   const sun = useMemo(() => {
+    const [dx, dy, dz] = sunDirection(lighting.sunAzimuth, lighting.sunElevation);
     if (!bounds) {
-      return { position: [12, 18, 10] as const, extent: 20, far: 80, bias: -0.0005 };
+      return {
+        position: [dx * 25, dy * 25, dz * 25] as const,
+        extent: 20,
+        far: 80,
+        bias: -0.0005,
+        normalBias: shadowNormalBias(20, shadowMapSize),
+      };
     }
 
     const centre = boxCenter(bounds);
     const radius = Math.max(2, boxRadius(bounds));
+    // Far enough out that the shadow camera's near plane clears the roof
+    // whatever the elevation; the frustum below is sized to the model.
+    const reach = radius * 1.9;
 
     return {
-      position: [
-        centre[0] + radius * 1.1,
-        bounds.max[1] + radius * 1.3,
-        centre[2] + radius * 0.9,
-      ] as const,
+      position: [centre[0] + dx * reach, centre[1] + dy * reach, centre[2] + dz * reach] as const,
       extent: radius * 1.35,
       far: radius * 6,
       // Bias scales with the scene: a value tuned for a small model produces
       // shadow acne on a large one, and peter-panning on a smaller one.
       bias: -Math.max(0.00005, radius * 0.00004),
+      normalBias: shadowNormalBias(radius * 1.35, shadowMapSize),
     };
-  }, [bounds]);
+  }, [bounds, lighting.sunAzimuth, lighting.sunElevation, shadowMapSize]);
 
   /**
    * The sun's aim point, as a real scene object.
@@ -170,13 +246,19 @@ export function Lighting({
           the model carries no luminaires — a DXF-only build has none. */}
       <ambientLight intensity={ambientIntensity * 0.4} />
 
+      {/* Sky fill: light from above in the sky's colour, bounce from below. */}
+      {/* Props, not `args`: changing `args` re-creates the light, and a new
+          light recompiles every shader on every slider step. */}
+      <hemisphereLight color={skyColor} groundColor={GROUND_BOUNCE} intensity={lighting.skyIntensity} />
+
       <primitive object={target} />
 
       <directionalLight
         position={sun.position}
         target={target}
-        intensity={1.15}
-        castShadow={shadows}
+        intensity={lighting.sunEnabled ? lighting.sunIntensity : 0}
+        color={sunColor}
+        castShadow={shadows && lighting.sunEnabled}
         shadow-mapSize-width={shadowMapSize}
         shadow-mapSize-height={shadowMapSize}
         shadow-camera-near={0.5}
@@ -186,8 +268,7 @@ export function Lighting({
         shadow-camera-top={sun.extent}
         shadow-camera-bottom={-sun.extent}
         shadow-bias={sun.bias}
-        // Softens the contact edge without the cost of a larger map.
-        shadow-normalBias={0.02}
+        shadow-normalBias={sun.normalBias}
       />
     </>
   );

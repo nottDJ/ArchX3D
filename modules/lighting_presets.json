@@ -1,0 +1,62 @@
+{
+  "version": 1,
+  "_comment": "The one lighting model shared by the Blender build (modules/lighting_config.py) and the web viewer (web/lib/viewer/lightingPresets.json must be an identical copy; tests/test_lighting_config.py enforces it). Sun and sky values are in Blender units: sun strength in W/m2 (about 4 is full daylight), sky as world-background strength. Azimuth is a compass bearing in degrees, clockwise from the drawing's +Y axis ('up' on the sheet) to where the sun is; elevation is degrees above the horizon. Interior power_scale multiplies every luminaire's power. The viewer block holds what only the web viewer has: HDRI environment, exposure, tone mapping and ambient fill.",
+  "default_preset": "daylight",
+  "viewer_units": {
+    "sun_per_blender": 0.383,
+    "sky_per_blender": 0.35
+  },
+  "limits": {
+    "sun_strength": [0.0, 12.0],
+    "sky_strength": [0.0, 4.0],
+    "power_scale": [0.0, 5.0],
+    "temperature_k": [1500.0, 12000.0],
+    "azimuth_deg": [0.0, 360.0],
+    "elevation_deg": [1.0, 90.0],
+    "softness": [0.0, 1.0]
+  },
+  "presets": {
+    "daylight": {
+      "label": "Daylight",
+      "sun": {"enabled": true, "azimuth_deg": 135.0, "elevation_deg": 50.0, "strength": 3.0, "temperature_k": 5600.0, "softness": 0.1},
+      "sky": {"strength": 0.8, "temperature_k": 6800.0},
+      "interior": {"enabled": true, "power_scale": 0.5, "temperature_k": 3500.0},
+      "viewer": {"environment": "apartment", "exposure": 1.0, "tone_mapping": "aces", "ambient": 0.35}
+    },
+    "overcast": {
+      "label": "Overcast",
+      "sun": {"enabled": true, "azimuth_deg": 160.0, "elevation_deg": 60.0, "strength": 1.0, "temperature_k": 6400.0, "softness": 0.9},
+      "sky": {"strength": 1.1, "temperature_k": 7600.0},
+      "interior": {"enabled": true, "power_scale": 0.7, "temperature_k": 4000.0},
+      "viewer": {"environment": "city", "exposure": 1.1, "tone_mapping": "aces", "ambient": 0.5}
+    },
+    "golden_hour": {
+      "label": "Golden hour",
+      "sun": {"enabled": true, "azimuth_deg": 250.0, "elevation_deg": 12.0, "strength": 2.2, "temperature_k": 3100.0, "softness": 0.2},
+      "sky": {"strength": 0.4, "temperature_k": 4200.0},
+      "interior": {"enabled": true, "power_scale": 0.8, "temperature_k": 3000.0},
+      "viewer": {"environment": "sunset", "exposure": 1.05, "tone_mapping": "aces", "ambient": 0.3}
+    },
+    "evening": {
+      "label": "Evening",
+      "sun": {"enabled": true, "azimuth_deg": 280.0, "elevation_deg": 4.0, "strength": 0.8, "temperature_k": 2600.0, "softness": 0.3},
+      "sky": {"strength": 0.2, "temperature_k": 4800.0},
+      "interior": {"enabled": true, "power_scale": 1.0, "temperature_k": 2900.0},
+      "viewer": {"environment": "dawn", "exposure": 1.1, "tone_mapping": "aces", "ambient": 0.2}
+    },
+    "night": {
+      "label": "Night",
+      "sun": {"enabled": false, "azimuth_deg": 135.0, "elevation_deg": 50.0, "strength": 0.0, "temperature_k": 4000.0, "softness": 0.5},
+      "sky": {"strength": 0.06, "temperature_k": 5200.0},
+      "interior": {"enabled": true, "power_scale": 1.2, "temperature_k": 2800.0},
+      "viewer": {"environment": "night", "exposure": 1.2, "tone_mapping": "aces", "ambient": 0.12}
+    },
+    "studio": {
+      "label": "Studio",
+      "sun": {"enabled": true, "azimuth_deg": 135.0, "elevation_deg": 55.0, "strength": 2.5, "temperature_k": 6000.0, "softness": 0.5},
+      "sky": {"strength": 1.0, "temperature_k": 6500.0},
+      "interior": {"enabled": false, "power_scale": 0.0, "temperature_k": 4000.0},
+      "viewer": {"environment": "studio", "exposure": 1.0, "tone_mapping": "neutral", "ambient": 0.5}
+    }
+  }
+}

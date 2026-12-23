@@ -16,7 +16,7 @@
  * read, and no exception.
  */
 
-import type { RoomInfo, SceneManifest } from "../../types/viewer";
+import type { ManifestLighting, RoomInfo, SceneManifest } from "../../types/viewer";
 
 const EMPTY: SceneManifest = {
   version: "0",
@@ -24,6 +24,7 @@ const EMPTY: SceneManifest = {
   up_axis: "Y",
   units: "metre",
   rooms: [],
+  lighting: null,
 };
 
 // ---------------------------------------------------------------------------
@@ -120,6 +121,70 @@ export function parseRoom(raw: unknown): RoomInfo | null {
 }
 
 // ---------------------------------------------------------------------------
+// Lighting
+// ---------------------------------------------------------------------------
+
+function record(value: unknown): Record<string, unknown> | null {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
+}
+
+function finite(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value);
+}
+
+/**
+ * The build's lighting (manifest 1.2+), or `null`.
+ *
+ * All or nothing: "As built" reproduces this exactly, so a block missing a
+ * number is treated as absent — the viewer then falls back to the file's own
+ * lights — rather than half-applied with defaults nobody chose.
+ */
+export function parseLighting(raw: unknown): ManifestLighting | null {
+  const input = record(raw);
+  if (!input) return null;
+  const sun = record(input.sun);
+  const sky = record(input.sky);
+  const interior = record(input.interior);
+  const viewer = record(input.viewer);
+  if (!sun || !sky || !interior || !viewer) return null;
+
+  const numbers = [
+    sun.azimuth_deg, sun.elevation_deg, sun.strength, sun.temperature_k, sun.softness,
+    sky.strength, sky.temperature_k, interior.power_scale, interior.temperature_k,
+    viewer.exposure, viewer.ambient,
+  ];
+  if (!numbers.every(finite)) return null;
+  if (typeof sun.enabled !== "boolean" || typeof interior.enabled !== "boolean") return null;
+
+  return {
+    preset: str(input.preset, "custom"),
+    based_on: typeof input.based_on === "string" ? input.based_on : undefined,
+    sun: {
+      enabled: sun.enabled,
+      azimuth_deg: sun.azimuth_deg as number,
+      elevation_deg: sun.elevation_deg as number,
+      strength: sun.strength as number,
+      temperature_k: sun.temperature_k as number,
+      softness: sun.softness as number,
+    },
+    sky: { strength: sky.strength as number, temperature_k: sky.temperature_k as number },
+    interior: {
+      enabled: interior.enabled,
+      power_scale: interior.power_scale as number,
+      temperature_k: interior.temperature_k as number,
+    },
+    viewer: {
+      environment: str(viewer.environment, "studio"),
+      exposure: viewer.exposure as number,
+      tone_mapping: str(viewer.tone_mapping, "aces"),
+      ambient: viewer.ambient as number,
+    },
+  };
+}
+
+// ---------------------------------------------------------------------------
 // Manifest
 // ---------------------------------------------------------------------------
 
@@ -167,6 +232,7 @@ export function parseManifest(userData: unknown): SceneManifest {
     // Largest first, so the room list opens on the space that matters most and
     // `interiorSpawn` has an obvious room to prefer.
     rooms: rooms.sort((a, b) => b.area_m2 - a.area_m2),
+    lighting: parseLighting(input.lighting),
   };
 }
 

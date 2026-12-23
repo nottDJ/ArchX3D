@@ -280,6 +280,27 @@ carries more than one *recognised room name*, it is partitioned between them
 and every part is flagged `open_plan`, so "a wall divides these" and "a drafter
 named two parts of one space" stay distinguishable.
 
+**Rooms the walls bound but do not close.** The graph is exact, so one break
+in a wall line and a face does not exist — a doorway at the end of a wall drawn
+with no symbol, a folding door shown as a thin line on another layer, a hall
+open to its stair. The rooms lost this way are not marginal: measured against
+the corpus truth they were mostly living rooms, and the floor went with them,
+because the floor slab is the union of the rooms. So after the faces, the wall
+*mass* is closed over breaks up to `OPEN_SPAN` (3 m) and whatever it surrounds
+beyond the rooms already found is a candidate. A candidate is kept only when
+walls run along at least `MIN_ENCLOSURE` (0.87) of its boundary — a threshold
+taken from the truth, where 53 of the 56 candidates at or above it were real
+rooms the graph had missed and nearly everything below 0.80 was a notch in the
+outside of a building — and never when it is bounded by two wall groups that
+each already enclose rooms, which is the gap *between* two buildings. A
+recovered room carries `enclosure` and `open_length`, validation reports every
+one closed across a real break, and a wall group that turns out to share a room
+with another is joined to it (`structure.join_bridged`). Effect on the corpus:
+room recall 0.869 → 0.948, room-count accuracy 0.840 → 0.879, footprint IoU
+median 0.9925 → 0.9948; openings, walls and building counts unchanged; median
+room-area error 0.075 → 0.078 (a recovered open-plan space is one room where
+the truth may list two).
+
 **Labels name; they never place.** Candidate room names are short strings that
 are not construction notes, drawn at the sheet's room-name text height. Two
 lines of one name are joined (`MASTER` / `BEDROOM`). AutoCAD formatting codes

@@ -5,8 +5,9 @@ import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import { useJobStream } from "@/hooks/useJobStream";
-import { viewerUrl } from "@/lib/api";
-import { FAILED, stepProgress, STEP_META, stepIndex } from "@/lib/generation";
+import { projectViewerUrl, viewerUrl } from "@/lib/api";
+import { CANCELLED, FAILED, stepProgress, STEP_META, stepIndex } from "@/lib/generation";
+import { wizardApi } from "@/lib/wizard";
 import { Timeline } from "./Timeline";
 import { TerminalLog } from "./TerminalLog";
 import { Button } from "@/components/ui";
@@ -45,11 +46,48 @@ export function GenerationDashboard({ jobId }: GenerationDashboardProps) {
     useJobStream(jobId);
 
   const isFailed = status === FAILED;
+  const isCancelled = status === CANCELLED;
   const isComplete = status === "COMPLETED";
-  const isRunning = !isFailed && !isComplete;
+  const isRunning = !isFailed && !isComplete && !isCancelled;
 
   const elapsed = useElapsed(isRunning);
-  const destination = useMemo(() => viewerUrl(jobId), [jobId]);
+
+  // Which project this job belongs to. The stream carries only status lines,
+  // so the job is asked once: it is what lets this page lead back to the
+  // project — its review, or its model — rather than being a dead end.
+  const [projectId, setProjectId] = useState<string | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    wizardApi
+      .job(jobId)
+      .then((job) => {
+        if (!cancelled && job.project_id) setProjectId(job.project_id);
+      })
+      .catch(() => {
+        // A job from before a restart: the stream's own error says so.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [jobId]);
+
+  const destination = useMemo(
+    () => (projectId ? projectViewerUrl(projectId) : viewerUrl(jobId)),
+    [projectId, jobId],
+  );
+  const reviewHref = projectId ? `/new?project_id=${encodeURIComponent(projectId)}` : "/projects";
+
+  const [cancelling, setCancelling] = useState(false);
+  const [cancelError, setCancelError] = useState<string | null>(null);
+  const handleCancel = () => {
+    setCancelling(true);
+    setCancelError(null);
+    // The stream reports CANCELLED once the build's processes have gone.
+    wizardApi.cancelJob(jobId).catch((exc: unknown) => {
+      setCancelling(false);
+      setCancelError(exc instanceof Error ? exc.message : String(exc));
+    });
+  };
 
   /** Latest backend message, surfaced next to the active timeline node. */
   const activeMessage = useMemo(() => {
@@ -75,9 +113,11 @@ export function GenerationDashboard({ jobId }: GenerationDashboardProps) {
 
   const headline = isFailed
     ? "Generation failed"
-    : isComplete
-      ? "Model ready"
-      : STEP_META[Math.max(0, stepIndex(currentStep))].label;
+    : isCancelled
+      ? "Build cancelled"
+      : isComplete
+        ? "Model ready"
+        : STEP_META[Math.max(0, stepIndex(currentStep))].label;
 
   return (
     <main
@@ -110,10 +150,32 @@ export function GenerationDashboard({ jobId }: GenerationDashboardProps) {
               <p className="mt-1.5 text-sm text-tertiary">
                 {isFailed
                   ? "The pipeline stopped before producing a model."
-                  : isComplete
-                    ? "Taking you to the viewer…"
-                    : "Converting your floor plan into a 3D model."}
+                  : isCancelled
+                    ? "The project is as it was before this build started."
+                    : isComplete
+                      ? "Taking you to the viewer…"
+                      : cancelling
+                        ? "Stopping the build…"
+                        : "Converting your floor plan into a 3D model."}
               </p>
+              {isRunning && (
+                <div className="mt-3 flex flex-wrap items-center gap-3">
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    onClick={handleCancel}
+                    loading={cancelling}
+                    disabled={cancelling}
+                  >
+                    Cancel build
+                  </Button>
+                  {cancelError && (
+                    <span role="alert" className="text-xs text-danger-text">
+                      {cancelError}
+                    </span>
+                  )}
+                </div>
+              )}
             </div>
 
             <dl className="flex items-center gap-5 text-right">
@@ -169,7 +231,7 @@ export function GenerationDashboard({ jobId }: GenerationDashboardProps) {
         <div className="rounded-2xl border border-line-subtle bg-surface p-6 backdrop-blur-sm sm:p-7">
           <Timeline
             currentStep={currentStep}
-            failed={isFailed}
+            failed={isFailed || isCancelled}
             activeMessage={activeMessage}
           />
         </div>
@@ -188,13 +250,37 @@ export function GenerationDashboard({ jobId }: GenerationDashboardProps) {
             </p>
 
             <div className="mt-5 flex flex-wrap gap-2.5">
-              <Button variant="primary" onClick={reconnect} icon={<RetryIcon />}>
-                Try again
+              {/* Back to the reviewed scene, where the build can be started
+                  again — with the cause fixed, if it was something in it. */}
+              <Button asChild variant="primary">
+                <Link href={reviewHref}>{projectId ? "Back to review" : "All projects"}</Link>
               </Button>
-              <Button asChild variant="secondary">
-                <Link href="/new">Upload a different plan</Link>
+              <Button variant="secondary" onClick={reconnect} icon={<RetryIcon />}>
+                Reload progress
               </Button>
+              {projectId && (
+                <Button asChild variant="ghost">
+                  <a href={wizardApi.fileUrl(projectId, "build.log")} target="_blank" rel="noreferrer">
+                    Open the build log
+                  </a>
+                </Button>
+              )}
             </div>
+          </div>
+        )}
+
+        {/* ---- Cancelled panel -------------------------------------------- */}
+        {isCancelled && (
+          <div className="animate-rise-in mt-5 flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-line bg-surface p-5 sm:p-6">
+            <div>
+              <h2 className="text-sm font-semibold text-primary">Build cancelled</h2>
+              <p className="mt-1 text-sm text-tertiary">
+                Nothing in the project was changed. You can build it again from the review.
+              </p>
+            </div>
+            <Button asChild variant="primary">
+              <Link href={reviewHref}>{projectId ? "Back to review" : "All projects"}</Link>
+            </Button>
           </div>
         )}
 
@@ -222,7 +308,8 @@ export function GenerationDashboard({ jobId }: GenerationDashboardProps) {
         </div>
 
         <p className="mt-6 text-center text-xs text-disabled">
-          Keep this tab open — progress streams live from the render worker.
+          The build runs on this computer and continues if you leave this page;
+          it can be found again from Projects.
         </p>
       </div>
     </main>

@@ -196,10 +196,30 @@ def load_config():
                 if key in DEFAULT_CONFIG and key in user_config:
                     config[key] = {**DEFAULT_CONFIG[key], **user_config[key]}
             print(f"[CONFIG] Loaded from {CONFIG_PATH}")
-            return config
+            return _with_overrides(config)
         except Exception as e:
             print(f"[WARN] Failed to load config: {e}. Using defaults.")
-    return DEFAULT_CONFIG.copy()
+    return _with_overrides(DEFAULT_CONFIG.copy())
+
+
+def _with_overrides(config):
+    """Apply the per-run overrides main.py passes through the environment.
+
+    This script runs in Blender's interpreter and never sees main.py's
+    arguments, so ``--wall-height`` arrives as ``ARCHX3D_WALL_HEIGHT``.
+    """
+    raw = os.environ.get("ARCHX3D_WALL_HEIGHT")
+    if raw:
+        try:
+            height = float(raw)
+        except ValueError:
+            height = None
+        if height is not None and 1.5 <= height <= 20.0:
+            config["wall_height"] = height
+            print(f"[CONFIG] wall height {height:g} m (this run's override)")
+        else:
+            print(f"[WARN] Ignoring ARCHX3D_WALL_HEIGHT={raw!r}")
+    return config
 
 
 def load_building():
@@ -434,16 +454,17 @@ def setup_render(config):
     # Engine selection — handle Blender 4.x/5.x naming
     engine = render_cfg.get("engine", "EEVEE").upper()
     if engine == "EEVEE":
-        # Try the newer name first (Blender 4.x+), fall back to legacy
-        try:
-            scene.render.engine = "BLENDER_EEVEE_NEXT"
-            print("[RENDER] Using BLENDER_EEVEE_NEXT engine")
-        except Exception:
+        # The same renderer under two names: BLENDER_EEVEE_NEXT in Blender
+        # 4.2-4.5, plain BLENDER_EEVEE before that and again from 5.0.
+        for name in ("BLENDER_EEVEE_NEXT", "BLENDER_EEVEE"):
             try:
-                scene.render.engine = "BLENDER_EEVEE"
-                print("[RENDER] Using BLENDER_EEVEE engine (legacy)")
+                scene.render.engine = name
             except Exception:
-                print("[WARN] Could not set EEVEE engine, using default")
+                continue
+            print(f"[RENDER] Using {name} engine")
+            break
+        else:
+            print("[WARN] Could not set EEVEE engine, using default")
     elif engine == "CYCLES":
         scene.render.engine = "CYCLES"
         scene.cycles.samples = 64
@@ -452,6 +473,8 @@ def setup_render(config):
     scene.render.resolution_x = render_cfg.get("resolution_x", 960)
     scene.render.resolution_y = render_cfg.get("resolution_y", 540)
     scene.render.image_settings.file_format = 'PNG'
+
+    setup_colour_management(render_cfg)
 
     # Enable ambient occlusion if available
     try:
@@ -463,25 +486,110 @@ def setup_render(config):
     print(f"[RENDER] Resolution: {scene.render.resolution_x}×{scene.render.resolution_y}")
 
 
+def setup_colour_management(render_cfg):
+    """Choose how scene light becomes pixels, instead of inheriting a default.
+
+    Blender's default view transform is whatever the installed version ships
+    — Filmic in 3.x, AgX from 4.0 — and AgX with no "look" is a deliberately
+    flat grading base: mid-grey lifted, contrast held back for a colourist to
+    add. Nobody grades these frames, so a white-walled plan came out as pale
+    grey on pale grey. The walkthrough and the saved .blend now use
+    ``render.view_transform`` (default ``Standard``, the same transform the
+    evaluation previews already use, and the closest match to what the web
+    viewer shows for the same model), with ``render.look`` and
+    ``render.exposure`` available for anyone who wants a filmic grade.
+
+    A name this Blender does not have is skipped rather than fatal: the next
+    candidate is tried, and the build goes on with what it could set.
+    """
+    view = bpy.context.scene.view_settings
+    requested = str(render_cfg.get("view_transform", "Standard"))
+    for transform in (requested, "Standard"):
+        try:
+            view.view_transform = transform
+            break
+        except (TypeError, ValueError):
+            print(f"[WARN] View transform {transform!r} is not available in this Blender")
+    look = str(render_cfg.get("look", "None"))
+    # Blender 4+ prefixes looks with their transform ("AgX - High Contrast").
+    for candidate in (look, f"{view.view_transform} - {look}", "None"):
+        try:
+            view.look = candidate
+            break
+        except (TypeError, ValueError):
+            continue
+    try:
+        view.exposure = float(render_cfg.get("exposure", 0.0))
+        view.gamma = 1.0
+    except (TypeError, ValueError):
+        pass
+    print(f"[RENDER] Colour: {view.view_transform}, look {view.look}, "
+          f"exposure {view.exposure:+.2f}")
+
+
 # ---------------------------------------------------------------------------
 # Rendering
 # ---------------------------------------------------------------------------
 
-def render_frames():
-    """Render all animation frames as PNG images."""
+def _ceiling_objects():
+    """The objects that close the building from above."""
+    return [obj for obj in bpy.data.objects
+            if obj.type == 'MESH'
+            and (obj.get("archx3d_kind") == "roof" or obj.name.startswith("Ceiling"))]
+
+
+def render_frames(config=None):
+    """Render all animation frames as PNG images.
+
+    The walkthrough camera orbits above the building looking down. With the
+    ceilings in place that is a film of a grey lid: no room, door or piece of
+    furniture is ever visible. So the ceilings are left out of these frames
+    (``render.hide_ceiling``, default true) and the orbit shows the interior.
+    Only the render is affected; the GLB and the .blend were already written
+    with their ceilings.
+    """
     scene = bpy.context.scene
     frames_dir = os.path.join(OUTPUT_DIR, 'frames')
     os.makedirs(frames_dir, exist_ok=True)
 
+    hidden = []
+    if (config or {}).get("render", {}).get("hide_ceiling", True):
+        for obj in _ceiling_objects():
+            if not obj.hide_render:
+                obj.hide_render = True
+                hidden.append(obj)
+        if hidden:
+            print(f"[RENDER] {len(hidden)} ceiling object(s) left out of the "
+                  "walkthrough so the interior is visible")
+
+    # With the lid off, the established shallow orbit (about 20 degrees above
+    # the horizon) still hides every room behind its own walls. Raise and
+    # close the camera for these frames so it looks down into the plan.
+    camera, target = scene.camera, bpy.data.objects.get("CameraTarget")
+    original_location = None
+    if hidden and camera is not None and target is not None:
+        reach = (target.location.y - camera.location.y) / 1.5  # the plan's larger side
+        if reach > 0:
+            original_location = camera.location.copy()
+            camera.location = (camera.location.x,
+                               target.location.y - reach * 1.05,
+                               max(camera.location.z, reach * 0.95))
+
     total = scene.frame_end - scene.frame_start + 1
     print(f"[RENDER] Rendering {total} frames...")
 
-    for f in range(scene.frame_start, scene.frame_end + 1):
-        scene.frame_set(f)
-        scene.render.filepath = os.path.join(frames_dir, f'frame_{f:04d}.png')
-        bpy.ops.render.render(write_still=True)
-        if f % 20 == 0:
-            print(f"  Frame {f}/{scene.frame_end}")
+    try:
+        for f in range(scene.frame_start, scene.frame_end + 1):
+            scene.frame_set(f)
+            scene.render.filepath = os.path.join(frames_dir, f'frame_{f:04d}.png')
+            bpy.ops.render.render(write_still=True)
+            if f % 20 == 0:
+                print(f"  Frame {f}/{scene.frame_end}")
+    finally:
+        for obj in hidden:
+            obj.hide_render = False
+        if original_location is not None:
+            camera.location = original_location
 
     print(f"[OK] All {total} frames rendered to {frames_dir}")
 
@@ -520,7 +628,53 @@ def _flattened_materials():
         yield count
 
 
-def export_scene(config, graph=None, room_transforms=None):
+#: A ceiling panel sends all of its light into the room below it; a point
+#: light of the same wattage sends half of it up into the ceiling. Doubling
+#: the stand-in's power puts the same flux into the room.
+AREA_AS_POINT_GAIN = 2.0
+
+
+@contextlib.contextmanager
+def _area_lights_as_points():
+    """Export AREA lights as POINT lights, then put them back.
+
+    glTF's KHR_lights_punctual has no area light, so the exporter drops every
+    one with "Unsupported light source AREA" — and in a furnished build most
+    ceiling fixtures are area lights, which left those rooms unlit in the
+    viewer. For the duration of the export each is switched to a point light
+    at the same position; the saved .blend and the rendered frames keep the
+    real area lights.
+    """
+    changed = []
+    for obj in bpy.data.objects:
+        if obj.type != 'LIGHT' or obj.data is None or obj.data.type != 'AREA':
+            continue
+        data = obj.data
+        if any(entry[0] == data.name for entry in changed):
+            continue  # shared datablock, already switched
+        try:
+            energy = data.energy
+            data.type = 'POINT'
+            # Changing the type re-wraps the datablock; fetch it again.
+            bpy.data.lights[data.name].energy = energy * AREA_AS_POINT_GAIN
+            changed.append((data.name, energy))
+        except Exception as exc:  # noqa: BLE001 - a refinement, never fatal
+            print(f"[EXPORT] note: could not stand in for area light {obj.name}: {exc}")
+    try:
+        yield len(changed)
+    finally:
+        for name, energy in changed:
+            light = bpy.data.lights.get(name)
+            if light is None:
+                continue
+            try:
+                light.type = 'AREA'
+                bpy.data.lights[name].energy = energy
+            except Exception as exc:  # noqa: BLE001
+                print(f"[EXPORT] note: could not restore area light {name}: {exc}")
+
+
+def export_scene(config, graph=None, room_transforms=None, *, building=None, lighting=None):
     """Export the scene in configured formats.
 
     Before the GLB is written every object is tagged with what it *is* — roof,
@@ -535,10 +689,12 @@ def export_scene(config, graph=None, room_transforms=None):
     see ``blender.metadata.scene_manifest``.
     """
     export_cfg = config.get("export", {})
+    glb_failed = False
 
     if VISION_AVAILABLE:
         try:
-            counts = bl_metadata.tag_scene(graph, config, room_transforms)
+            counts = bl_metadata.tag_scene(graph, config, room_transforms,
+                                           building=building, lighting=lighting)
             print(f"[METADATA] Tagged {bl_metadata.summarise(counts)}")
         except Exception as e:  # noqa: BLE001 - never fail a build over metadata
             print(f"[WARN] Metadata tagging skipped: {e}")
@@ -559,14 +715,21 @@ def export_scene(config, graph=None, room_transforms=None):
             })
             # Procedural Base Color/Roughness cannot survive glTF; substitute the
             # flat values they were built from, export, then restore the graphs.
-            with _flattened_materials() as flattened:
+            with _flattened_materials() as flattened, _area_lights_as_points() as stood_in:
                 if flattened:
                     print(f"[EXPORT] flattened {flattened} procedural input(s) for glTF")
+                if stood_in:
+                    print(f"[EXPORT] {stood_in} area light(s) exported as point lights "
+                          "(glTF has no area light)")
                 bpy.ops.export_scene.gltf(**options)
             glb_size = os.path.getsize(OUTPUT_GLB_PATH)
             print(f"[EXPORT] GLB saved: {OUTPUT_GLB_PATH} ({glb_size:,} bytes)")
         except Exception as e:
+            # The GLB is the deliverable. Carrying on would end in "Generation
+            # Complete!" and exit 0 with no model, so the .blend is still saved
+            # below for diagnosis and the build then fails.
             print(f"[ERROR] GLB export failed: {e}")
+            glb_failed = True
 
     if export_cfg.get("blend", True):
         try:
@@ -574,6 +737,9 @@ def export_scene(config, graph=None, room_transforms=None):
             print(f"[EXPORT] Blend saved: {OUTPUT_BLEND_PATH}")
         except Exception as e:
             print(f"[ERROR] Blend save failed: {e}")
+
+    if glb_failed:
+        sys.exit(1)
 
 
 # ---------------------------------------------------------------------------
@@ -756,6 +922,32 @@ def build_architecture(graph, library):
 # Scene Graph → Lighting
 # ---------------------------------------------------------------------------
 
+def load_lighting_settings(config):
+    """The resolved lighting setting for this build, or ``None`` if unusable.
+
+    ``data/lighting.json`` (written by main.py) wins over ``config.json``. A
+    setting that cannot be honoured is reported and the build continues with
+    ``auto`` rather than failing: lighting is appearance, and a model lit by
+    the default is more useful than no model.
+    """
+    try:
+        import lighting_config
+    except ImportError as exc:  # pragma: no cover - install layout
+        print(f"[WARN] lighting_config unavailable ({exc})")
+        return None
+    path = os.path.join(DATA_DIR, lighting_config.SETTINGS_FILENAME)
+    try:
+        settings = lighting_config.read(path)
+        source = path if settings is not None else "config.json"
+        if settings is None:
+            settings = lighting_config.from_config(config)
+    except (lighting_config.LightingError, ValueError, OSError) as exc:
+        print(f"[WARN] Lighting setting not usable ({exc}); using auto")
+        settings, source = lighting_config.resolve(None), "default"
+    print(f"[LIGHTING] preset '{settings['preset']}' (from {source})")
+    return settings
+
+
 def setup_lighting_from_graph(graph, center_x, center_y, max_dim, config):
     """Build the lighting rig from the graph's environment and luminaires.
 
@@ -873,11 +1065,22 @@ def main():
             print(f"[MATERIALS] {line}")
         print(f"[MATERIALS] {library.summary()}")
 
-    # Lighting — prefer the luminaires actually observed in the reference images
-    used_graph_lighting = False
-    if graph is not None:
-        used_graph_lighting = setup_lighting_from_graph(graph, cx, cy, max_dim, config)
-    if not used_graph_lighting:
+    # Lighting — from the shared lighting model (modules/lighting_config.py):
+    # data/lighting.json when main.py was given --lighting or the wizard chose
+    # a preset, else config.json's "lighting" block, else "auto" (observed
+    # lighting when the scene graph recorded some, otherwise the default
+    # preset). The generic 3-point rig remains only as the last resort for an
+    # install without the appearance modules.
+    lighting_settings = load_lighting_settings(config)
+    if VISION_AVAILABLE and lighting_settings is not None:
+        style = _dominant_style(graph)[0] if graph is not None else "unknown"
+        report = bl_lighting.build_from_settings(
+            lighting_settings, building, graph, style=style,
+            ceiling_height=config.get("wall_height"))
+        for note in report.notes:
+            print(f"[LIGHTING] {note}")
+        print(f"[LIGHTING] {report.summary()}")
+    else:
         print("[LIGHTING] Falling back to the generic 3-point rig")
         setup_lighting(cx, cy, max_dim, config)
 
@@ -888,7 +1091,8 @@ def main():
     # Export. The same storey transforms that moved the shell and its contents
     # also move the manifest's room bounds, so the viewer's minimap, walk spawn
     # and room navigation agree with the geometry on a multi-storey model.
-    export_scene(config, graph, blender_build.room_transforms(building))
+    export_scene(config, graph, blender_build.room_transforms(building),
+                 building=building, lighting=lighting_settings)
 
     # Evaluation previews — one deterministic low-resolution image per stored
     # viewpoint, for `vision.similarity` to score. Rendered here, in the
@@ -900,7 +1104,7 @@ def main():
     if os.environ.get("ARCHX3D_SKIP_RENDER") == "1":
         print("[RENDER] Frame rendering skipped (ARCHX3D_SKIP_RENDER=1)")
     else:
-        render_frames()
+        render_frames(config)
 
     print("=" * 60)
     print("  ArchX3D — Generation Complete!")

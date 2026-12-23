@@ -34,10 +34,18 @@ hiddenimports = [
     # Top-level pipeline stages dispatched by --child.
     "dxf_extractor", "scene_analyzer", "style_generator", "video_stitcher",
     "project_api", "child_process", "app_paths", "server", "main",
+    # Imported by name at runtime: the product version reported by
+    # /api/health, and the saved-key store read before each analysis.
+    "version", "credentials",
     # Checks an exported GLB against the architectural model it came from.
     "glb_validate",
     # Runs inside Blender's interpreter as a module import from modules/.
     "blender_build",
+    # Imported lazily by cad/dwg.py to find a configured ODA File Converter.
+    "ezdxf.addons.odafc",
+    # The shared lighting model; imported inside functions by main.py and
+    # project_api.py. Its presets JSON ships under modules/ (datas below).
+    "lighting_config",
     # uvicorn resolves its implementation classes by string name at runtime.
     "uvicorn.logging", "uvicorn.loops", "uvicorn.loops.auto",
     "uvicorn.protocols", "uvicorn.protocols.http", "uvicorn.protocols.http.auto",

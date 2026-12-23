@@ -55,6 +55,12 @@ from typing import Any, Dict, List
 
 from .optimizer import ExecutionResult
 
+#: Windows ``CREATE_NO_WINDOW`` (0 elsewhere, where it means "no flags").
+#: The desktop app runs the backend without a console, and Windows gives a
+#: console program started from such a process a new, visible terminal of its
+#: own. Output is captured through pipes, so there is nothing for it to show.
+_NO_WINDOW = 0x08000000 if os.name == "nt" else 0
+
 #: Environment variable the generator reads to skip its frame-rendering loop.
 #: Every optimisation cycle sets it: the walkthrough animation is a deliverable
 #: and has nothing to do with scoring.
@@ -204,7 +210,7 @@ class PipelineExecutor:
                  "--python", script],
                 cwd=self.work_dir, env=environment, capture_output=True,
                 text=True, encoding="utf-8", errors="replace",
-                timeout=self.timeout,
+                timeout=self.timeout, creationflags=_NO_WINDOW,
             )
         except subprocess.TimeoutExpired:
             return False, f"generation timed out after {self.timeout}s"

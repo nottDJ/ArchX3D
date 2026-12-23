@@ -38,10 +38,25 @@ pub fn find() -> Option<PathBuf> {
         }
     }
 
-    // Highest version last in lexical order — "Blender 5.0" sorts after
-    // "Blender 4.2", which is the one a user would expect to be picked.
-    candidates.sort();
+    // Highest version last, compared numerically: a lexical sort would put
+    // "Blender 10.0" before "Blender 5.0". Mirrors `_version_key` in
+    // modules/render/renderer.py.
+    candidates.sort_by_key(|path| version_key(path));
     candidates.pop()
+}
+
+/// The version numbers in an install folder name, e.g. "Blender 4.2" -> [4, 2].
+fn version_key(path: &std::path::Path) -> Vec<u64> {
+    let folder = path
+        .parent()
+        .and_then(|p| p.file_name())
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    folder
+        .split(|c: char| !c.is_ascii_digit())
+        .filter(|part| !part.is_empty())
+        .filter_map(|part| part.parse().ok())
+        .collect()
 }
 
 /// Message shown when no Blender can be found.

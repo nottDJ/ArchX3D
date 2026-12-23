@@ -432,3 +432,116 @@ describe("furniture is not solid (the primitive split)", () => {
     assert.equal(c.kind, "unknown");
   });
 });
+
+
+// ---------------------------------------------------------------------------
+// Outside the building
+// ---------------------------------------------------------------------------
+
+describe("stepping outside: there is ground", () => {
+  const { terrainFor } = require("../.test-build/viewer/lib/viewer/collider.js");
+
+  // One room on a slab, with nothing around it — a building as the generator
+  // makes one: no terrain, no site.
+  const meshes = () => [slab(0, 6, 0, 5, 0)];
+  const box = { min: [0, -SLAB, -5], max: [6, 3, 0] };
+
+  it("without terrain, walking off the slab falls out of the model", () => {
+    const collider = buildCollider(meshes());
+    const { y } = stand(collider, [9, EYE, -2.5], 3); // 3 m beyond the slab edge
+    assert.ok(hasFallenOut(y, box), `expected a fall, ended at y=${y}`);
+  });
+
+  it("with terrain, the same step lands on the ground beside the building", () => {
+    const collider = buildCollider(meshes(), terrainFor(box));
+    const { y, lowest } = stand(collider, [9, EYE, -2.5], 3);
+    // Standing on ground at the level of the slab's underside.
+    assert.ok(Math.abs(y - (-SLAB + EYE)) < 0.05, `eye at ${y}`);
+    assert.ok(lowest > -SLAB + EYE - 0.1, "never dropped below the ground");
+    assert.equal(hasFallenOut(y, box), false);
+  });
+
+  it("the ground is where the floor probe looks for it, far from the building too", () => {
+    const collider = buildCollider(meshes(), terrainFor(box));
+    for (const [x, z] of [[9, -2.5], [-20, 14], [40, -40]]) {
+      const ground = collider.groundBelow(x, z, 2);
+      assert.ok(ground !== null && Math.abs(ground - -SLAB) < 1e-6, `at ${x},${z}: ${ground}`);
+    }
+    // On the slab the floor is still the slab, not the ground under it.
+    assert.ok(Math.abs(collider.groundBelow(3, -2.5, 2) - 0) < 1e-6);
+  });
+
+  it("the building's own floors are untouched by it", () => {
+    const { collider: bare } = g5Building();
+    const g5 = g5Building();
+    const withGround = buildCollider(
+      [slab(0, 10, 0, 4, 0), slab(0, 4, 4, 12, 0), slab(0, 10, 0, 12, 3), slab(0, 10, 0, 12, 6)],
+      terrainFor(g5.box),
+    );
+    for (const [x, z, from] of [[2, -2, 1.6], [2, -8, 1.6], [7, -8, 4.6]]) {
+      assert.equal(withGround.groundBelow(x, z, from), bare.groundBelow(x, z, from));
+    }
+    // And the void that caused G5 now has ground a slab's depth below it,
+    // instead of nothing at all.
+    assert.equal(bare.groundBelow(7, -8, 1.6, 2.4), null);
+    assert.ok(Math.abs(withGround.groundBelow(7, -8, 1.6, 2.4) - -SLAB) < 1e-6);
+  });
+
+  it("covers far more than the building, and sits at its lowest point", () => {
+    const terrain = terrainFor({ min: [0, -0.12, -40], max: [30, 9, 0] });
+    assert.equal(terrain.y, -0.12);
+    assert.deepEqual(terrain.centre, [15, -20]);
+    assert.ok(terrain.halfSize >= 160);
+    assert.ok(terrainFor(box).halfSize >= 60, "a small building still gets a wide site");
+  });
+
+  it("a malformed terrain is ignored rather than breaking the collider", () => {
+    const collider = buildCollider(meshes(), { y: NaN, centre: [0, 0], halfSize: 10 });
+    assert.ok(collider !== null);
+    assert.equal(collider.groundBelow(9, -2.5, 2), null);
+  });
+});
+
+describe("the colour of outside follows the lighting", () => {
+  const { skyPalette, DAY_SKY_INTENSITY } = require("../.test-build/viewer/lib/viewer/sky.js");
+  const luma = ([r, g, b]) => 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  const day = { sunEnabled: true, sunElevation: 50, sunIntensity: 1.15, skyIntensity: DAY_SKY_INTENSITY, skyTemperature: 6800 };
+
+  it("a day sky is bright and blue overhead, pale at the horizon", () => {
+    const p = skyPalette(day);
+    assert.ok(p.daylight > 0.99);
+    assert.ok(p.zenith[2] > p.zenith[0] + 0.3, "blue overhead");
+    assert.ok(luma(p.horizon) > luma(p.zenith), "paler toward the horizon");
+    assert.ok(luma(p.ground) > 0.3 && luma(p.ground) < luma(p.horizon));
+  });
+
+  it("night is dark everywhere, whatever the sun slider was left at", () => {
+    const p = skyPalette({ ...day, sunEnabled: false, skyIntensity: 0.021 });
+    for (const colour of [p.zenith, p.horizon, p.ground]) assert.ok(luma(colour) < 0.3, String(colour));
+    assert.ok(luma(p.zenith) < 0.15);
+  });
+
+  it("a low sun warms the horizon; no sun, no warmth", () => {
+    const noon = skyPalette(day);
+    const dusk = skyPalette({ ...day, sunElevation: 6 });
+    assert.ok(dusk.horizon[0] - dusk.horizon[2] > noon.horizon[0] - noon.horizon[2] + 0.2);
+    const sunOff = skyPalette({ ...day, sunElevation: 6, sunEnabled: false });
+    assert.deepEqual(sunOff.horizon, noon.horizon);
+  });
+
+  it("overcast loses the blue but keeps the light", () => {
+    const clear = skyPalette(day);
+    const cloud = skyPalette({ ...day, sunIntensity: 0.3, skyTemperature: 8500 });
+    assert.ok(cloud.zenith[2] - cloud.zenith[0] < clear.zenith[2] - clear.zenith[0]);
+    assert.ok(luma(cloud.zenith) > luma(clear.zenith) - 0.05);
+  });
+
+  it("survives nonsense without producing a colour out of range", () => {
+    for (const bad of [NaN, -5, Infinity, 1e9]) {
+      const p = skyPalette({ sunEnabled: true, sunElevation: bad, sunIntensity: bad, skyIntensity: bad, skyTemperature: bad });
+      for (const colour of [p.zenith, p.horizon, p.ground]) {
+        for (const channel of colour) assert.ok(channel >= 0 && channel <= 1, `${bad}: ${colour}`);
+      }
+    }
+  });
+});

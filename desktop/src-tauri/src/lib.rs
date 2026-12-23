@@ -51,8 +51,11 @@ pub fn run() {
                 .resource_dir()
                 .map_err(|e| format!("Could not locate the application resources: {e}"))?;
             let data_root = backend::data_root();
+            // Found before the backend starts so it can be passed down; see
+            // `Backend::start`.
+            let blender = blender::find();
 
-            let backend = match backend::Backend::start(&resource_dir, &data_root) {
+            let backend = match backend::Backend::start(&resource_dir, &data_root, blender.as_deref()) {
                 Ok(backend) => Arc::new(backend),
                 Err(message) => {
                     // Nothing works without the backend, so this is fatal —
@@ -68,7 +71,6 @@ pub fn run() {
                 }
             };
 
-            let blender = blender::find();
             if blender.is_none() {
                 // Not fatal: upload, analysis and review all work without
                 // Blender. Only generation needs it, so the app opens and says

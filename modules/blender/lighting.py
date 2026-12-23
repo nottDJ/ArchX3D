@@ -82,6 +82,22 @@ SUN_CCT = {
 SUN_ANGLE_SHARP = 0.53
 SUN_ANGLE_DIFFUSE = 11.0
 
+#: World-background strength per unit of a setting's ``sky.strength``.
+#:
+#: The shared lighting model states the sky as the fill the web viewer applies:
+#: a hemisphere light, from above only, at ``sky_per_blender`` (0.35) of the
+#: value. Used as Blender's world strength unconverted, the same number is a
+#: sphere of light from every direction — the ground included, since the model
+#: has no terrain to shade it — and at "daylight" (sky 0.8, sun 3.0 W/m2) it
+#: delivered as much light as the sun did. Nothing cast a readable shadow and
+#: every surface came out the same pale grey: the washed-out walkthrough.
+#:
+#: 0.4 puts the daylight preset near the 4:1 direct-to-diffuse ratio the viewer
+#: already shows for the same setting, so the two renderers agree on what a
+#: preset looks like. The setting itself — and what the GLB manifest records —
+#: is unchanged.
+WORLD_PER_SKY = 0.4
+
 
 @dataclass
 class LightingReport:
@@ -99,7 +115,9 @@ class LightingReport:
         if self.sun:
             parts.append(f"sun {self.sun_strength:.2f} W/m2")
         else:
-            parts.append("no sun (direction unknown)")
+            # Why there is none is in `notes`: an observed environment with no
+            # recorded window heading, or a setting that turned the sun off.
+            parts.append("no sun")
         parts.append(f"sky {self.sky_strength:.2f}")
         return f"{self.time_of_day}: " + ", ".join(parts)
 
@@ -310,6 +328,140 @@ def _build_fixtures(graph, style: str, gain: float, environment) -> int:
         light_object["archx3d_confidence"] = round(source.confidence, 3)
         created += 1
 
+    return created
+
+
+# ---------------------------------------------------------------------------
+# From the shared lighting model
+# ---------------------------------------------------------------------------
+
+
+def build_from_settings(settings: Dict, building: Optional[Dict] = None, graph=None,
+                        style: str = "unknown",
+                        ceiling_height: Optional[float] = None) -> LightingReport:
+    """Build the rig a resolved ``lighting_config`` setting describes.
+
+    ``settings`` comes from ``lighting_config.resolve`` — every number is
+    already validated and clamped, so nothing here second-guesses it.
+
+    ``"auto"`` with a scene graph that recorded a lighting environment keeps
+    the observed rig exactly as :func:`build` makes it: those lights were
+    measured from the user's photographs, and a preset would overrule
+    evidence. Every other case — a named preset, a custom setting, or a model
+    with nothing observed — is built from the settings:
+
+    * **Sky** — world background, strength and colour temperature.
+    * **Sun** — a SUN light from the azimuth/elevation, its disc widened by
+      ``softness``. Exported to glTF as a directional light.
+    * **Interior** — the scene graph's luminaires, scaled by ``power_scale``,
+      plus one ceiling lamp per enclosed room that has none, so an unfurnished
+      DXF-only model is lit inside rather than a black box. POINT lights only:
+      the glTF exporter drops AREA lights, and a lamp the viewer never
+      receives is a lamp the user never sees.
+    """
+    if settings.get("preset") == "auto" and graph is not None \
+            and _dominant_environment(graph) is not None:
+        report = build(graph, style=style)
+        report.notes.append("lighting: auto, from the observed environment")
+        if report.fixtures > 0 or report.sun:
+            return report
+        # Observed but empty: fall through and light it from the preset. The
+        # world `build` created is replaced below.
+
+    sun_cfg, sky_cfg, interior = settings["sun"], settings["sky"], settings["interior"]
+    report = LightingReport(time_of_day=settings.get("based_on") or settings.get("preset", "custom"))
+    report.notes.append("lighting: %s" % settings.get("preset"))
+
+    # -- sky -------------------------------------------------------------
+    world = bpy.data.worlds.new("ArchX3D_Sky")
+    bpy.context.scene.world = world
+    world.use_nodes = True
+    background = world.node_tree.nodes["Background"]
+    red, green, blue = colour.kelvin_to_rgb(sky_cfg["temperature_k"])
+    background.inputs[0].default_value = (red, green, blue, 1.0)
+    background.inputs[1].default_value = round(sky_cfg["strength"] * WORLD_PER_SKY, 4)
+    report.sky_strength = sky_cfg["strength"]
+
+    # -- sun -------------------------------------------------------------
+    if sun_cfg["enabled"] and sun_cfg["strength"] > 0.0:
+        from mathutils import Vector
+        from lighting_config import sun_vector
+
+        toward = Vector(sun_vector(sun_cfg["azimuth_deg"], sun_cfg["elevation_deg"]))
+        bpy.ops.object.light_add(type="SUN", location=tuple(toward * 20.0))
+        sun = bpy.context.object
+        sun.name = "Sun_Daylight"
+        sun.data.energy = round(sun_cfg["strength"], 4)
+        sun.data.color = colour.kelvin_to_rgb(sun_cfg["temperature_k"])
+        sun.data.angle = math.radians(
+            SUN_ANGLE_SHARP + (SUN_ANGLE_DIFFUSE - SUN_ANGLE_SHARP) * sun_cfg["softness"])
+        # A SUN shines along its local -Z; aim that axis from the sun to the scene.
+        sun.rotation_euler = (-toward).to_track_quat("-Z", "Y").to_euler()
+        sun["archx3d_role"] = "sun"
+        sun["archx3d_azimuth"] = sun_cfg["azimuth_deg"]
+        sun["archx3d_elevation"] = sun_cfg["elevation_deg"]
+        report.sun = True
+        report.sun_strength = sun_cfg["strength"]
+    else:
+        report.notes.append("sun off")
+
+    # -- interior --------------------------------------------------------
+    if interior["enabled"] and interior["power_scale"] > 0.0:
+        lit_rooms = set()
+        if graph is not None:
+            _, gain, _ = styles.lighting_bias(style)
+            before = {o.name for o in bpy.data.objects}
+            report.fixtures += _build_fixtures(graph, style, gain, None)
+            for obj in bpy.data.objects:
+                if obj.name not in before and obj.type == "LIGHT":
+                    obj.data.energy *= interior["power_scale"]
+            lit_rooms = {lt.room_id for lt in graph.buildable_lights() if lt.room_id} \
+                if hasattr(graph, "buildable_lights") else set()
+        report.fixtures += _build_room_lamps(building, lit_rooms, interior, ceiling_height)
+    else:
+        report.notes.append("interior lights off")
+    return report
+
+
+def _build_room_lamps(building: Optional[Dict], lit_rooms, interior: Dict,
+                      ceiling_height: Optional[float]) -> int:
+    """One ceiling lamp per enclosed room that has no luminaire of its own.
+
+    Placed where the room was *drawn* and tagged with its room id, exactly
+    like furniture, so ``blender_generator.apply_storey_transforms`` lifts an
+    upper storey's lamps onto the storey with everything else in the room.
+    """
+    if not building:
+        return 0
+    import blender_build
+    from lighting_config import room_lamp_power
+
+    rgb = colour.kelvin_to_rgb(interior["temperature_k"])
+    created = 0
+    for _b, level in blender_build.iter_levels(building):
+        height = float(ceiling_height or level.get("height") or 2.7)
+        for room in level.get("rooms", []):
+            if room.get("is_exterior") or room.get("id") in lit_rooms:
+                continue
+            centroid = room.get("centroid")
+            if not centroid:
+                poly = room.get("polygon") or []
+                if not poly:
+                    continue
+                centroid = (sum(p[0] for p in poly) / len(poly), sum(p[1] for p in poly) / len(poly))
+            power = room_lamp_power(float(room.get("area", 0.0)), interior["power_scale"])
+            if power <= 0.0:
+                continue
+            bpy.ops.object.light_add(
+                type="POINT", location=(float(centroid[0]), float(centroid[1]), max(1.8, height - 0.35)))
+            lamp = bpy.context.object
+            lamp.name = "RoomLight_%s" % room.get("id", created)
+            lamp.data.energy = power
+            lamp.data.color = rgb
+            lamp.data.shadow_soft_size = 0.15
+            lamp["archx3d_room"] = room.get("id", "")
+            lamp["archx3d_role"] = "room_lamp"
+            created += 1
     return created
 
 

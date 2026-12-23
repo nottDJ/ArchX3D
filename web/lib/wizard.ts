@@ -27,7 +27,7 @@ export interface StepMeta {
 export const WIZARD_STEP_META: readonly StepMeta[] = [
   { id: "plan", label: "Floor plan", hint: "Upload the DXF", optional: false },
   { id: "images", label: "Reference images", hint: "Photos, renders or plans", optional: true },
-  { id: "review", label: "AI analysis", hint: "Check what was detected", optional: false },
+  { id: "review", label: "Review", hint: "Check what was detected", optional: false },
   { id: "generate", label: "Generate", hint: "Build the 3D scene", optional: false },
   { id: "walkthrough", label: "Walkthrough", hint: "Explore the model", optional: false },
 ];
@@ -43,6 +43,34 @@ export interface ProjectManifest {
   images: Array<{ filename: string; bytes: number }>;
   stage: string;
   outputs?: string[];
+  /** The user's name for the project; defaults to the drawing's file name. */
+  name?: string;
+  /** How the most recent job ended. Survives an app restart. */
+  last_job?: {
+    job_id: string;
+    kind: "analyse" | "generate";
+    status: JobStatus;
+    error: string | null;
+    finished_at: string;
+  } | null;
+  /** Lighting preset the last build was asked for. */
+  lighting?: string;
+  /** The job running for this project now. A summary in the project list. */
+  active_job?: Pick<JobState, "job_id" | "kind" | "status"> | null;
+}
+
+/**
+ * A manifest as `GET /api/projects/{id}` returns it: joined with what only the
+ * running server knows. None of these fields are stored.
+ */
+export interface ProjectDetail extends ProjectManifest {
+  /** The project's folder on this machine. */
+  location: string;
+  has_model: boolean;
+  /** Generated deliverables present on disk. */
+  files: Array<{ name: string; bytes: number }>;
+  /** The job running for this project right now, if any. */
+  active_job: JobState | null;
 }
 
 export interface UploadResult {
@@ -60,7 +88,8 @@ export type JobStatus =
   | "BUILDING_SCENE"
   | "EXPORTING_GLB"
   | "COMPLETED"
-  | "FAILED";
+  | "FAILED"
+  | "CANCELLED";
 
 export interface JobState {
   job_id: string;
@@ -470,6 +499,36 @@ export const wizardApi = {
     return request<JobState>(`/api/jobs/${jobId}`);
   },
 
+  /**
+   * Ask a running job to stop.
+   *
+   * The response is the job as it is *now* — usually still running. It turns
+   * `CANCELLED` once its processes have gone, which polling reports.
+   */
+  async cancelJob(jobId: string): Promise<JobState> {
+    return request<JobState>(`/api/jobs/${jobId}/cancel`, { method: "POST" });
+  },
+
+  /** One project, with its folder, files and any running job. */
+  async project(projectId: string): Promise<ProjectDetail> {
+    return request<ProjectDetail>(`/api/projects/${encodeURIComponent(projectId)}`);
+  },
+
+  async renameProject(projectId: string, name: string): Promise<ProjectDetail> {
+    return request<ProjectDetail>(`/api/projects/${encodeURIComponent(projectId)}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name }),
+    });
+  },
+
+  /** Permanently delete a project and its files. Refused (409) mid-job. */
+  async deleteProject(projectId: string): Promise<{ deleted: string }> {
+    return request<{ deleted: string }>(`/api/projects/${encodeURIComponent(projectId)}`, {
+      method: "DELETE",
+    });
+  },
+
   async review(projectId: string): Promise<ReviewPayload> {
     return request<ReviewPayload>(`/api/projects/${projectId}/review`);
   },
@@ -515,6 +574,11 @@ export const wizardApi = {
   modelUrl(projectId: string): string {
     return `${API_BASE_URL}/api/projects/${projectId}/model.glb`;
   },
+
+  /** A generated file by name: `scene.blend`, `walkthrough.mp4`, `build.log`. */
+  fileUrl(projectId: string, name: string): string {
+    return `${API_BASE_URL}/api/projects/${projectId}/files/${encodeURIComponent(name)}`;
+  },
 };
 
 // ---------------------------------------------------------------------------
@@ -523,7 +587,83 @@ export const wizardApi = {
 
 /** Terminal job statuses, after which polling should stop. */
 export function isJobFinished(status: JobStatus): boolean {
-  return status === "COMPLETED" || status === "FAILED" || status === "READY_FOR_REVIEW";
+  return (
+    status === "COMPLETED" ||
+    status === "FAILED" ||
+    status === "READY_FOR_REVIEW" ||
+    status === "CANCELLED"
+  );
+}
+
+/** The stages each kind of job passes through, in order. */
+const JOB_STAGES: Record<JobState["kind"], readonly JobStatus[]> = {
+  analyse: ["QUEUED", "EXTRACTING_DXF", "ANALYSING", "READY_FOR_REVIEW"],
+  generate: ["QUEUED", "GENERATING_GEOMETRY", "BUILDING_SCENE", "EXPORTING_GLB", "COMPLETED"],
+};
+
+const STAGE_LABELS: Partial<Record<JobStatus, string>> = {
+  QUEUED: "Queued",
+  EXTRACTING_DXF: "Reading the drawing",
+  ANALYSING: "Furnishing and analysis",
+  READY_FOR_REVIEW: "Ready to review",
+  GENERATING_GEOMETRY: "Preparing the scene",
+  BUILDING_SCENE: "Building in Blender",
+  EXPORTING_GLB: "Exporting the model",
+  COMPLETED: "Done",
+};
+
+export interface JobStage {
+  readonly status: JobStatus;
+  readonly label: string;
+  readonly state: "done" | "active" | "todo";
+}
+
+/**
+ * Where a job is among its stages, for a progress display that shows what is
+ * done and what is left instead of a bar that only says "busy".
+ *
+ * A failed or cancelled job keeps the stage it stopped in as the active one —
+ * read from its event log, since its status no longer names a stage.
+ */
+export function jobStages(job: Pick<JobState, "kind" | "status" | "events">): JobStage[] {
+  const order = JOB_STAGES[job.kind] ?? JOB_STAGES.generate;
+  let reached = order.indexOf(job.status);
+  if (reached === -1) {
+    for (const event of job.events) {
+      reached = Math.max(reached, order.indexOf(event.status));
+    }
+  }
+  const finishedWell = job.status === order[order.length - 1];
+  return order.map((status, index) => ({
+    status,
+    label: STAGE_LABELS[status] ?? status,
+    state: index < reached || finishedWell ? "done" : index === reached ? "active" : "todo",
+  }));
+}
+
+/** Completed fraction of a job, 0–1, from the stage it has reached. */
+export function jobProgress(job: Pick<JobState, "kind" | "status" | "events">): number {
+  const stages = jobStages(job);
+  const done = stages.filter((stage) => stage.state === "done").length;
+  const active = stages.some((stage) => stage.state === "active") ? 0.5 : 0;
+  return Math.min(1, (done + active) / stages.length);
+}
+
+/**
+ * The wizard step a stored project should reopen at.
+ *
+ * A running job wins: the user is taken to its progress. Otherwise the project
+ * resumes at the furthest step its saved state supports — an analysed (or
+ * already built) project at the review, one with a drawing at the images step.
+ */
+export function resumeStep(project: {
+  stage: string;
+  dxf: unknown;
+  active_job?: { kind: JobState["kind"] } | null;
+}): WizardStep {
+  if (project.active_job) return project.active_job.kind === "analyse" ? "images" : "generate";
+  if (project.stage === "analysed" || project.stage === "generated") return "review";
+  return project.dxf ? "images" : "plan";
 }
 
 export function formatRoomType(value: string): string {

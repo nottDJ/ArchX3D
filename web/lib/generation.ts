@@ -27,8 +27,11 @@ export type GenerationStep = (typeof GENERATION_STEPS)[number];
 /** The terminal failure state, which sits outside the ordered progression. */
 export const FAILED = "FAILED" as const;
 
+/** The user stopped the job. Terminal, and likewise outside the progression. */
+export const CANCELLED = "CANCELLED" as const;
+
 /** Every status the backend may emit. */
-export type JobStatus = GenerationStep | typeof FAILED;
+export type JobStatus = GenerationStep | typeof FAILED | typeof CANCELLED;
 
 /** The shape of a single `event.data` payload on the SSE stream. */
 export interface JobStatusEvent {
@@ -43,6 +46,7 @@ export const FIRST_STEP: GenerationStep = GENERATION_STEPS[0];
 const TERMINAL_STATUSES: ReadonlySet<JobStatus> = new Set<JobStatus>([
   "COMPLETED",
   FAILED,
+  CANCELLED,
 ]);
 
 /** Human-facing copy for each step of the timeline. */
@@ -91,7 +95,9 @@ export const STEP_META: readonly StepMeta[] = [
 export function isJobStatus(value: unknown): value is JobStatus {
   return (
     typeof value === "string" &&
-    (value === FAILED || (GENERATION_STEPS as readonly string[]).includes(value))
+    (value === FAILED ||
+      value === CANCELLED ||
+      (GENERATION_STEPS as readonly string[]).includes(value))
   );
 }
 

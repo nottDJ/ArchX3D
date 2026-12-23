@@ -388,6 +388,62 @@ def partition(walls: Sequence[Wall], *,
         })
 
 
+def join_bridged(part: Partition, rooms: Sequence[Room]) -> int:
+    """Make one structure of two that the same room is built from.
+
+    Structures are found from wall connectivity, so a house whose walls have
+    a break in them — a doorway drawn with no symbol, a wide opening — can
+    arrive as two wall groups. While the break also cost the room behind it,
+    the smaller group enclosed nothing and was quietly demoted. Once that room
+    is recovered (``topology._recover_bounded``) it is bounded by walls from
+    *both* groups, which is the plainest evidence there is that they are one
+    building: a room is not shared between two.
+
+    A structure joins only when it supplies a real share of the room's
+    boundary (two walls, or a fifth of them), so a neighbour that merely
+    touches one corner is left alone. Returns the number of joins made.
+    """
+    from shapely.ops import unary_union
+
+    joined = 0
+    for r in rooms:
+        owner = part.structure_of_wall()
+        counts: Dict[str, int] = {}
+        for wid in r.boundary_wall_ids:
+            s = owner.get(wid)
+            if s is not None:
+                counts[s.id] = counts.get(s.id, 0) + 1
+        total = sum(counts.values())
+        sharing = [sid for sid, n in counts.items()
+                   if n >= 2 or n >= 0.2 * total]
+        if len(sharing) < 2:
+            continue
+        members = [s for s in part.structures if s.id in sharing]
+        members.sort(key=lambda s: (-s.enclosed_area, -sum(w.length for w in s.walls), s.id))
+        host = members[0]
+        for other in members[1:]:
+            host.walls.extend(other.walls)
+            host.fragments.extend(other.fragments)
+            host.enclosed_area += other.enclosed_area
+            try:
+                host.region = unary_union([host.region, other.region])
+            except Exception:
+                pass
+            host.evidence.extend(other.evidence)
+            host.evidence.append(
+                "joined with wall group %s: room %s is bounded by walls of both"
+                % (other.id, r.id))
+            part.structures.remove(other)
+            joined += 1
+    if joined:
+        part.stats["joined_by_room"] = joined
+        part.stats["structures"] = len(part.structures)
+        part.close_pairs = [p for p in part.close_pairs
+                            if all(any(s.id == sid for s in part.structures)
+                                   for sid in p.get("structures", []))]
+    return joined
+
+
 def demote_roomless(part: Partition) -> List[str]:
     """Structures in which no room formed are not buildings.
 

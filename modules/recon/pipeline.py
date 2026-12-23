@@ -118,7 +118,10 @@ def reconstruct(path: str, *,
         timings["openings"] = round(time.perf_counter() - t, 3)
 
         t = time.perf_counter()
-        rooms = TP.extract(walls, cad, envelope=envelope)
+        rooms = TP.extract(walls, cad, envelope=envelope,
+                           groups={w.id: s.id for s in part.structures for w in s.walls})
+        # A room bounded by walls of two wall groups makes them one building.
+        ST.join_bridged(part, rooms.rooms)
         dropped = ST.distribute(part, rooms=rooms.rooms, openings=openings,
                                 nodes=rooms.nodes,
                                 footprint_parts=rooms.footprint_parts,

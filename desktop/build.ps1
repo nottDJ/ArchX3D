@@ -124,8 +124,10 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "tauri build failed" }
 } finally { Pop-Location }
 
+# The newest one: earlier versions' installers stay in this folder, and taking
+# the first by name announced the *previous* release as this build's result.
 $installer = Get-ChildItem (Join-Path $DesktopDir "src-tauri\target\release\bundle\nsis\*.exe") `
-    -ErrorAction SilentlyContinue | Select-Object -First 1
+    -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
 
 Write-Host ""
 if ($installer) {

@@ -13,6 +13,12 @@ lost on restart and it does not span workers. That is the right size for a
 local desktop tool, and the seam is deliberate — `JobRegistry` is the only
 thing a Celery/Redis backend would need to replace.
 
+What survives a restart is the *project*: its manifest records the outcome of
+the last job (``last_job``), every job writes into a private working directory
+and only promotes its results into the project when it succeeds, and a project
+runs one job at a time. So a crash, a cancellation or a failed rebuild leaves
+the project exactly as the last successful job left it.
+
 Mounted by ``server.py``; kept in its own module so the FastAPI surface stays
 readable and this logic stays testable without an HTTP client.
 """
@@ -21,17 +27,19 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
 import threading
 import time
+import unicodedata
 import uuid
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 from app_paths import CODE_ROOT, DATA_ROOT, code_path, data_path
-from child_process import child_command
+from child_process import child_command, kill_process_tree, quiet_spawn_kwargs
 
 #: Where main.py and the pipeline scripts live (read-only inside a bundle).
 BASE_DIR = CODE_ROOT
@@ -55,6 +63,23 @@ MAX_IMAGES_PER_PROJECT = 12
 # ---------------------------------------------------------------------------
 
 
+#: Statuses after which a job emits nothing further.
+TERMINAL_STATUSES = ("COMPLETED", "FAILED", "READY_FOR_REVIEW", "CANCELLED")
+
+#: Finished jobs kept for polling and replay before the oldest are dropped.
+#: Each one holds its whole event log, so an app left open for a week of
+#: builds would otherwise grow without bound.
+MAX_FINISHED_JOBS = 200
+
+
+class ProjectBusyError(RuntimeError):
+    """The project already has a job running. A 409, not a 400."""
+
+
+class JobCancelled(Exception):
+    """Raised inside a job's thread when the user cancelled it."""
+
+
 @dataclass
 class Job:
     id: str
@@ -70,11 +95,24 @@ class Job:
     result: Dict[str, Any] = field(default_factory=dict)
     started_at: float = field(default_factory=time.time)
     finished_at: Optional[float] = None
+    #: Set by ``cancel_job``; the job's thread checks it between stages and
+    #: while a child process runs.
+    cancel_event: threading.Event = field(default_factory=threading.Event, repr=False)
+    #: The child process currently running for this job, if any.
+    process: Any = field(default=None, repr=False)
+
+    @property
+    def finished(self) -> bool:
+        return self.status in TERMINAL_STATUSES
 
     def emit(self, status: str, message: str) -> None:
         self.status = status
         self.message = message
         self.events.append({"status": status, "message": message, "at": time.time()})
+
+    def check_cancelled(self) -> None:
+        if self.cancel_event.is_set():
+            raise JobCancelled()
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -98,11 +136,32 @@ class JobRegistry:
         self._lock = threading.Lock()
 
     def create(self, project_id: str, kind: str) -> Job:
+        """Register a new job, refusing if the project already has one running.
+
+        The check and the insert happen under one lock. Two requests arriving
+        together — a double-clicked Generate, a second tab — would otherwise
+        both pass the check and both start, writing the same project's files
+        from two threads.
+        """
         job = Job(id=uuid.uuid4().hex[:12], project_id=project_id, kind=kind)
         job.emit("QUEUED", f"{kind} queued")
         with self._lock:
+            for other in self._jobs.values():
+                if other.project_id == project_id and not other.finished:
+                    raise ProjectBusyError(
+                        "this project is already running a job (%s, %s); wait for it "
+                        "to finish or cancel it" % (other.kind, other.status.lower()))
             self._jobs[job.id] = job
+            self._prune()
         return job
+
+    def _prune(self) -> None:
+        finished = [j for j in self._jobs.values() if j.finished]
+        if len(finished) <= MAX_FINISHED_JOBS:
+            return
+        finished.sort(key=lambda j: j.finished_at or j.started_at)
+        for job in finished[: len(finished) - MAX_FINISHED_JOBS]:
+            self._jobs.pop(job.id, None)
 
     def get(self, job_id: str) -> Optional[Job]:
         with self._lock:
@@ -112,16 +171,119 @@ class JobRegistry:
         with self._lock:
             return [j for j in self._jobs.values() if j.project_id == project_id]
 
+    def active_for(self, project_id: str) -> Optional[Job]:
+        with self._lock:
+            for job in self._jobs.values():
+                if job.project_id == project_id and not job.finished:
+                    return job
+        return None
+
 
 JOBS = JobRegistry()
 
-#: main.py reads/writes the repo-level data/ and output/ folders (see
-#: _run_generation below), which are shared by every project. Without this,
-#: two projects generating at once stage files into and copy results out of
-#: the same directories mid-Blender-subprocess and corrupt each other. A
-#: process-wide lock serialises generations so each one's copy-out completes
-#: before the next one starts staging in.
+
+def project_for_job(job_id: str) -> Optional[str]:
+    """The project a job belongs to, including a job from before a restart.
+
+    A running or recent job is in the registry. One from an earlier run of
+    the app is found through the manifest that recorded it as its last job —
+    a scan of the projects directory, which is a few dozen small files.
+    """
+    job = JOBS.get(job_id)
+    if job is not None:
+        return job.project_id or None
+    if not job_id or not os.path.isdir(PROJECTS_DIR):
+        return None
+    for entry in os.scandir(PROJECTS_DIR):
+        if not entry.is_dir():
+            continue
+        try:
+            manifest = load_manifest(entry.name)
+        except (OSError, ValueError):
+            continue
+        if (manifest.get("last_job") or {}).get("job_id") == job_id:
+            return manifest.get("project_id") or entry.name
+    return None
+
+
+def cancel_job(job_id: str) -> Optional[Job]:
+    """Ask a running job to stop. Returns the job, or ``None`` if unknown.
+
+    Cancelling is a request: the flag is set and the job's child process tree
+    (main.py and the Blender it started) is killed, and the job's own thread
+    then records ``CANCELLED`` and cleans up its working directory. A job that
+    has already finished is returned unchanged.
+    """
+    job = JOBS.get(job_id)
+    if job is None or job.finished:
+        return job
+    job.cancel_event.set()
+    kill_process_tree(job.process)
+    return job
+
+
+#: One Blender build at a time. Builds no longer share any files — each runs
+#: in its own working directory (see ``_run_generation``) — so this is not what
+#: keeps them from corrupting each other. It is a queue: Blender uses every
+#: core and gigabytes of memory, and three projects building at once on a
+#: laptop finish later than the same three in a row. The one-shot endpoint in
+#: server.py takes it too, because that pipeline *does* still write the shared
+#: ``data/`` and ``output/``.
 _GENERATION_LOCK = threading.Lock()
+
+
+def _acquire_build_slot(job: Job) -> None:
+    """Wait for the build queue, staying cancellable while waiting."""
+    announced = False
+    while not _GENERATION_LOCK.acquire(timeout=0.5):
+        job.check_cancelled()
+        if not announced:
+            announced = True
+            job.emit(job.status, "Waiting for another build to finish...")
+    try:
+        job.check_cancelled()
+    except JobCancelled:
+        _GENERATION_LOCK.release()
+        raise
+
+
+def _run_child(job: Job, command: List[str], *, cwd: str, timeout: float,
+               env: Optional[Dict[str, str]] = None) -> subprocess.CompletedProcess:
+    """Run one pipeline stage for ``job``; cancellable, and killed as a tree.
+
+    ``subprocess.run(timeout=)`` could not be interrupted, and on timeout it
+    killed only the direct child — leaving the Blender that child had started
+    running on its own. This polls, so a cancel request or the deadline ends
+    the whole tree within half a second.
+    """
+    spawn: Dict[str, Any] = dict(quiet_spawn_kwargs())
+    if os.name != "nt":  # pragma: no cover - POSIX only
+        spawn["start_new_session"] = True
+    process = subprocess.Popen(
+        command, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        text=True, encoding="utf-8", errors="replace", **spawn,
+    )
+    job.process = process
+    deadline = time.monotonic() + timeout
+    try:
+        while True:
+            try:
+                stdout, stderr = process.communicate(timeout=0.5)
+                return subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
+            except subprocess.TimeoutExpired:
+                cancelled = job.cancel_event.is_set()
+                if not cancelled and time.monotonic() < deadline:
+                    continue
+                kill_process_tree(process)
+                try:
+                    process.communicate(timeout=10)
+                except Exception:  # noqa: BLE001 - the tree is dead either way
+                    pass
+                if cancelled:
+                    raise JobCancelled()
+                raise subprocess.TimeoutExpired(command, timeout)
+    finally:
+        job.process = None
 
 
 # ---------------------------------------------------------------------------
@@ -139,6 +301,52 @@ def _safe_project_id(project_id: str) -> str:
     if not cleaned or cleaned != project_id:
         raise ValueError("invalid project id")
     return cleaned
+
+
+#: Windows refuses these as file names whatever the extension.
+_RESERVED_NAMES = {"con", "prn", "aux", "nul",
+                   *("com%d" % i for i in range(1, 10)),
+                   *("lpt%d" % i for i in range(1, 10))}
+
+
+def _safe_filename(filename: str, fallback: str) -> str:
+    """A client-supplied file name reduced to something safe to store.
+
+    Only the last path component is used — with both separators normalised,
+    because a Windows browser may send ``C:\\plans\\a.dxf`` to a server whose
+    ``os.path.basename`` only understands ``/`` — and only filename-safe
+    characters of that. Letters and digits of any script are kept, so a plan
+    named in Hindi or Chinese keeps its name.
+    """
+    base = (filename or "").replace("\\", "/").rsplit("/", 1)[-1]
+    # Letters, digits and combining marks: without the marks, the vowel signs
+    # of Devanagari, Thai or Arabic are stripped and the name becomes noise.
+    cleaned = "".join(
+        c if (unicodedata.category(c)[0] in "LNM" or c in "-_.") else "_" for c in base)
+    cleaned = re.sub(r"_{2,}", "_", cleaned).strip("._ ")
+    stem, extension = os.path.splitext(cleaned)
+    if not stem or stem.lower() in _RESERVED_NAMES:
+        fallback_stem = os.path.splitext(fallback)[0]
+        cleaned = fallback_stem + (extension or os.path.splitext(fallback)[1])
+    return cleaned[:120]
+
+
+_MANIFEST_LOCKS: Dict[str, threading.RLock] = {}
+_MANIFEST_LOCKS_GUARD = threading.Lock()
+
+
+def _manifest_lock(project_id: str) -> threading.RLock:
+    """One lock per project, for read-modify-write of its manifest.
+
+    An image upload and the end of an analysis both load the manifest, change
+    a field and write it back. Unserialised, whichever wrote last silently
+    undid the other.
+    """
+    with _MANIFEST_LOCKS_GUARD:
+        lock = _MANIFEST_LOCKS.get(project_id)
+        if lock is None:
+            lock = _MANIFEST_LOCKS[project_id] = threading.RLock()
+        return lock
 
 
 def create_project() -> Dict[str, Any]:
@@ -165,35 +373,163 @@ def load_manifest(project_id: str) -> Dict[str, Any]:
     if not os.path.exists(path):
         raise FileNotFoundError(f"project {project_id} not found")
     with open(path, "r", encoding="utf-8") as fh:
-        return json.load(fh)
+        manifest = json.load(fh)
+    if not isinstance(manifest, dict):
+        raise ValueError(f"project {project_id} has a damaged manifest")
+    return manifest
 
 
 def _write_manifest(project_id: str, manifest: Dict[str, Any]) -> None:
+    """Write the manifest so that it is always either the old or the new one.
+
+    Written beside the real file and moved over it. Opening the manifest for
+    writing truncates it first, so an app closed (or a machine powered off)
+    in that instant left an empty file — and a project with an unreadable
+    manifest is a project the dashboard can no longer open.
+    """
     path = os.path.join(project_dir(project_id), "manifest.json")
-    with open(path, "w", encoding="utf-8") as fh:
-        json.dump(manifest, fh, indent=2)
+    temporary = "%s.%s.tmp" % (path, uuid.uuid4().hex[:8])
+    try:
+        with open(temporary, "w", encoding="utf-8") as fh:
+            json.dump(manifest, fh, indent=2)
+            fh.flush()
+            os.fsync(fh.fileno())
+        _replace(temporary, path)
+    finally:
+        if os.path.exists(temporary):
+            try:
+                os.remove(temporary)
+            except OSError:
+                pass
+
+
+def _replace(source: str, destination: str, attempts: int = 20) -> None:
+    """``os.replace`` that waits out a reader holding the destination open.
+
+    On Windows a file being read — the viewer downloading ``model.glb``, an
+    antivirus scanning a manifest — cannot be replaced until the reader lets
+    go, which is normally a matter of milliseconds.
+    """
+    for attempt in range(attempts):
+        try:
+            os.replace(source, destination)
+            return
+        except PermissionError:
+            if attempt == attempts - 1:
+                raise
+            time.sleep(0.1 * (attempt + 1))
+
+
+def update_manifest(project_id: str, change: Callable[[Dict[str, Any]], None]) -> Dict[str, Any]:
+    """Load, change and save a project's manifest as one step."""
+    with _manifest_lock(project_id):
+        manifest = load_manifest(project_id)
+        change(manifest)
+        _write_manifest(project_id, manifest)
+        return manifest
+
+
+def describe_project(project_id: str) -> Dict[str, Any]:
+    """The manifest plus what only the running server can say about it.
+
+    ``location`` is where the project's files are on this machine, so the app
+    can tell the user where their model was saved. ``active_job`` lets a page
+    opened mid-build (or a second window) pick the running job back up.
+    None of it is stored: it is derived every time.
+    """
+    manifest = load_manifest(project_id)
+    root = project_dir(manifest.get("project_id") or project_id)
+    output = os.path.join(root, "output")
+    manifest["location"] = root
+    manifest["has_model"] = os.path.isfile(os.path.join(output, "model.glb"))
+    manifest["files"] = [
+        {"name": name, "bytes": os.path.getsize(os.path.join(output, name))}
+        for name in ("model.glb", "scene.blend", "walkthrough.mp4")
+        if os.path.isfile(os.path.join(output, name))
+    ]
+    active = JOBS.active_for(project_id)
+    manifest["active_job"] = active.to_dict() if active else None
+    return manifest
+
+
+def rename_project(project_id: str, name: str) -> Dict[str, Any]:
+    """Give the project a name of the user's choosing.
+
+    Stored in the manifest, so it belongs to the project rather than to the
+    browser profile that happened to type it.
+    """
+    if not isinstance(name, str):
+        raise ValueError("the project name must be text")
+    cleaned = " ".join(name.split())[:80]
+    if not cleaned:
+        raise ValueError("the project name cannot be empty")
+
+    def change(manifest: Dict[str, Any]) -> None:
+        manifest["name"] = cleaned
+
+    update_manifest(project_id, change)
+    return describe_project(project_id)
 
 
 def attach_dxf(project_id: str, filename: str, contents: bytes) -> Dict[str, Any]:
-    """Store the project's floor plan. Exactly one per project."""
-    manifest = load_manifest(project_id)
+    """Store the project's floor plan. Exactly one per project.
 
-    if not filename.lower().endswith(".dxf"):
-        raise ValueError("only .dxf files are accepted as the floor plan")
+    A ``.dwg`` is converted to DXF here, at upload, rather than at analysis:
+    a user with no converter installed learns so immediately, with the fix,
+    instead of after waiting for a job to fail. The original is kept beside
+    the converted file and recorded under ``dxf.source``; everything
+    downstream reads ``dxf.filename`` and never needs to know.
+    """
+    load_manifest(project_id)  # 404 before anything is written
+
+    extension = os.path.splitext(filename or "")[1].lower()
+    if extension not in (".dxf", ".dwg"):
+        raise ValueError("only .dxf or .dwg files are accepted as the floor plan")
     if len(contents) > MAX_DXF_BYTES:
-        raise ValueError(f"DXF exceeds the {MAX_DXF_BYTES // (1024*1024)} MB limit")
+        raise ValueError(f"the drawing exceeds the {MAX_DXF_BYTES // (1024*1024)} MB limit")
     if not contents:
-        raise ValueError("the uploaded DXF is empty")
+        raise ValueError("the uploaded drawing is empty")
 
-    safe_name = os.path.basename(filename).replace(" ", "_")
+    safe_name = _safe_filename(filename, "plan" + extension)
+    if os.path.splitext(safe_name)[1].lower() != extension:
+        safe_name = "plan" + extension
     path = os.path.join(project_dir(project_id), safe_name)
     with open(path, "wb") as fh:
         fh.write(contents)
 
-    manifest["dxf"] = {"filename": safe_name, "bytes": len(contents)}
-    manifest["stage"] = "dxf_uploaded"
-    _write_manifest(project_id, manifest)
-    return manifest
+    from cad import dwg as cad_dwg
+
+    version = cad_dwg.dwg_version(path)
+    if version:
+        converted_name = os.path.splitext(safe_name)[0] + ".converted.dxf"
+        converter = cad_dwg.find_converter()
+        try:
+            cad_dwg.convert_to_dxf(
+                path, os.path.join(project_dir(project_id), converted_name),
+                converter=converter)
+        except cad_dwg.DwgConversionError as exc:
+            os.remove(path)
+            raise ValueError(str(exc)) from exc
+        entry = {
+            "filename": converted_name,
+            "bytes": os.path.getsize(os.path.join(project_dir(project_id), converted_name)),
+            "source": {"filename": safe_name, "bytes": len(contents), "format": "dwg",
+                       "version": version, "converter": converter.kind if converter else None},
+        }
+    else:
+        # Named .dwg but not a DWG is most often a DXF saved with the wrong
+        # extension; it is stored as-is and the reconstruction says if it is
+        # neither.
+        entry = {"filename": safe_name, "bytes": len(contents)}
+
+    def change(manifest: Dict[str, Any]) -> None:
+        manifest["dxf"] = entry
+        manifest["stage"] = "dxf_uploaded"
+        # What the user would call this project until they name it themselves.
+        manifest.setdefault("name", os.path.splitext(
+            (filename or "").replace("\\", "/").rsplit("/", 1)[-1])[0][:80] or "Untitled plan")
+
+    return update_manifest(project_id, change)
 
 
 def attach_images(project_id: str, uploads: List[tuple]) -> Dict[str, Any]:
@@ -202,15 +538,21 @@ def attach_images(project_id: str, uploads: List[tuple]) -> Dict[str, Any]:
     ``uploads`` is a list of ``(filename, bytes)``. Rejected files are reported
     rather than silently skipped, so the UI can tell the user which and why.
     """
+    with _manifest_lock(project_id):
+        return _attach_images_locked(project_id, uploads)
+
+
+def _attach_images_locked(project_id: str, uploads: List[tuple]) -> Dict[str, Any]:
     manifest = load_manifest(project_id)
     images_dir = os.path.join(project_dir(project_id), "images")
+    os.makedirs(images_dir, exist_ok=True)
     accepted: List[Dict[str, Any]] = []
     rejected: List[Dict[str, str]] = []
 
     existing = {i["filename"] for i in manifest.get("images", [])}
 
     for filename, contents in uploads:
-        base = os.path.basename(filename).replace(" ", "_")
+        base = _safe_filename(filename, "image.jpg")
         extension = os.path.splitext(base)[1].lower()
 
         if extension not in ALLOWED_IMAGE_EXTENSIONS:
@@ -249,19 +591,59 @@ def attach_images(project_id: str, uploads: List[tuple]) -> Dict[str, Any]:
 
 
 def remove_image(project_id: str, filename: str) -> Dict[str, Any]:
-    manifest = load_manifest(project_id)
-    safe = os.path.basename(filename)
-    path = os.path.join(project_dir(project_id), "images", safe)
-    if os.path.exists(path):
-        os.remove(path)
-    manifest["images"] = [i for i in manifest.get("images", []) if i["filename"] != safe]
-    _write_manifest(project_id, manifest)
-    return manifest
+    safe = (filename or "").replace("\\", "/").rsplit("/", 1)[-1]
+
+    def change(manifest: Dict[str, Any]) -> None:
+        # Only a file this project recorded can be removed: the name is not
+        # used to reach the disk unless the manifest already lists it.
+        if any(i.get("filename") == safe for i in manifest.get("images", [])):
+            path = os.path.join(project_dir(project_id), "images", safe)
+            if os.path.isfile(path):
+                os.remove(path)
+        manifest["images"] = [i for i in manifest.get("images", []) if i.get("filename") != safe]
+
+    return update_manifest(project_id, change)
 
 
 def delete_project(project_id: str) -> None:
+    """Permanently remove a project and everything in its folder.
+
+    Refused while the project has a job running — the job's thread and its
+    Blender are writing into the folder — and reported if anything could not
+    be removed, rather than leaving half a project that no longer lists.
+    """
     project_id = _safe_project_id(project_id)
-    shutil.rmtree(project_dir(project_id), ignore_errors=True)
+    root = project_dir(project_id)
+    if not os.path.isdir(root):
+        raise FileNotFoundError(f"project {project_id} not found")
+    if JOBS.active_for(project_id) is not None:
+        raise ProjectBusyError("this project has a job running; cancel it before deleting")
+
+    # The manifest goes last. If a file is held open (a model still loading in
+    # the viewer) the delete stops short, and a folder that still has its
+    # manifest is still a project the user can see and delete again.
+    manifest_path = os.path.join(root, "manifest.json")
+    for entry in os.listdir(root):
+        path = os.path.join(root, entry)
+        if path == manifest_path:
+            continue
+        if os.path.isdir(path) and not os.path.islink(path):
+            shutil.rmtree(path, ignore_errors=True)
+        else:
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+    leftovers = [e for e in os.listdir(root) if e != "manifest.json"]
+    if leftovers:
+        raise OSError(
+            "the project could not be fully deleted because a file is in use (%s). "
+            "Close any viewer showing it and try again." % ", ".join(sorted(leftovers)[:3]))
+    if os.path.exists(manifest_path):
+        os.remove(manifest_path)
+    shutil.rmtree(root, ignore_errors=True)
+    with _MANIFEST_LOCKS_GUARD:
+        _MANIFEST_LOCKS.pop(project_id, None)
 
 
 def list_projects() -> Dict[str, Any]:
@@ -303,6 +685,12 @@ def list_projects() -> Dict[str, Any]:
             continue
         model = os.path.join(entry.path, "output", "model.glb")
         manifest["has_model"] = os.path.isfile(model)
+        # Enough for the dashboard to show a project as busy and link to the
+        # job's progress; the full job is one request away.
+        active = JOBS.active_for(project_id)
+        manifest["active_job"] = (
+            {"job_id": active.id, "kind": active.kind, "status": active.status}
+            if active else None)
         manifest["updated_at"] = time.strftime(
             "%Y-%m-%dT%H:%M:%S", time.localtime(os.path.getmtime(manifest_path)))
         projects.append(manifest)
@@ -316,11 +704,50 @@ def list_projects() -> Dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 
+def _check_options(options: Dict[str, Any]) -> Dict[str, Any]:
+    """Refuse malformed options up front, as a 400, not as a failed job.
+
+    Before this, ``{"wall_height": "tall"}`` was accepted, queued, and failed
+    minutes later inside the job with "could not convert string to float".
+    """
+    if not isinstance(options, dict):
+        raise ValueError("options must be a JSON object")
+    for key, lo, hi in (("wall_height", 1.5, 20.0), ("scale", 1e-9, 1e6)):
+        value = options.get(key)
+        if value is None:
+            continue
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not (lo <= value <= hi):
+            raise ValueError(f"option {key!r} must be a number between {lo:g} and {hi:g}, not {value!r}")
+    for key in ("skip_render", "single_room", "use_ai"):
+        if key in options and not isinstance(options[key], bool):
+            raise ValueError(f"option {key!r} must be true or false")
+    if "model" in options and not isinstance(options["model"], str):
+        raise ValueError("option 'model' must be a string")
+    return options
+
+
+def _configured_wall_height() -> float:
+    """``wall_height`` from config.json — the height main.py will build with.
+
+    Analysis and generation must agree on it: the analysis used to assume
+    2.7 m for the reconstruction and 3.0 m for furnishing while the build
+    used config.json's value, three answers for one storey.
+    """
+    try:
+        with open(code_path("config.json"), "r", encoding="utf-8") as fh:
+            value = float(json.load(fh).get("wall_height", 3.0))
+    except (OSError, ValueError, TypeError, AttributeError):
+        return 3.0
+    return value if 1.5 <= value <= 20.0 else 3.0
+
+
 def start_analysis(project_id: str, options: Optional[Dict[str, Any]] = None) -> Job:
     """Kick off extraction + vision analysis on a background thread."""
+    options = dict(_check_options(options or {}))
     manifest = load_manifest(project_id)
     if not manifest.get("dxf"):
         raise ValueError("upload a DXF floor plan first")
+    options.setdefault("wall_height", _configured_wall_height())
 
     job = JOBS.create(project_id, "analyse")
     thread = threading.Thread(
@@ -330,14 +757,96 @@ def start_analysis(project_id: str, options: Optional[Dict[str, Any]] = None) ->
     return job
 
 
+def _finish(job: Job, project_id: str, status: str, message: str,
+            change: Optional[Callable] = None) -> None:
+    """Record a job's outcome in the manifest, then give it its final status.
+
+    Jobs live in memory; the manifest is what a restarted app reads. Without
+    this a build that failed just before the app was closed left a project
+    that simply said "analysed", with no trace that a build was attempted or
+    why it did not produce a model.
+
+    The manifest is written *before* the job turns terminal: a client that
+    polls the job and reads the project the moment it finishes must find the
+    project already saying so.
+    """
+
+    def apply(manifest: Dict[str, Any]) -> None:
+        if change is not None:
+            change(manifest)
+        manifest["last_job"] = {
+            "job_id": job.id,
+            "kind": job.kind,
+            "status": status,
+            "error": job.error,
+            "finished_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
+        }
+
+    try:
+        update_manifest(project_id, apply)
+    except (OSError, ValueError):
+        # The project was deleted or its manifest is unreadable. The job still
+        # ends; there is just nowhere durable left to say so.
+        pass
+    job.finished_at = time.time()
+    job.emit(status, message)
+
+
+def _fail(job: Job, project_id: str, error: BaseException) -> None:
+    """End a job on an exception: cancelled, timed out, or failed."""
+    if isinstance(error, JobCancelled) or job.cancel_event.is_set():
+        job.error = None
+        _finish(job, project_id, "CANCELLED",
+                "Cancelled. The project is unchanged.")
+        return
+    if isinstance(error, subprocess.TimeoutExpired):
+        job.error = ("Analysis timed out." if job.kind == "analyse"
+                     else "Generation timed out.")
+    else:
+        job.error = str(error) or error.__class__.__name__
+    _finish(job, project_id, "FAILED", job.error)
+
+
+def _promote(source: str, destination: str) -> None:
+    """Move one finished file into place, replacing what was there."""
+    os.makedirs(os.path.dirname(destination), exist_ok=True)
+    try:
+        _replace(source, destination)
+    except OSError:
+        # A different volume, or a reader that would not let go: copy instead.
+        shutil.copy2(source, destination)
+
+
+def _work_dir(project_id: str, job: Job) -> str:
+    """A private directory for one job, inside its project."""
+    return os.path.join(project_dir(project_id), ".work", job.id)
+
+
+def _discard(path: str) -> None:
+    shutil.rmtree(path, ignore_errors=True)
+    parent = os.path.dirname(path)
+    try:
+        if os.path.basename(parent) == ".work" and not os.listdir(parent):
+            os.rmdir(parent)
+    except OSError:
+        pass
+
+
 def _run_analysis(job: Job, project_id: str, options: Dict[str, Any]) -> None:
     root = project_dir(project_id)
     manifest = load_manifest(project_id)
 
-    geometry_path = os.path.join(root, "data", "geometry.json")
-    building_path = os.path.join(root, "data", "building.json")
-    graph_path = os.path.join(root, "data", "scene_graph.json")
-    review_path = os.path.join(root, "data", "review.json")
+    # Everything is written into a private directory and moved into the
+    # project only when the whole analysis has succeeded. Written in place, a
+    # re-analysis that failed or was cancelled halfway left the new drawing's
+    # walls beside the old analysis's furniture, and the next build combined
+    # them.
+    work = _work_dir(project_id, job)
+    os.makedirs(work, exist_ok=True)
+    geometry_path = os.path.join(work, "geometry.json")
+    building_path = os.path.join(work, "building.json")
+    graph_path = os.path.join(work, "scene_graph.json")
+    review_path = os.path.join(work, "review.json")
     dxf_path = os.path.join(root, manifest["dxf"]["filename"])
 
     try:
@@ -356,7 +865,7 @@ def _run_analysis(job: Job, project_id: str, options: Dict[str, Any]) -> None:
         try:
             model = reconstruct(
                 dxf_path,
-                wall_height=float(options.get("wall_height", 2.7)),
+                wall_height=float(options.get("wall_height") or _configured_wall_height()),
                 user_scale=options.get("scale") or None,
                 diagnostics_dir=os.path.join(root, "output", "diagnostics"),
             )
@@ -368,7 +877,7 @@ def _run_analysis(job: Job, project_id: str, options: Dict[str, Any]) -> None:
                 % (exc.stage, detail)
             ) from exc
 
-        os.makedirs(os.path.dirname(building_path), exist_ok=True)
+        job.check_cancelled()
         model.to_json(building_path)
         recon_compat.write_geometry_json(model, geometry_path)
 
@@ -385,16 +894,45 @@ def _run_analysis(job: Job, project_id: str, options: Dict[str, Any]) -> None:
             job.emit("EXTRACTING_DXF", "Note: %s" % warning)
 
         # --- 2. Vision analysis -------------------------------------------
+        #
+        # The only step that can leave this machine, and only with all three
+        # of: photographs attached, the user not having declined AI for this
+        # run, and a Gemini key configured. Anything less furnishes the rooms
+        # from the drawing, on the CPU — and says which condition decided it,
+        # so "nothing was uploaded" is a statement the user can read, not an
+        # inference.
         images_dir = os.path.join(root, "images")
         has_images = bool(manifest.get("images"))
+        ai_declined = options.get("use_ai") is False
+        ai_key = _ai_key_configured()
+        use_ai = has_images and not ai_declined and ai_key
+        job.result["analysis"] = {
+            "ai_used": use_ai,
+            "images_sent": len(manifest.get("images") or []) if use_ai else 0,
+            "reason": ("reference images analysed with Gemini" if use_ai
+                       else "no reference images" if not has_images
+                       else "AI analysis switched off for this run" if ai_declined
+                       else "no Gemini API key configured"),
+        }
 
-        if not has_images:
-            job.emit("ANALYSING", "No reference images: deterministic CPU reconstruction, "
-                                  "rooms furnished from their drawn types. No AI or network.")
+        if not use_ai:
+            if not has_images:
+                job.emit("ANALYSING", "No reference images: deterministic CPU reconstruction, "
+                                      "rooms furnished from their drawn types. No AI or network.")
+            elif ai_declined:
+                job.emit("ANALYSING", "AI analysis is switched off: the reference images were "
+                                      "not sent anywhere. Rooms are furnished from their drawn "
+                                      "types. No AI or network.")
+            else:
+                job.emit("ANALYSING", "No Gemini API key is configured, so the reference images "
+                                      "were not sent anywhere. Rooms are furnished from their "
+                                      "drawn types instead; add a key in Settings to analyse "
+                                      "the photographs.")
             _write_empty_review(graph_path, review_path, geometry_path, options)
         else:
             job.emit("ANALYSING",
-                     f"Analysing {len(manifest['images'])} reference image(s)...")
+                     f"Sending {len(manifest['images'])} reference image(s) to Google "
+                     "Gemini for analysis (the drawing itself is not uploaded)...")
             command = child_command(
                 os.path.join(MODULES_DIR, "scene_analyzer.py"),
                 [
@@ -409,10 +947,7 @@ def _run_analysis(job: Job, project_id: str, options: Dict[str, Any]) -> None:
             if options.get("single_room"):
                 command.append("--single-room")
 
-            analysis = subprocess.run(
-                command, capture_output=True, text=True,
-                encoding="utf-8", errors="replace", timeout=1800,
-            )
+            analysis = _run_child(job, command, cwd=DATA_ROOT, timeout=1800)
             # Exit code 2 means "no usable observations" — a degraded result,
             # not a failure; the shell is still valid and worth reviewing.
             if analysis.returncode not in (0, 2):
@@ -421,19 +956,44 @@ def _run_analysis(job: Job, project_id: str, options: Dict[str, Any]) -> None:
                 if line.startswith("[VISION]"):
                     job.emit("ANALYSING", line.replace("[VISION] ", ""))
 
-        manifest["stage"] = "analysed"
-        _write_manifest(project_id, manifest)
-        job.emit("READY_FOR_REVIEW", "Analysis complete. Review the detections.")
-        job.finished_at = time.time()
+        job.check_cancelled()
+        for name in ("geometry.json", "building.json", "scene_graph.json", "review.json"):
+            if not os.path.isfile(os.path.join(work, name)):
+                raise RuntimeError("Analysis finished without writing %s." % name)
+        for name in ("geometry.json", "building.json", "scene_graph.json", "review.json"):
+            _promote(os.path.join(work, name), os.path.join(root, "data", name))
 
-    except subprocess.TimeoutExpired:
-        job.error = "Analysis timed out."
-        job.emit("FAILED", job.error)
-        job.finished_at = time.time()
+        def analysed(manifest: Dict[str, Any]) -> None:
+            manifest["stage"] = "analysed"
+            # What the reviewed scene was measured with. Generation rebuilds
+            # the drawing from the DXF, and must do so at the same scale and
+            # storey height or the furniture the user placed no longer fits
+            # the walls.
+            manifest["analysis_options"] = {
+                key: options[key] for key in ("wall_height", "scale")
+                if options.get(key) is not None
+            }
+            # A model built from the previous analysis no longer matches what
+            # the review now shows; it stays on disk, but is not "the result".
+            manifest.pop("outputs", None)
+
+        _finish(job, project_id, "READY_FOR_REVIEW",
+                "Analysis complete. Review the detections.", analysed)
+
     except Exception as exc:  # noqa: BLE001 - surfaced to the client
-        job.error = str(exc)
-        job.emit("FAILED", str(exc))
-        job.finished_at = time.time()
+        _fail(job, project_id, exc)
+    finally:
+        _discard(work)
+
+
+def _ai_key_configured() -> bool:
+    """Whether a Gemini key is available to the vision stage."""
+    try:
+        import credentials
+
+        return bool(credentials.status().get("configured"))
+    except Exception:  # noqa: BLE001 - no key is the safe answer
+        return bool(os.environ.get("GEMINI_API_KEY"))
 
 
 def _write_empty_review(graph_path, review_path, geometry_path, options) -> None:
@@ -558,13 +1118,48 @@ def recheck_project(
 
 
 def start_generation(project_id: str, options: Optional[Dict[str, Any]] = None) -> Job:
-    """Build the Blender scene from the reviewed scene graph."""
-    manifest = load_manifest(project_id)
+    """Build the Blender scene from the reviewed scene graph.
+
+    ``options["lighting"]`` is a preset name or a ``lighting_config`` object.
+    It is resolved here, so an unknown preset is a 400 now rather than a
+    failed job later, and saved as the project's ``data/lighting.json`` —
+    which is what a rebuild uses until the user chooses again. Omitting it
+    leaves the project's saved choice in place.
+    """
+    options = _check_options(options or {})
+    load_manifest(project_id)
     graph_path = os.path.join(project_dir(project_id), "data", "scene_graph.json")
     if not os.path.exists(graph_path):
         raise ValueError("analyse the project before generating")
 
+    resolved = None
+    if options.get("lighting") is not None:
+        import lighting_config
+
+        try:
+            resolved = lighting_config.resolve(options["lighting"])
+        except lighting_config.LightingError as exc:
+            raise ValueError(str(exc)) from exc
+
+    # Registered before anything is written: a second request for a project
+    # that is already building is refused here, and so cannot change the
+    # lighting file underneath the build that is reading it.
     job = JOBS.create(project_id, "generate")
+    try:
+        if resolved is not None:
+            lighting_config.write(resolved, os.path.join(
+                project_dir(project_id), "data", lighting_config.SETTINGS_FILENAME))
+
+            def chosen(manifest: Dict[str, Any]) -> None:
+                manifest["lighting"] = resolved["preset"]
+
+            update_manifest(project_id, chosen)
+    except Exception as exc:
+        job.error = str(exc)
+        job.finished_at = time.time()
+        job.emit("FAILED", job.error)
+        raise
+
     thread = threading.Thread(
         target=_run_generation, args=(job, project_id, options or {}), daemon=True
     )
@@ -572,13 +1167,56 @@ def start_generation(project_id: str, options: Optional[Dict[str, Any]] = None) 
     return job
 
 
+#: Files a build produces, in the order they are promoted into the project.
+#: ``model.glb`` is last: it is what the viewer loads, so by the time it
+#: changes everything that describes it is already in place.
+BUILD_OUTPUTS = ("scene.blend", "walkthrough.mp4", "glb_validation.json", "model.glb")
+
+#: What ``manifest["outputs"]`` lists — the deliverables, not the reports.
+DELIVERABLES = ("model.glb", "scene.blend", "walkthrough.mp4")
+
+
+def _blender_available() -> bool:
+    from render.renderer import blender_executable
+
+    return bool(blender_executable())
+
+
+BLENDER_MISSING = (
+    "Blender was not found on this computer, and it is what builds the 3D model. "
+    "Install Blender 4.2 or newer from https://www.blender.org/download/ and try "
+    "again. If it is installed somewhere unusual, set the ARCHX3D_BLENDER "
+    "environment variable to the full path of blender.exe."
+)
+
+
 def _run_generation(job: Job, project_id: str, options: Dict[str, Any]) -> None:
-    """Run main.py against the project's own data and output directories."""
+    """Build the project in a private working directory, then promote it.
+
+    ``main.py`` reads ``data/`` and writes ``output/`` under its data root.
+    The build is pointed at a directory of its own (``<project>/.work/<job>``)
+    with the project's reviewed files copied in, and its results are moved
+    into the project only once the whole build has succeeded.
+
+    This replaced staging every project through the server's one shared
+    ``data/`` and ``output/``. That needed a global lock to be merely correct,
+    left whatever the last build wrote lying where the next could pick it up,
+    and — because results were copied out file by file — let a failed rebuild
+    leave a project holding a new ``scene.blend`` beside an old ``model.glb``.
+    Now a build can only ever see its own files, and a project's outputs
+    change all together or not at all: a failed, cancelled or timed-out
+    rebuild leaves the previous model exactly as it was.
+    """
     root = project_dir(project_id)
-    manifest = load_manifest(project_id)
+    work = _work_dir(project_id, job)
+    holding_slot = False
 
     try:
+        manifest = load_manifest(project_id)
         job.emit("GENERATING_GEOMETRY", "Preparing the reviewed scene graph...")
+
+        if not _blender_available():
+            raise RuntimeError(BLENDER_MISSING)
 
         # The last deterministic gate before render time. It reports and does
         # not correct: reaching this point means the user looked at the scene
@@ -596,82 +1234,102 @@ def _run_generation(job: Job, project_id: str, options: Dict[str, Any]) -> None:
         except Exception as error:  # never block a build on the checker itself
             job.emit("GENERATING_GEOMETRY", f"Pre-build check skipped: {error}")
 
-        # main.py reads and writes the repo-level data/ and output/ folders, so
-        # the project's files are staged in and the results copied back out.
-        # Crude, but it avoids reworking the CLI's path handling for the API.
-        # Held for the whole stage-in/build/copy-out sequence: two projects
-        # generating at once would otherwise stage into and read back from
-        # the same repo-level files mid-build. See _GENERATION_LOCK.
-        with _GENERATION_LOCK:
-            repo_data = DATA_DIR
-            repo_output = OUTPUT_DIR
-            os.makedirs(repo_data, exist_ok=True)
-            os.makedirs(repo_output, exist_ok=True)
+        _acquire_build_slot(job)
+        holding_slot = True
 
-            # model.glb and scene.blend are unconditionally rewritten by the
-            # critical Blender step, so they can never be stale. walkthrough.mp4
-            # is only written when rendering is not skipped — without this, a
-            # leftover video from an earlier build (this project's or another's)
-            # would be copied out and misreported as this generation's output.
-            for name in ("model.glb", "scene.blend", "walkthrough.mp4"):
-                stale = os.path.join(repo_output, name)
-                if os.path.exists(stale):
-                    os.remove(stale)
+        work_data = os.path.join(work, "data")
+        work_output = os.path.join(work, "output")
+        os.makedirs(work_data, exist_ok=True)
+        os.makedirs(work_output, exist_ok=True)
+        for name in ("geometry.json", "building.json", "scene_graph.json", "lighting.json"):
+            source = os.path.join(root, "data", name)
+            if os.path.exists(source):
+                shutil.copy2(source, os.path.join(work_data, name))
 
-            for name in ("geometry.json", "building.json", "scene_graph.json"):
-                source = os.path.join(root, "data", name)
-                if os.path.exists(source):
-                    shutil.copy2(source, os.path.join(repo_data, name))
+        job.emit("BUILDING_SCENE", "Building geometry, materials and lighting in Blender...")
+        command = child_command(
+            os.path.join(BASE_DIR, "main.py"),
+            [
+                os.path.join(root, manifest["dxf"]["filename"]),
+                # Build from the graph the user just reviewed. --skip-vision
+                # would be wrong here: it treats an existing graph as stale
+                # and deletes it, discarding every edit made during review.
+                "--use-scene-graph",
+            ],
+        )
+        rendering = not options.get("skip_render", True)
+        if not rendering:
+            command.append("--skip-render")
+        analysed_with = manifest.get("analysis_options") or {}
+        if analysed_with.get("scale"):
+            command += ["--scale", repr(float(analysed_with["scale"]))]
+        if analysed_with.get("wall_height"):
+            command += ["--wall-height", repr(float(analysed_with["wall_height"]))]
 
-            job.emit("BUILDING_SCENE", "Building geometry, materials and lighting in Blender...")
-            command = child_command(
-                os.path.join(BASE_DIR, "main.py"),
-                [
-                    os.path.join(root, manifest["dxf"]["filename"]),
-                    # Build from the graph the user just reviewed. --skip-vision
-                    # would be wrong here: it treats an existing graph as stale
-                    # and deletes it, discarding every edit made during review.
-                    "--use-scene-graph",
-                ],
-            )
-            if options.get("skip_render", True):
-                command.append("--skip-render")
+        environment = dict(os.environ)
+        # The build's whole world: main.py and the Blender it starts resolve
+        # data/ and output/ from here (see modules/app_paths.py).
+        environment["ARCHX3D_DATA_ROOT"] = work
+        environment.pop("ARCHX3D_BASE_DIR", None)
 
-            result = subprocess.run(
-                # Writable root, so anything the pipeline resolves relatively
-                # lands beside the outputs rather than in a read-only bundle.
-                command, cwd=DATA_ROOT, capture_output=True, text=True,
-                encoding="utf-8", errors="replace", timeout=3600,
-            )
-            if result.returncode != 0:
-                raise RuntimeError(f"Blender generation failed: {_tail(result.stderr)}")
+        result = _run_child(job, command, cwd=work, env=environment, timeout=3600)
+        _save_build_log(root, result)
+        if result.returncode != 0:
+            raise RuntimeError("The 3D build failed: %s" % _failure_summary(result.stderr))
 
-            job.emit("EXPORTING_GLB", "Exporting the web model...")
-            produced = []
-            for name in ("model.glb", "scene.blend", "walkthrough.mp4"):
-                source = os.path.join(repo_output, name)
-                if os.path.exists(source):
-                    shutil.copy2(source, os.path.join(root, "output", name))
-                    produced.append(name)
-
-        if "model.glb" not in produced:
+        job.check_cancelled()
+        job.emit("EXPORTING_GLB", "Exporting the web model...")
+        if not os.path.isfile(os.path.join(work_output, "model.glb")):
             raise RuntimeError("Blender finished but produced no model.glb")
 
-        manifest["stage"] = "generated"
-        manifest["outputs"] = produced
-        _write_manifest(project_id, manifest)
+        produced = []
+        for name in BUILD_OUTPUTS:
+            source = os.path.join(work_output, name)
+            destination = os.path.join(root, "output", name)
+            if os.path.isfile(source):
+                _promote(source, destination)
+                if name in DELIVERABLES:
+                    produced.append(name)
+            elif os.path.isfile(destination):
+                # This build did not make one (a walkthrough is only rendered
+                # on request), and the one already there shows the previous
+                # model. Left in place it would be offered as this build's.
+                try:
+                    os.remove(destination)
+                except OSError:
+                    pass
+        produced.sort(key=DELIVERABLES.index)
 
-        job.emit("COMPLETED", f"Generation complete ({', '.join(produced)}).")
-        job.finished_at = time.time()
+        def generated(manifest: Dict[str, Any]) -> None:
+            manifest["stage"] = "generated"
+            manifest["outputs"] = produced
+            manifest["generated_at"] = time.strftime("%Y-%m-%dT%H:%M:%S")
 
-    except subprocess.TimeoutExpired:
-        job.error = "Generation timed out."
-        job.emit("FAILED", job.error)
-        job.finished_at = time.time()
-    except Exception as exc:  # noqa: BLE001
-        job.error = str(exc)
-        job.emit("FAILED", str(exc))
-        job.finished_at = time.time()
+        _finish(job, project_id, "COMPLETED",
+                f"Generation complete ({', '.join(produced)}).", generated)
+
+    except Exception as exc:  # noqa: BLE001 - surfaced to the client
+        _fail(job, project_id, exc)
+    finally:
+        if holding_slot:
+            _GENERATION_LOCK.release()
+        _discard(work)
+
+
+def _save_build_log(root: str, result: subprocess.CompletedProcess) -> None:
+    """Keep the build's full log beside its outputs.
+
+    The job reports a few lines; the reason a build failed is usually thirty
+    lines further up. ``output/build.log`` is the one place to look, and is
+    what a bug report should attach.
+    """
+    try:
+        os.makedirs(os.path.join(root, "output"), exist_ok=True)
+        with open(os.path.join(root, "output", "build.log"), "w", encoding="utf-8") as fh:
+            fh.write("exit code: %s\n\n--- log ---\n%s\n--- output ---\n%s\n"
+                     % (result.returncode, result.stderr or "", result.stdout or ""))
+    except OSError:
+        pass
 
 
 # ---------------------------------------------------------------------------
@@ -683,3 +1341,42 @@ def _tail(text: Optional[str], lines: int = 8) -> str:
     if not text:
         return "no output"
     return " | ".join(text.strip().splitlines()[-lines:])
+
+
+_LOG_PREFIX = re.compile(r"^\d{2}:\d{2}:\d{2} \[(?P<level>[A-Z_]+)\]\s*")
+
+
+def _failure_summary(log: Optional[str], limit: int = 600) -> str:
+    """The reason a pipeline run failed, in a form fit to show a person.
+
+    ``main.py`` logs ``HH:MM:SS [ERROR] message`` lines; the last few of those
+    are the explanation. The raw tail that used to be shown was mostly command
+    lines and separators, with the one useful sentence somewhere inside.
+    Timestamps and the ``STDERR:`` relay prefix are dropped, and a traceback
+    is reduced to its final line.
+    """
+    if not log or not log.strip():
+        return "the build stopped without saying why; see output/build.log"
+
+    errors: List[str] = []
+    for line in log.splitlines():
+        match = _LOG_PREFIX.match(line)
+        if not match or match.group("level") not in ("ERROR", "CRITICAL"):
+            continue
+        message = line[match.end():].strip()
+        if message.startswith("STDERR:"):
+            message = message[len("STDERR:"):].strip()
+        elif message.startswith("STDOUT:"):
+            continue
+        if not message or message.startswith(("File \"", "Traceback", "^")):
+            continue
+        if set(message) <= set("=-"):
+            continue
+        errors.append(message)
+
+    if not errors:
+        return _tail(log, 3)[:limit]
+    # The first error names the stage; the last ones say what went wrong.
+    chosen = errors[:1] + [e for e in errors[-4:] if e not in errors[:1]]
+    summary = " ".join(chosen)
+    return summary if len(summary) <= limit else summary[: limit - 1].rstrip() + "…"

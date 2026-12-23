@@ -62,7 +62,10 @@ except ImportError:  # pragma: no cover
 #: 1.1 — room bounds and polygons moved from the storey's *drawn* position to
 #:       its *built* one, and rooms gained ``elevation``. In a single-storey
 #:       model 1.1 and 1.0 are byte-identical apart from ``elevation: 0.0``.
-METADATA_VERSION = "1.1"
+#: 1.2 — additive: a ``lighting`` block (the resolved ``lighting_config``
+#:       settings the build was lit with), and rooms are listed from
+#:       ``building.json`` when there is no scene graph instead of not at all.
+METADATA_VERSION = "1.2"
 
 
 # ---------------------------------------------------------------------------
@@ -201,7 +204,8 @@ def tag_objects(graph=None) -> dict:
     return counts
 
 
-def scene_manifest(graph=None, config=None, room_transforms=None) -> dict:
+def scene_manifest(graph=None, config=None, room_transforms=None, *,
+                   building=None, lighting=None) -> dict:
     """The scene-level block describing the building as a whole.
 
     Kept small on purpose. It is not a second copy of the scene graph — it is
@@ -217,6 +221,13 @@ def scene_manifest(graph=None, config=None, room_transforms=None) -> dict:
     describing the drawn positions, and a viewer trusting it would put the
     first floor's rooms outside the building. Omit it for a single-storey
     model, where every transform is the identity.
+
+    ``building`` (the ``building.json`` model) supplies the rooms when there
+    is no scene graph — every CLI and one-shot build. Before 1.2 those models
+    exported ``rooms: []`` and the viewer's minimap, room list and room-aware
+    spawn had nothing to work with. ``lighting`` is the resolved
+    ``lighting_config`` setting the scene was lit with, so the viewer can
+    reproduce it.
     """
     manifest = {
         "version": METADATA_VERSION,
@@ -227,11 +238,15 @@ def scene_manifest(graph=None, config=None, room_transforms=None) -> dict:
         "units": "metre",
         "rooms": [],
     }
-
-    if graph is None:
-        return manifest
+    if lighting:
+        manifest["lighting"] = lighting
 
     transforms = room_transforms or {}
+
+    if graph is None:
+        if building:
+            manifest["rooms"] = _rooms_from_building(building, transforms, config)
+        return manifest
 
     for room in graph.rooms:
         dx, dy, dz = transforms.get(room.id, (0.0, 0.0, 0.0))
@@ -260,7 +275,48 @@ def scene_manifest(graph=None, config=None, room_transforms=None) -> dict:
     return manifest
 
 
-def tag_scene(graph=None, config=None, room_transforms=None) -> dict:
+def _rooms_from_building(building: dict, transforms: dict, config=None) -> list:
+    """Manifest rooms straight from the architectural model.
+
+    Same fields as the scene-graph path, so the viewer cannot tell the
+    difference: bounds and polygon moved onto the storey's built position,
+    the storey's elevation, and a name from the drawing's own label when it
+    had one.
+    """
+    wall_height = (config or {}).get("wall_height")
+    rooms = []
+    for b in building.get("buildings") or [{"levels": [building]}]:
+        for level in b.get("levels") or []:
+            height = float(wall_height or level.get("height") or 2.7)
+            for room in level.get("rooms") or []:
+                polygon = room.get("polygon") or []
+                if len(polygon) < 3 or not room.get("id"):
+                    continue
+                dx, dy, dz = transforms.get(room["id"], (0.0, 0.0, 0.0))
+                xs = [p[0] + dx for p in polygon]
+                ys = [p[1] + dy for p in polygon]
+                room_type = room.get("room_type") or "room"
+                name = room.get("label") or (
+                    room_type.replace("_", " ").title() if room_type != "unknown" else "Room")
+                rooms.append({
+                    "id": room["id"],
+                    "name": name,
+                    "room_type": room_type,
+                    "style": None,
+                    "area_m2": round(float(room.get("area", 0.0)), 2),
+                    "ceiling_height": round(height, 3),
+                    "elevation": round(dz, 4),
+                    "bounds_min": [round(min(xs), 4), round(min(ys), 4)],
+                    "bounds_max": [round(max(xs), 4), round(max(ys), 4)],
+                    "polygon": [[round(x, 4), round(y, 4)] for x, y in zip(xs, ys)],
+                    "connected_to": list(room.get("neighbour_ids") or []),
+                    "object_count": 0,
+                })
+    return rooms
+
+
+def tag_scene(graph=None, config=None, room_transforms=None, *,
+              building=None, lighting=None) -> dict:
     """Stamp the whole scene: every object, plus the scene-level manifest.
 
     Call immediately before export. Returns the per-kind counts.
@@ -274,7 +330,7 @@ def tag_scene(graph=None, config=None, room_transforms=None) -> dict:
     # structures, so the manifest travels as a JSON string. The viewer parses
     # it; anything that cannot is expected to ignore it.
     bpy.context.scene["archx3d"] = json.dumps(
-        scene_manifest(graph, config, room_transforms))
+        scene_manifest(graph, config, room_transforms, building=building, lighting=lighting))
     bpy.context.scene["archx3d_version"] = METADATA_VERSION
 
     return counts

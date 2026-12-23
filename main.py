@@ -38,7 +38,7 @@ import logging
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
 sys.path.insert(0, os.path.join(BASE_DIR, 'modules'))
-from child_process import child_command  # noqa: E402
+from child_process import child_command, quiet_spawn_kwargs  # noqa: E402
 from app_paths import code_path, data_path, ensure_data_dirs  # noqa: E402
 
 # Code and data are the same directory in a source checkout and different ones
@@ -49,8 +49,45 @@ DATA_DIR = data_path('data')
 OUTPUT_DIR = data_path('output')
 
 # --- Configuration ---
-BLENDER_EXECUTABLE_PATH = r"C:\Program Files\Blender Foundation\Blender 5.0\blender.exe"
+#: An explicit Blender to use, or "" to search for one. Kept as a module-level
+#: name because scripts set it; the search itself lives in
+#: `render.renderer.blender_executable` so the build step, the preview
+#: renderer and the optimiser all agree on which Blender runs. Prefer
+#: `--blender` or the ARCHX3D_BLENDER environment variable to editing this.
+BLENDER_EXECUTABLE_PATH = ""
 # ---------------------
+
+
+def resolve_blender(explicit: str = ""):
+    """The Blender to build with, or ``None`` with the places searched logged.
+
+    A path the user named (``--blender``, ``ARCHX3D_BLENDER``) that does not
+    exist is reported as such rather than silently replaced by another
+    Blender: someone who pointed at a specific install should learn that it
+    was not there, not discover later that a different version built their
+    model.
+    """
+    from render.renderer import blender_candidates, blender_executable
+
+    requested = explicit or BLENDER_EXECUTABLE_PATH or os.environ.get("ARCHX3D_BLENDER", "")
+    if requested and not os.path.isfile(requested):
+        log.error(f"Blender not found at the requested path: {requested}")
+        return None
+
+    found = blender_executable(requested)
+    if found:
+        return found
+
+    log.error("Blender was not found. Searched:")
+    seen = set()
+    for candidate in blender_candidates() or []:
+        if candidate not in seen:
+            seen.add(candidate)
+            log.error(f"  - {candidate}")
+    log.error("  - 'blender' on PATH, and the standard install folders")
+    log.error("Install Blender 4.2 or newer from https://www.blender.org/download/, "
+              "or pass --blender <path to blender.exe>, or set ARCHX3D_BLENDER.")
+    return None
 
 # Set up logging
 logging.basicConfig(
@@ -59,6 +96,15 @@ logging.basicConfig(
     datefmt='%H:%M:%S'
 )
 log = logging.getLogger("ArchX3D")
+
+# The log carries non-ASCII text (dashes, room names in any script). When the
+# output is a pipe — the API server reads it as UTF-8 — Python on Windows would
+# otherwise encode it in the ANSI codepage and the reader would see mojibake.
+for _stream in (sys.stdout, sys.stderr):
+    try:
+        _stream.reconfigure(encoding="utf-8", errors="replace")
+    except (AttributeError, ValueError):  # pragma: no cover - replaced streams
+        pass
 
 
 def load_config():
@@ -181,6 +227,38 @@ def engine_statement(*, offline: bool, vision: bool, styling: bool):
     return lines
 
 
+#: Hard limit on one pipeline step, seconds.
+STEP_TIMEOUT = 900
+
+
+def validate_glb(glb_path, building_path):
+    """Check the exported GLB against the model it was built from.
+
+    Returns ``(usable, report)``. ``usable`` is False only when the file is
+    not a readable GLB at all — that is a failed build. A GLB that parses but
+    disagrees with the building (a storey missing, the wrong extent) is
+    reported loudly and left in place, with the report beside it, because the
+    measurement is a diagnostic and the user may still want to open the file.
+    """
+    import glb_validate
+
+    try:
+        with open(building_path, "r", encoding="utf-8") as fh:
+            building = json.load(fh)
+    except (OSError, ValueError):
+        building = None
+    report = glb_validate.validate(glb_path, building)
+    try:
+        with open(os.path.join(os.path.dirname(glb_path), "glb_validation.json"),
+                  "w", encoding="utf-8") as fh:
+            json.dump(report, fh, indent=2)
+    except OSError:
+        pass
+    unreadable = any(str(e).startswith(("unreadable GLB", "malformed geometry"))
+                     for e in report.get("errors", []))
+    return (not unreadable), report
+
+
 def run_step(command, description, critical=True):
     """Execute a pipeline step as a subprocess."""
     log.info(f"{'='*50}")
@@ -198,7 +276,9 @@ def run_step(command, description, critical=True):
             # without this a non-ASCII log line from a step raises on Windows.
             encoding="utf-8",
             errors="replace",
-            timeout=900  # Blender renders and vision calls can both be slow
+            timeout=STEP_TIMEOUT,  # Blender renders and vision calls can both be slow
+            # No console window per step in the desktop app; see child_process.
+            **quiet_spawn_kwargs(),
         )
         if result.stdout.strip():
             for line in result.stdout.strip().split('\n'):
@@ -219,7 +299,7 @@ def run_step(command, description, critical=True):
         return False
 
     except subprocess.TimeoutExpired:
-        log.error(f"[TIMEOUT] {description} - TIMED OUT (>600s)")
+        log.error(f"[TIMEOUT] {description} - TIMED OUT (>{STEP_TIMEOUT}s)")
         if critical:
             sys.exit(1)
         return False
@@ -239,7 +319,8 @@ def main():
         "input_dxf",
         nargs='?',
         default=os.path.join(BASE_DIR, "test_floorplan.dxf"),
-        help="Path to input DXF file (default: test_floorplan.dxf)"
+        help="Path to the input DXF, or a DWG when a DWG converter is installed "
+             "(default: test_floorplan.dxf)"
     )
     parser.add_argument(
         "--images",
@@ -319,10 +400,39 @@ def main():
              "resolution — use only when the drawing's evidence is wrong"
     )
     parser.add_argument(
+        "--furnish",
+        action="store_true",
+        help="Furnish every room from its drawn type (bedroom, kitchen, ...) "
+             "with the deterministic furnishing programme the wizard uses. "
+             "No AI, no network; works with --offline. Ignored when reference "
+             "images are analysed or --use-scene-graph is given"
+    )
+    parser.add_argument(
+        "--wall-height",
+        type=float,
+        default=None,
+        help="Storey height in metres (1.5-20). Overrides config.json "
+             "'wall_height' for this build"
+    )
+    parser.add_argument(
         "--diagnostics",
         default=None,
         help="Directory for the reconstruction diagnostics bundle "
              "(default: output/diagnostics). Pass '' to disable"
+    )
+    parser.add_argument(
+        "--lighting",
+        default=None,
+        help="Lighting for the build: a preset (auto, daylight, overcast, "
+             "golden_hour, evening, night, studio) or a path to a JSON file in "
+             "the shape documented in modules/lighting_config.py. Default: "
+             "config.json 'lighting', else auto"
+    )
+    parser.add_argument(
+        "--blender",
+        default="",
+        help="Path to blender.exe. Default: ARCHX3D_BLENDER, then the standard "
+             "install locations, newest version first"
     )
     parser.add_argument(
         "--offline",
@@ -346,6 +456,18 @@ def main():
         os.environ.pop("GEMINI_API_KEY", None)
         os.environ["ARCHX3D_OFFLINE"] = "1"
 
+    if args.wall_height is not None:
+        if not (1.5 <= args.wall_height <= 20.0):
+            log.error(f"--wall-height must be between 1.5 and 20 metres, not {args.wall_height}")
+            sys.exit(1)
+        config["wall_height"] = args.wall_height
+        # Blender reads config.json itself and cannot see this process's
+        # arguments, so the override travels in the environment it inherits.
+        os.environ["ARCHX3D_WALL_HEIGHT"] = repr(float(args.wall_height))
+    else:
+        # Never inherit another run's override.
+        os.environ.pop("ARCHX3D_WALL_HEIGHT", None)
+
     input_dxf = os.path.abspath(args.input_dxf)
     if not os.path.exists(input_dxf):
         log.error(f"Input DXF file not found: {input_dxf}")
@@ -353,6 +475,24 @@ def main():
 
     # Ensure the writable directories exist (see modules/app_paths.py)
     ensure_data_dirs()
+
+    # A DWG is converted to DXF by an external converter first, and everything
+    # below runs on the DXF exactly as for a DXF input. Decided by content, so
+    # a DWG saved with a .dxf name is converted too. See modules/cad/dwg.py.
+    from cad import dwg as cad_dwg  # noqa: E402
+    if cad_dwg.is_dwg(input_dxf):
+        converter = cad_dwg.find_converter()
+        log.info(f"Input is an {cad_dwg.release_name(cad_dwg.dwg_version(input_dxf))}; "
+                 + (f"converting to DXF with {converter.describe()}" if converter
+                    else "no DWG converter is installed"))
+        converted = os.path.join(
+            DATA_DIR, os.path.splitext(os.path.basename(input_dxf))[0] + ".converted.dxf")
+        try:
+            input_dxf = cad_dwg.convert_to_dxf(input_dxf, converted, converter=converter)
+        except cad_dwg.DwgConversionError as exc:
+            log.error(f"DWG conversion failed: {exc}")
+            sys.exit(1)
+        log.info(f"Converted DWG -> {input_dxf}")
 
     geometry_json = os.path.join(DATA_DIR, "geometry.json")
     building_json = os.path.join(DATA_DIR, "building.json")
@@ -399,7 +539,7 @@ def main():
     if args.scale:
         log.info(f"  Scale:    {args.scale} m/unit (overridden)")
     else:
-        log.info(f"  Scale:    resolved from the drawing's own evidence")
+        log.info("  Scale:    resolved from the drawing's own evidence")
     if run_vision:
         log.info(f"  Vision:   {len(reference_images)} reference image(s), "
                  f"model {args.vision_model or vision_cfg.get('model')}")
@@ -521,6 +661,8 @@ def main():
     elif vision_key_missing:
         log.warning("GEMINI_API_KEY not set — skipping scene analysis.")
         log.warning("The model will be generated unfurnished.")
+    elif args.furnish:
+        pass  # Handled below, for every path that produced no scene graph.
     else:
         if not run_styling:
             log.info("Step 2: SKIPPED — no reference images and styling disabled")
@@ -532,17 +674,73 @@ def main():
             )
             run_step(cmd_style, "Step 2: AI Style Generation (legacy)", critical=False)
 
+    # --furnish: the wizard's DXF-only furnishing, for the CLI. Deterministic
+    # and in-process — rooms are furnished from their drawn types, with no
+    # model and no network — so it is compatible with --offline. It only fills
+    # the gap: a graph from vision, or the wizard's reviewed one, is kept.
+    if args.furnish and not args.use_scene_graph and not os.path.exists(scene_graph_json):
+        try:
+            from vision import pipeline as vision_pipeline  # noqa: E402
+            with open(geometry_json, "r", encoding="utf-8") as fh:
+                geometry = json.load(fh)
+            furnished = vision_pipeline.analyse(
+                [], geometry,
+                vision_pipeline.PipelineConfig(wall_height=config.get("wall_height", 3.0)),
+                log=lambda *a: None)
+            furnished.graph.save(scene_graph_json)
+            log.info("Step 2: Furnished from the drawing's room types (no AI)")
+            _log_scene_graph_summary(scene_graph_json)
+        except Exception as exc:  # noqa: BLE001 - enrichment never stops a build
+            log.warning(f"--furnish could not furnish the model ({exc}); "
+                        "building the unfurnished shell")
+            if os.path.exists(scene_graph_json):
+                os.remove(scene_graph_json)
+
     # =========================================================================
     # STEP 3: Blender 3D Generation & Export
     # =========================================================================
-    if not os.path.exists(BLENDER_EXECUTABLE_PATH):
-        log.error(f"Blender not found: {BLENDER_EXECUTABLE_PATH}")
-        log.error("Please install Blender or update BLENDER_EXECUTABLE_PATH in main.py")
+    # Lighting, resolved once here and handed to Blender as data/lighting.json
+    # (see modules/lighting_config.py). A stale file from an earlier run would
+    # silently relight this one, so it is removed unless this run supplies a
+    # setting — or is the wizard's --use-scene-graph build, which staged the
+    # project's own choice beside the reviewed graph.
+    import lighting_config  # noqa: E402
+    lighting_json = os.path.join(DATA_DIR, lighting_config.SETTINGS_FILENAME)
+    if args.lighting:
+        try:
+            spec = args.lighting
+            if spec.lower().endswith(".json") or os.path.isfile(spec):
+                with open(spec, "r", encoding="utf-8") as fh:
+                    spec = json.load(fh)
+            lighting = lighting_config.resolve(spec)
+        except (OSError, ValueError) as exc:
+            log.error(f"--lighting {args.lighting!r} cannot be used: {exc}")
+            sys.exit(1)
+        lighting_config.write(lighting, lighting_json)
+        log.info(f"  Lighting: {lighting['preset']} (from --lighting)")
+    elif args.use_scene_graph and os.path.exists(lighting_json):
+        log.info("  Lighting: the project's own setting (data/lighting.json)")
+    else:
+        if os.path.exists(lighting_json):
+            os.remove(lighting_json)
+        configured = config.get("lighting") or "auto"
+        log.info("  Lighting: %s (config.json)" % (
+            configured if isinstance(configured, str) else configured.get("preset", "auto")))
+
+    blender = resolve_blender(args.blender)
+    if not blender:
+        log.error("No 3D model was generated. The reconstruction above is saved in %s.",
+                  os.path.basename(building_json))
         sys.exit(1)
+    log.info(f"  Blender:  {blender}")
 
     cmd_blender = [
-        BLENDER_EXECUTABLE_PATH,
+        blender,
         "--background",
+        # Without this Blender exits 0 even when the script raised, and a
+        # build that crashed halfway was reported as a success. It must come
+        # before --python: Blender applies arguments in order.
+        "--python-exit-code", "1",
         "--python",
         os.path.join(MODULES_DIR, "blender_generator.py")
     ]
@@ -550,13 +748,51 @@ def main():
     # rendered every frame. Pass the intent through so it is honoured.
     if args.skip_render:
         os.environ["ARCHX3D_SKIP_RENDER"] = "1"
+    else:
+        os.environ.pop("ARCHX3D_SKIP_RENDER", None)
+
+    # Everything this step is about to write is removed first. A leftover
+    # model.glb from an earlier run is otherwise indistinguishable from this
+    # run's result — the one-shot API would serve the previous drawing's model
+    # — and leftover frames would be stitched into this run's video.
+    output_glb = os.path.join(OUTPUT_DIR, "model.glb")
+    for name in ("model.glb", "scene.blend", "glb_validation.json", "walkthrough.mp4"):
+        stale = os.path.join(OUTPUT_DIR, name)
+        if os.path.isfile(stale):
+            os.remove(stale)
+    frames_dir = os.path.join(OUTPUT_DIR, 'frames')
+    if os.path.isdir(frames_dir):
+        import shutil
+        shutil.rmtree(frames_dir, ignore_errors=True)
+
     run_step(cmd_blender, "Step 3: Blender 3D Generation & Export")
+
+    if config.get("export", {}).get("glb", True):
+        if not os.path.isfile(output_glb):
+            log.error("[FAIL] Blender finished but wrote no model.glb. "
+                      "No 3D model was generated.")
+            sys.exit(1)
+        usable, glb_report = validate_glb(output_glb, building_json)
+        for problem in glb_report.get("errors", []):
+            log.error("  GLB check: %s", problem)
+        for note in glb_report.get("warnings", [])[:6]:
+            log.warning("  GLB check: %s", note)
+        if not usable:
+            log.error("[FAIL] The exported model.glb is not a readable GLB.")
+            sys.exit(1)
+        if glb_report.get("ok"):
+            checks = glb_report.get("checks", {})
+            log.info("  GLB check: OK (%s mesh nodes, %s storey(s) verified against %s)",
+                     checks.get("mesh_nodes", "?"), checks.get("model_storeys", "?"),
+                     os.path.basename(building_json))
+        else:
+            log.error("  The GLB does not match the reconstructed building; see "
+                      "output/glb_validation.json. The file is kept for inspection.")
 
     # =========================================================================
     # STEP 4: Video Stitching (optional)
     # =========================================================================
     if not args.skip_render:
-        frames_dir = os.path.join(OUTPUT_DIR, 'frames')
         if os.path.exists(frames_dir) and os.listdir(frames_dir):
             cmd_stitcher = child_command(
                 os.path.join(MODULES_DIR, "video_stitcher.py")

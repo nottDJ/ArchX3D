@@ -105,7 +105,13 @@ export function CommandMenu({
       icon: <CubeIcon />,
       group: "Projects",
       keywords: `${project.id} ${project.dxfName ?? ""}`,
-      run: go(project.stage === "generated" ? `/viewer?project_id=${project.id}` : "/new"),
+      // A finished project opens in the viewer; any other reopens in the
+      // wizard where it was left. (It used to open a *blank* wizard.)
+      run: go(
+        project.stage === "generated"
+          ? `/viewer?project_id=${project.id}`
+          : `/new?project_id=${project.id}`,
+      ),
     }));
 
     return [...base, ...projectCommands];

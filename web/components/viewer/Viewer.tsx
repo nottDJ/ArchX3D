@@ -34,6 +34,8 @@ import Link from "next/link";
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import type { ViewerCommands } from "./CameraController";
+import { LightingPanel } from "./LightingPanel";
+import type { FileSun } from "./LightRig";
 import { LoadingOverlay } from "./LoadingOverlay";
 import { Minimap } from "./Minimap";
 import { RoomNavigator } from "./RoomNavigator";
@@ -45,6 +47,7 @@ import { cn } from "@/components/ui";
 import { useGLTFModel } from "@/hooks/useGLTFModel";
 import { detectionQuality, type ModelIndex } from "@/hooks/useRoofDetection";
 import { useViewerSettings } from "@/hooks/useViewerSettings";
+import { modelSettings } from "@/lib/viewer/lighting";
 import { planQuality } from "@/lib/viewer/quality";
 import type { RoomInfo, ViewerSource, ViewMode } from "@/types/viewer";
 import { VIEW_MODES } from "@/types/viewer";
@@ -95,6 +98,11 @@ export function Viewer({
   const [index, setIndex] = useState<ModelIndex | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [roomsOpen, setRoomsOpen] = useState(false);
+  const [lightingOpen, setLightingOpen] = useState(false);
+  const [lightInventory, setLightInventory] = useState<{
+    lamps: number;
+    sun: FileSun | null;
+  } | null>(null);
   const [selectedRoom, setSelectedRoom] = useState<string | null>(null);
   const [occupiedRoom, setOccupiedRoom] = useState<string | null>(null);
   const [pointerLocked, setPointerLocked] = useState(false);
@@ -121,6 +129,20 @@ export function Viewer({
       }),
     [index?.stats.meshes, settings.shadows, settings.autoQuality],
   );
+
+  // -- "As built" lighting ---------------------------------------------------
+  //
+  // While the preset is "model", the lighting follows whichever model is open:
+  // the manifest's own lighting, or for an older file its sun. Applied once the
+  // rig has reported the file's lights, and again whenever the model changes
+  // (LightRig reports afresh for every scene it is given).
+  // `update` is a no-op when nothing differs, so this cannot loop.
+  const builtLighting = model?.manifest.lighting ?? null;
+  const fileSun = lightInventory?.sun ?? null;
+  useEffect(() => {
+    if (!ready || !lightInventory || settings.lightingPreset !== "model") return;
+    update(modelSettings(builtLighting, fileSun));
+  }, [ready, lightInventory, builtLighting, fileSun, settings.lightingPreset, update]);
 
   // -- Toast -------------------------------------------------------------
   useEffect(() => {
@@ -198,8 +220,15 @@ export function Viewer({
       if (
         target &&
         (target.isContentEditable ||
-          ["INPUT", "SELECT", "TEXTAREA", "BUTTON"].includes(target.tagName))
+          ["INPUT", "SELECT", "TEXTAREA"].includes(target.tagName))
       ) {
+        return;
+      }
+      // A focused button only owns the keys that press it. Treating a button
+      // like a text field meant that after clicking anything in the toolbar —
+      // which leaves focus on that button — every shortcut was dead until the
+      // user clicked the canvas: press "Orbit", then L, and nothing happened.
+      if (target?.tagName === "BUTTON" && (event.code === "Enter" || event.code === "Space")) {
         return;
       }
 
@@ -236,6 +265,12 @@ export function Viewer({
         }
         case "KeyS":
           setSettingsOpen((open) => !open);
+          setLightingOpen(false);
+          break;
+        case "KeyL":
+          setLightingOpen((open) => !open);
+          setSettingsOpen(false);
+          setRoomsOpen(false);
           break;
         case "KeyM":
           if (rooms.length > 0) setRoomsOpen((open) => !open);
@@ -267,14 +302,30 @@ export function Viewer({
   // -- Panels are mutually exclusive on narrow viewports ------------------
   const openSettings = useCallback(() => {
     setSettingsOpen((open) => {
-      if (!open) setRoomsOpen(false);
+      if (!open) {
+        setRoomsOpen(false);
+        setLightingOpen(false);
+      }
       return !open;
     });
   }, []);
 
   const openRooms = useCallback(() => {
     setRoomsOpen((open) => {
-      if (!open) setSettingsOpen(false);
+      if (!open) {
+        setSettingsOpen(false);
+        setLightingOpen(false);
+      }
+      return !open;
+    });
+  }, []);
+
+  const openLighting = useCallback(() => {
+    setLightingOpen((open) => {
+      if (!open) {
+        setSettingsOpen(false);
+        setRoomsOpen(false);
+      }
       return !open;
     });
   }, []);
@@ -305,7 +356,9 @@ export function Viewer({
         // Both derived from how many objects the model actually has, not from
         // the settings alone — see lib/viewer/quality.ts.
         dpr={renderQuality.dpr as [number, number]}
-        shadows={renderQuality.shadows}
+        // "percentage" is PCF. r3f's plain `true` means PCFSoftShadowMap,
+        // which three r185 deprecated (it logs a warning and uses PCF anyway).
+        shadows={renderQuality.shadows ? "percentage" : false}
         camera={{ fov: 55, near: 0.05, far: 1000, position: [8, 6, 8] }}
         // Only redraw when something changed. An architectural model being
         // looked at rather than walked through is a still image, and rendering
@@ -333,6 +386,7 @@ export function Viewer({
             onLockChange={setPointerLocked}
             onRoomChange={setOccupiedRoom}
             onPose={handlePose}
+            onLightInventory={setLightInventory}
             onFps={IS_DEVELOPMENT && settings.showStats ? setFps : undefined}
           />
         </Suspense>
@@ -377,7 +431,7 @@ export function Viewer({
       </header>
 
       {/* ---- Minimap ----------------------------------------------------- */}
-      {ready && settings.showMinimap && !settingsOpen && (
+      {ready && settings.showMinimap && !settingsOpen && !lightingOpen && (
         <div className="pointer-events-none absolute inset-0 z-10">
           <div className="absolute top-20 right-0">
             <Minimap
@@ -439,6 +493,15 @@ export function Viewer({
         isDevelopment={IS_DEVELOPMENT}
       />
 
+      <LightingPanel
+        open={lightingOpen}
+        onClose={() => setLightingOpen(false)}
+        built={builtLighting}
+        fileSun={fileSun}
+        lampCount={lightInventory?.lamps ?? null}
+        lampBudget={renderQuality.shadowMapSize >= 2048 ? 12 : 6}
+      />
+
       {/* ---- Toolbar ----------------------------------------------------- */}
       <Toolbar
         settings={settings}
@@ -448,6 +511,8 @@ export function Viewer({
         onToggleFullscreen={toggleFullscreen}
         onToggleSettings={openSettings}
         onToggleRooms={openRooms}
+        onToggleLighting={openLighting}
+        lightingOpen={lightingOpen}
         isFullscreen={isFullscreen}
         settingsOpen={settingsOpen}
         roomsOpen={roomsOpen}

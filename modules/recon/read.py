@@ -865,6 +865,18 @@ class _Reader:
 # Entry point
 # ---------------------------------------------------------------------------
 
+def _dwg_version(path: str) -> Optional[str]:
+    """The AutoCAD version tag if ``path`` is really a DWG, whatever its name."""
+    try:
+        with open(path, "rb") as fh:
+            head = fh.read(6)
+    except OSError:
+        return None
+    if head.startswith(b"AC10") and head[4:6].isdigit():
+        return head.decode("ascii")
+    return None
+
+
 def read(path: str, *, user_scale: Optional[float] = None) -> CadDrawing:
     """Read a DXF into a classified, metric, origin-normalised :class:`CadDrawing`.
 
@@ -877,6 +889,16 @@ def read(path: str, *, user_scale: Optional[float] = None) -> CadDrawing:
     t0 = time.perf_counter()
     if not os.path.exists(path):
         raise ReconstructionError("DXF not found: %s" % path, stage="read")
+    dwg = _dwg_version(path)
+    if dwg:
+        # ezdxf would report this as "invalid group code", which tells nobody
+        # that the actual problem is the format. Callers that accept DWG
+        # (main.py, project_api) convert it before reaching here; see
+        # modules/cad/dwg.py.
+        raise ReconstructionError(
+            "the file is a DWG (%s), not a DXF: convert it to DXF first, or "
+            "upload it with a .dwg extension so ArchX3D converts it" % dwg,
+            stage="read", failures=["the file is a DWG, not a DXF"])
     try:
         doc = ezdxf.readfile(path)
         recovered = False
@@ -898,6 +920,28 @@ def read(path: str, *, user_scale: Optional[float] = None) -> CadDrawing:
 
     for e in doc.modelspace():
         reader.entity(e)
+
+    if not reader.prims:
+        # Some drawings — often ones exported from a PDF or a sheet-based
+        # program — carry the plan in a paper-space layout and leave model
+        # space empty. Read the layout with the most entities that yields line
+        # work. Only reached when model space has none at all, so a normal
+        # drawing (whose paper space is title blocks and viewports) is never
+        # read from the sheet instead of the model.
+        layouts = [lay for lay in doc.layouts if not lay.is_modelspace]
+        layouts.sort(key=lambda lay: -len(lay))
+        for layout in layouts:
+            candidate = _Reader(doc)
+            for e in layout:
+                if e.dxftype() != "VIEWPORT":
+                    candidate.entity(e)
+            if candidate.prims:
+                candidate.warnings.extend(reader.warnings)
+                candidate.warnings.append(
+                    "model space is empty; the plan was read from paper-space "
+                    "layout '%s'" % layout.name)
+                reader = candidate
+                break
     t_read = time.perf_counter() - t0
 
     if not reader.prims:

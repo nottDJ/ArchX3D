@@ -13,7 +13,11 @@
         "resolution_y": 540,
         "frames": 120,
         "fps": 24,
-        "engine": "EEVEE"
+        "engine": "EEVEE",
+        "hide_ceiling": true,
+        "view_transform": "Standard",
+        "look": "None",
+        "exposure": 0.0
     },
     "export": {
         "glb": true,
@@ -54,6 +58,7 @@
     },
     "include_uncertain_objects": false,
     "skip_styling": false,
+    "lighting": "auto",
     "generate_ceiling": true,
     "generate_floor": true,
     "evaluation": {

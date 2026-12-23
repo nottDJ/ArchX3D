@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import { jobStreamUrl } from "@/lib/api";
 import {
+  CANCELLED,
   FAILED,
   FIRST_STEP,
   isTerminalStatus,
@@ -148,13 +149,14 @@ export function useJobStream(jobId: string): JobStream {
             ? "success"
             : "info";
 
+      const status = parsed.status;
       setState((prev) => ({
         ...prev,
-        status: parsed.status,
-        // FAILED is off the happy path — keep the step we died on.
-        currentStep:
-          parsed.status === FAILED ? prev.currentStep : parsed.status,
-        error: parsed.status === FAILED ? parsed.message || "Generation failed." : prev.error,
+        status,
+        // FAILED and CANCELLED are off the happy path — keep the step the
+        // job stopped on.
+        currentStep: status === FAILED || status === CANCELLED ? prev.currentStep : status,
+        error: status === FAILED ? parsed.message || "Generation failed." : prev.error,
         logs: withLog(prev.logs, {
           id: nextLogId.current++,
           at: new Date(),

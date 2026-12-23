@@ -228,7 +228,15 @@ export function sync(manifest: ProjectManifest): void {
   const index = records.findIndex((r) => r.id === manifest.project_id);
   if (index === -1) return;
 
-  records[index] = { ...records[index], ...summarise(manifest) };
+  const next = { ...records[index], ...summarise(manifest) };
+  // The name stored with the project is the name, wherever it was typed.
+  if (typeof manifest.name === "string" && manifest.name.trim()) {
+    next.name = manifest.name.trim().slice(0, 80);
+  }
+  // Nothing changed: do not write, or every dashboard load would notify every
+  // subscriber and re-render the list it had just rendered.
+  if (JSON.stringify(next) === JSON.stringify(records[index])) return;
+  records[index] = next;
   write(records);
 }
 
@@ -244,6 +252,56 @@ export function rename(id: string, name: string): void {
   const trimmed = name.trim().slice(0, 80);
   if (!trimmed) return;
   update(id, { name: trimmed });
+}
+
+/**
+ * Rename a project where the name is kept: in its manifest, on disk.
+ *
+ * The local record is updated first so the list changes at once, then the
+ * server is told. If the server cannot be reached the local name stays — the
+ * list still reads as the user left it — and the error is the caller's to
+ * report, because the name will not follow the project to another browser.
+ */
+export async function renameEverywhere(id: string, name: string): Promise<void> {
+  const trimmed = name.trim().slice(0, 80);
+  if (!trimmed) return;
+  update(id, { name: trimmed });
+  const response = await fetch(`${API_BASE_URL}/api/projects/${encodeURIComponent(id)}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name: trimmed }),
+  });
+  if (!response.ok) throw new Error(await failureDetail(response, "Could not rename the project"));
+}
+
+/**
+ * Delete a project for good: its drawing, photos, analysis and model.
+ *
+ * Unlike `forget`, which only hides a project in this browser. The record is
+ * dropped only once the server confirms — a delete that was refused (a build
+ * is running, a file is open) must leave the project visible.
+ */
+export async function deleteEverywhere(id: string): Promise<void> {
+  const response = await fetch(`${API_BASE_URL}/api/projects/${encodeURIComponent(id)}`, {
+    method: "DELETE",
+  });
+  // Already gone is the outcome that was asked for.
+  if (!response.ok && response.status !== 404) {
+    throw new Error(await failureDetail(response, "Could not delete the project"));
+  }
+  const hidden = readHidden();
+  if (hidden.delete(id)) writeHidden(hidden);
+  write(read().filter((record) => record.id !== id));
+}
+
+async function failureDetail(response: Response, fallback: string): Promise<string> {
+  try {
+    const body = (await response.json()) as { detail?: unknown };
+    if (typeof body.detail === "string" && body.detail) return body.detail;
+  } catch {
+    /* fall through */
+  }
+  return `${fallback} (${response.status})`;
 }
 
 export function setPinned(id: string, pinned: boolean): void {

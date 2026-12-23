@@ -121,7 +121,8 @@ export function RoomNavigator({
                 <p className="mt-0.5 font-mono text-[10px] text-tertiary tabular-nums">
                   {room.area_m2.toFixed(1)} m²
                   {room.object_count > 0 && ` · ${room.object_count} objects`}
-                  {room.style && ` · ${room.style}`}
+                  {/* "unknown" is the absence of a style, not one to show. */}
+                  {room.style && room.style !== "unknown" && ` · ${room.style}`}
                 </p>
               </button>
             </li>

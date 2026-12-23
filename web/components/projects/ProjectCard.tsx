@@ -14,14 +14,19 @@
  * rest of the product follows: nothing is shown that was not actually
  * measured or produced.
  *
- * Only "generated" projects are openable
- * ---------------------------------------
- * The wizard (`components/wizard/Wizard.tsx`) does not yet read a project id
- * from the URL to resume an in-progress upload — it only ever starts fresh.
- * So a card for a project earlier than "generated" has nowhere honest to
- * link to; it shows its status and offers rename/pin/remove, but not "Open".
- * Building a resume flow is a real feature, not a card-level fix, and is out
- * of scope here.
+ * Every project opens somewhere
+ * ----------------------------
+ * A generated project opens in the viewer. One that is not finished opens in
+ * the wizard at the step it was left at (`/new?project_id=…`), and one with a
+ * build running opens that build's live progress. The card used to link only
+ * finished projects, so a project left at the review step could be seen here
+ * and never reached again.
+ *
+ * Hide and delete are different things
+ * ------------------------------------
+ * "Hide from list" is a preference of this browser: the folder stays on disk.
+ * "Delete project" asks the server to remove the folder for good, and is only
+ * reflected here once the server has done it.
  */
 
 import Link from "next/link";
@@ -54,7 +59,7 @@ import {
 import type { Project } from "@/hooks/useProjects";
 import { projectViewerUrl } from "@/lib/api";
 import { formatBytes, formatRelative, pluralise } from "@/lib/format";
-import { forget, rename, setPinned, touch } from "@/lib/projects";
+import { deleteEverywhere, forget, renameEverywhere, setPinned, touch } from "@/lib/projects";
 
 export interface ProjectCardProps {
   readonly project: Project;
@@ -67,14 +72,45 @@ export function ProjectCard({ project }: ProjectCardProps) {
   const [renaming, setRenaming] = useState(false);
   const [nameDraft, setNameDraft] = useState(project.name);
   const [confirmRemove, setConfirmRemove] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [deleting, setDeleting] = useState(false);
 
   const ready = project.stage === "generated";
-  const openHref = ready ? projectViewerUrl(project.id) : undefined;
+  const activeJob = project.manifest?.active_job ?? null;
+  const building = activeJob?.kind === "generate";
+  const lastJob = project.manifest?.last_job ?? null;
+  // The most recent attempt failed and nothing has succeeded since.
+  const lastFailed = !activeJob && lastJob?.status === "FAILED";
+
+  // Where the card leads. A missing project leads nowhere.
+  const resumeHref = `/new?project_id=${encodeURIComponent(project.id)}`;
+  const openHref = project.missing
+    ? undefined
+    : building && activeJob
+      ? `/generate?job_id=${encodeURIComponent(activeJob.job_id)}`
+      : ready && !activeJob
+        ? projectViewerUrl(project.id)
+        : resumeHref;
+  const openLabel = building
+    ? "View build progress"
+    : ready && !activeJob
+      ? "Open in 3D"
+      : "Continue";
 
   // "missing" (server no longer has it) outranks the stage-derived status —
   // a project that vanished server-side is not usefully described as "Draft".
-  const status = project.missing ? "failed" : statusFromStage(project.stage);
-  const statusLabel = project.missing ? "Not found" : undefined;
+  const status = project.missing
+    ? "failed"
+    : activeJob
+      ? "running"
+      : statusFromStage(project.stage);
+  const statusLabel = project.missing
+    ? "Not found"
+    : activeJob
+      ? building
+        ? "Building"
+        : "Analysing"
+      : undefined;
 
   const openRename = () => {
     setNameDraft(project.name);
@@ -82,8 +118,14 @@ export function ProjectCard({ project }: ProjectCardProps) {
   };
 
   const commitRename = () => {
-    rename(project.id, nameDraft);
     setRenaming(false);
+    renameEverywhere(project.id, nameDraft).catch((error: unknown) => {
+      toast({
+        tone: "warning",
+        title: "Renamed in this browser only",
+        description: error instanceof Error ? error.message : String(error),
+      });
+    });
   };
 
   const handleOpen = () => {
@@ -92,15 +134,33 @@ export function ProjectCard({ project }: ProjectCardProps) {
     router.push(openHref);
   };
 
+  const handleDelete = async () => {
+    setDeleting(true);
+    try {
+      await deleteEverywhere(project.id);
+      setConfirmDelete(false);
+      toast({ tone: "success", title: "Project deleted" });
+    } catch (error) {
+      setConfirmDelete(false);
+      toast({
+        tone: "danger",
+        title: "The project was not deleted",
+        description: error instanceof Error ? error.message : String(error),
+      });
+    } finally {
+      setDeleting(false);
+    }
+  };
+
   return (
     <Card
       as="li"
       elevation="raised"
-      interactive={ready}
+      interactive={openHref !== undefined}
       className="flex flex-col overflow-hidden p-0"
     >
       {openHref ? (
-        <Link href={openHref} onClick={() => touch(project.id)} aria-label={`Open ${project.name} in the viewer`}>
+        <Link href={openHref} onClick={() => touch(project.id)} aria-label={`${openLabel}: ${project.name}`}>
           <Preview status={status} />
         </Link>
       ) : (
@@ -145,11 +205,21 @@ export function ProjectCard({ project }: ProjectCardProps) {
                 </Button>
               }
             >
-              {ready && (
+              {openHref && (
                 <>
                   <MenuItem icon={<CubeIcon />} onSelect={handleOpen}>
-                    Open in 3D
+                    {openLabel}
                   </MenuItem>
+                  {ready && !activeJob && (
+                    <MenuItem
+                      onSelect={() => {
+                        touch(project.id);
+                        router.push(resumeHref);
+                      }}
+                    >
+                      Edit and rebuild
+                    </MenuItem>
+                  )}
                   <MenuSeparator />
                 </>
               )}
@@ -161,19 +231,27 @@ export function ProjectCard({ project }: ProjectCardProps) {
                 {project.pinned ? "Unpin" : "Pin"}
               </MenuItem>
               <MenuSeparator />
-              <MenuItem
-                destructive
-                icon={<TrashIcon />}
-                onSelect={() => setConfirmRemove(true)}
-              >
-                Remove from list
-              </MenuItem>
+              <MenuItem onSelect={() => setConfirmRemove(true)}>Hide from list</MenuItem>
+              {!project.missing && (
+                <MenuItem
+                  destructive
+                  icon={<TrashIcon />}
+                  onSelect={() => setConfirmDelete(true)}
+                >
+                  Delete project…
+                </MenuItem>
+              )}
             </Menu>
           </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
           <StatusBadge status={status} label={statusLabel} />
+          {lastFailed && (
+            <Badge tone="danger" title={lastJob?.error ?? undefined}>
+              Last {lastJob?.kind === "analyse" ? "analysis" : "build"} failed
+            </Badge>
+          )}
           {project.imageCount ? (
             <Badge tone="neutral" icon={<ImageIcon />}>
               {pluralise(project.imageCount, "photo")}
@@ -226,14 +304,25 @@ export function ProjectCard({ project }: ProjectCardProps) {
       <ConfirmDialog
         open={confirmRemove}
         onOpenChange={setConfirmRemove}
-        title="Remove from list?"
+        title="Hide from list?"
         description="This hides the project from this list. Nothing is deleted: its folder stays on disk, and a direct link still works."
-        confirmLabel="Remove"
+        confirmLabel="Hide"
+        destructive={false}
         onConfirm={() => {
           forget(project.id);
           setConfirmRemove(false);
-          toast({ tone: "info", title: "Removed from list" });
+          toast({ tone: "info", title: "Hidden from the list" });
         }}
+      />
+
+      <ConfirmDialog
+        open={confirmDelete}
+        onOpenChange={setConfirmDelete}
+        title={`Delete “${project.name}”?`}
+        description="This permanently deletes the project's folder from this computer: the uploaded drawing and photographs, the reviewed scene, and the generated model, Blender file and video. It cannot be undone."
+        confirmLabel="Delete project"
+        loading={deleting}
+        onConfirm={handleDelete}
       />
     </Card>
   );

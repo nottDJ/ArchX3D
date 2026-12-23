@@ -317,6 +317,18 @@ def _apply_relations(graph, room, space, objects, relations_created) -> None:
     room_objects = [o for o in graph.objects if o.room_id == room.id]
     relations.apply_relationships(room_objects, relations_created, frame)
 
+    # A companion that could not be put beside its target is taken out again.
+    # With the bed in a corner there is one side for a bedside table, not two;
+    # the second one left standing wherever the solver first tried it is a
+    # bedside table across the room from any bed. Fewer, correctly placed,
+    # reads as a furnished room; the programme's count was an upper bound.
+    stranded = {r.subject for r in relations_created
+                if r.predicate == "beside" and not r.satisfied}
+    if stranded:
+        graph.objects[:] = [o for o in graph.objects if o.id not in stranded]
+        graph.relationships[:] = [r for r in graph.relationships
+                                  if r.subject not in stranded and r.object not in stranded]
+
 
 def _light_room(
     graph, room, space, record, report, catalog, LightSource, Vec3

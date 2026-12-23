@@ -1,13 +1,17 @@
 import type { Metadata } from "next";
+import { Suspense } from "react";
 
 import { Wizard } from "@/components/wizard/Wizard";
 
 /**
- * `/new` — the generation wizard.
+ * `/new` — the generation wizard. `/new?project_id=…` reopens a stored project.
  *
- * Five steps: upload the DXF, add reference images, review what the AI
- * understood, generate, then open the result. The review step exists so the
- * user sees the reconstruction *before* spending render time on it.
+ * Five steps: upload the DXF, optionally add reference images, review what
+ * was reconstructed, generate, then open the result. The review step exists
+ * so the user sees the reconstruction *before* spending render time on it.
+ *
+ * Suspense boundary because the wizard reads `useSearchParams`; without one
+ * the whole route deopts to client-side rendering at build time.
  */
 
 export const metadata: Metadata = {
@@ -16,5 +20,9 @@ export const metadata: Metadata = {
 };
 
 export default function NewProjectPage() {
-  return <Wizard />;
+  return (
+    <Suspense>
+      <Wizard />
+    </Suspense>
+  );
 }

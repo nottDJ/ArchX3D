@@ -33,22 +33,27 @@ FLOORS = {
     "ResPlan": {
         "door_precision": 0.99, "door_recall": 0.85,
         "window_precision": 0.99, "window_recall": 0.94,
-        "room_recall": 0.83, "room_count_accuracy": 0.78,
+        # Raised 2026-11 when rooms the walls bound but do not close began to
+        # be recovered (topology._recover_bounded): measured 0.972 / 0.861.
+        "room_recall": 0.95, "room_count_accuracy": 0.84,
         "footprint_iou_median": 0.97, "unit_accuracy": 1.0,
         "structure_accuracy": 0.94,
     },
     "buildingSMART Community Sample Test Files": {
         "door_precision": 0.96, "door_recall": 0.87,
         "window_precision": 0.97, "window_recall": 0.72,
-        "room_recall": 0.88, "room_count_accuracy": 0.90,
-        "footprint_iou_median": 0.90, "unit_accuracy": 1.0,
+        # Measured 0.947 recall and 0.971 footprint IoU after the same change.
+        "room_recall": 0.92, "room_count_accuracy": 0.90,
+        "footprint_iou_median": 0.95, "unit_accuracy": 1.0,
         "structure_accuracy": 1.0,
     },
     "ResPlan + OpenStreetMap (composed)": {
         "door_precision": 0.98, "door_recall": 0.83,
         "window_precision": 0.99, "window_recall": 0.93,
-        "room_recall": 0.72, "room_count_accuracy": 0.83,
-        "footprint_iou_median": 0.80, "unit_accuracy": 1.0,
+        # Measured 0.922 / 0.906 / 0.984 after the same change (was
+        # 0.756 / 0.866 / 0.850): composed sites lost the most rooms to it.
+        "room_recall": 0.89, "room_count_accuracy": 0.88,
+        "footprint_iou_median": 0.95, "unit_accuracy": 1.0,
         "structure_accuracy": 0.89,
     },
 }

@@ -221,6 +221,36 @@ export interface ViewerSettings {
   readonly environment: EnvironmentPreset;
   readonly exposure: number;
   readonly ambientIntensity: number;
+
+  // -- Lighting (see lib/viewer/lighting.ts) --------------------------------
+  /**
+   * Where the lighting values below came from. `model` follows the lighting
+   * the build was made with (the GLB manifest); a named preset sets every
+   * value at once; `custom` means the user has adjusted something since.
+   */
+  readonly lightingPreset: LightingPresetId;
+  readonly sunEnabled: boolean;
+  /** Compass bearing to the sun, degrees clockwise from the drawing's +Y. */
+  readonly sunAzimuth: number;
+  /** Degrees above the horizon. */
+  readonly sunElevation: number;
+  /** Viewer units; 1.15 was the viewer's fixed sun before lighting controls. */
+  readonly sunIntensity: number;
+  /** Colour temperature in kelvin. */
+  readonly sunTemperature: number;
+  /** Hemisphere sky fill, viewer units. */
+  readonly skyIntensity: number;
+  readonly skyTemperature: number;
+  /** The model's own lamps (point and spot lights from the GLB). */
+  readonly interiorLights: boolean;
+  /** Multiplier on every lamp's modelled intensity. */
+  readonly interiorIntensity: number;
+  /** Re-colour every lamp to `interiorTemperature` instead of its modelled colour. */
+  readonly interiorTint: boolean;
+  readonly interiorTemperature: number;
+  readonly toneMapping: ToneMappingMode;
+  /** A soft light that travels with the camera, for dark interiors. */
+  readonly headlight: boolean;
   readonly theme: ViewerTheme;
   readonly showGrid: boolean;
   readonly showStats: boolean;
@@ -256,6 +286,66 @@ export const ENVIRONMENT_PRESETS: readonly EnvironmentPreset[] = [
   "sunset",
   "warehouse",
 ] as const;
+
+// ---------------------------------------------------------------------------
+// Lighting
+// ---------------------------------------------------------------------------
+
+/** The shared presets (modules/lighting_presets.json), plus `model` and `custom`. */
+export type LightingPresetId =
+  | "model"
+  | "daylight"
+  | "overcast"
+  | "golden_hour"
+  | "evening"
+  | "night"
+  | "studio"
+  | "custom";
+
+export const LIGHTING_PRESET_IDS: readonly LightingPresetId[] = [
+  "model",
+  "daylight",
+  "overcast",
+  "golden_hour",
+  "evening",
+  "night",
+  "studio",
+  "custom",
+] as const;
+
+export type ToneMappingMode = "aces" | "agx" | "neutral" | "linear";
+
+export const TONE_MAPPINGS: readonly ToneMappingMode[] = ["aces", "agx", "neutral", "linear"] as const;
+
+/**
+ * The resolved lighting a build was made with — `lighting_config.resolve` in
+ * Python — as the GLB manifest (1.2+) carries it. Blender units: sun strength
+ * in W/m², sky as world strength, interior power as a multiplier.
+ */
+export interface ManifestLighting {
+  readonly preset: string;
+  readonly based_on?: string;
+  readonly sun: {
+    readonly enabled: boolean;
+    readonly azimuth_deg: number;
+    readonly elevation_deg: number;
+    readonly strength: number;
+    readonly temperature_k: number;
+    readonly softness: number;
+  };
+  readonly sky: { readonly strength: number; readonly temperature_k: number };
+  readonly interior: {
+    readonly enabled: boolean;
+    readonly power_scale: number;
+    readonly temperature_k: number;
+  };
+  readonly viewer: {
+    readonly environment: string;
+    readonly exposure: number;
+    readonly tone_mapping: string;
+    readonly ambient: number;
+  };
+}
 
 // ---------------------------------------------------------------------------
 // Model
@@ -327,6 +417,8 @@ export interface SceneManifest {
   readonly up_axis: "Y" | "Z";
   readonly units: string;
   readonly rooms: readonly RoomInfo[];
+  /** Manifest 1.2+: how the build was lit. `null` for older files. */
+  readonly lighting: ManifestLighting | null;
 }
 
 // ---------------------------------------------------------------------------

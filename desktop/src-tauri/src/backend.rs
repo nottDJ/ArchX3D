@@ -43,7 +43,12 @@ pub struct Backend {
 
 impl Backend {
     /// Start the backend and wait until its health endpoint answers.
-    pub fn start(resource_dir: &Path, data_root: &Path) -> Result<Self, String> {
+    ///
+    /// `blender` is the install `blender::find` chose. It is handed to the
+    /// backend as `ARCHX3D_BLENDER` so the pipeline builds with the same
+    /// Blender the shell reported, instead of searching again and possibly
+    /// disagreeing (or, before this, trying one hard-coded 5.0 path).
+    pub fn start(resource_dir: &Path, data_root: &Path, blender: Option<&Path>) -> Result<Self, String> {
         let exe = resource_dir.join("backend").join("archx3d-backend.exe");
         if !exe.exists() {
             return Err(format!(
@@ -71,6 +76,10 @@ impl Backend {
             .current_dir(data_root)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+
+        if let Some(blender) = blender {
+            command.env("ARCHX3D_BLENDER", blender);
+        }
 
         #[cfg(windows)]
         command.creation_flags(CREATE_NO_WINDOW);

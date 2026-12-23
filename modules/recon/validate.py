@@ -234,6 +234,21 @@ def _check_rooms(b: Level, r: Report) -> None:
         r.error("no rooms were found — the walls do not enclose any space")
         return
 
+    # Rooms closed across a break in the walls (topology._recover_bounded).
+    # Kept, because the walls plainly surround them — and said out loud,
+    # because the drawing shows no wall or opening where they were closed.
+    opened = sorted((room for room in b.rooms if room.open_length >= 0.3),
+                    key=lambda room: -room.open_length)
+    r.checks["rooms_closed_across_a_break"] = len(opened)
+    if opened:
+        listed = ", ".join(
+            "%s (%.0f m2, %.1f m open)" % (room.label or room.id, room.area, room.open_length)
+            for room in opened[:4])
+        r.warn("%d room(s) are surrounded by walls that have a break in them, and were "
+               "closed across it: %s%s. The drawing shows no wall or opening there — "
+               "check it if a wall is missing"
+               % (len(opened), listed, " ..." if len(opened) > 4 else ""))
+
     try:
         from shapely.geometry import Polygon
     except Exception:

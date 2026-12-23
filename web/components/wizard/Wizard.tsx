@@ -27,9 +27,22 @@
  * **Projects register locally as soon as they exist**, so the dashboard can
  * find them. Previously a created project was reachable only through the tab
  * that made it.
+ *
+ * **A project can be reopened.** `/new?project_id=…` resumes a stored project
+ * at the furthest step its saved state supports — or at the progress of the
+ * job it is running right now. Before, the wizard only ever started fresh, so
+ * a project left at the review step could be seen on the dashboard and never
+ * opened again.
+ *
+ * **A job that stops says so, and offers the way on.** A failed analysis used
+ * to simply vanish (its progress card was only drawn while running), and a
+ * failed build left a red card with no button on it. Both now show what went
+ * wrong and the actions that recover: try again, go back to the review, or
+ * cancel while it is still running.
  */
 
 import Link from "next/link";
+import { useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { DropZone } from "./DropZone";
@@ -59,15 +72,19 @@ import {
   WalkIcon,
   WarningIcon,
 } from "@/components/ui/icons";
-import { projectViewerUrl } from "@/lib/api";
+import { fetchApiKeyStatus, projectViewerUrl } from "@/lib/api";
 import { formatBytes, formatDuration, pluralise } from "@/lib/format";
 import { register, touch } from "@/lib/projects";
 import {
   isJobFinished,
+  jobProgress,
+  jobStages,
+  resumeStep,
   wizardApi,
   WizardApiError,
   WIZARD_STEP_META,
   type JobState,
+  type ProjectDetail,
   type ProjectManifest,
   type ReviewEdits,
   type ReviewPayload,
@@ -94,6 +111,79 @@ export function Wizard() {
 
   const { toast } = useToast();
   const projectId = manifest?.project_id ?? null;
+
+  /** The finished project as the server describes it: folder and files. */
+  const [detail, setDetail] = useState<ProjectDetail | null>(null);
+  /** Whether a Gemini key is configured; `null` until the server has said. */
+  const [aiKeyConfigured, setAiKeyConfigured] = useState<boolean | null>(null);
+  /** The user's choice for this run. Photographs are only uploaded if true. */
+  const [useAi, setUseAi] = useState(true);
+  const [cancelling, setCancelling] = useState(false);
+
+  // ---- Resume a stored project ------------------------------------------
+  //
+  // `/new?project_id=…`. Read once per id: after that the wizard's own state
+  // is the truth, and re-reading the URL would yank the user back a step.
+  const searchParams = useSearchParams();
+  const resumeId = (searchParams.get("project_id") ?? "").trim();
+  const [resuming, setResuming] = useState(resumeId !== "");
+  const resumed = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (!resumeId || resumed.current === resumeId) return;
+    resumed.current = resumeId;
+    let cancelled = false;
+    setResuming(true);
+
+    (async () => {
+      try {
+        const project = await wizardApi.project(resumeId);
+        if (cancelled) return;
+        const target = resumeStep(project);
+        // The review needs its payload before the step can render.
+        const payload = target === "review" ? await wizardApi.review(resumeId) : null;
+        if (cancelled) return;
+        setManifest(project);
+        register(project);
+        setReview(payload);
+        setJob(project.active_job);
+        setDetail(project);
+        setStep(target);
+      } catch (exc) {
+        if (!cancelled) {
+          setProblem({
+            tone: "danger",
+            title: "Could not open that project",
+            detail:
+              (exc instanceof Error ? exc.message : String(exc)) +
+              " You can start a new one below.",
+          });
+        }
+      } finally {
+        if (!cancelled) setResuming(false);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [resumeId]);
+
+  // Whether AI analysis is even possible, so the images step can say what
+  // will happen to the photographs before the user commits to it.
+  useEffect(() => {
+    let cancelled = false;
+    fetchApiKeyStatus()
+      .then((status) => {
+        if (!cancelled) setAiKeyConfigured(status.configured);
+      })
+      .catch(() => {
+        // Unknown: the server decides at analysis time and reports what it did.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   // ---- Job polling -------------------------------------------------------
   const pollTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -155,11 +245,31 @@ export function Wizard() {
   }, [projectId, job?.kind, job?.status]);
 
   useEffect(() => {
-    if (job?.kind === "generate" && job.status === "COMPLETED") {
-      setStep("walkthrough");
-      if (projectId) touch(projectId);
-    }
+    if (job?.kind !== "generate" || job.status !== "COMPLETED" || !projectId) return;
+    setStep("walkthrough");
+    touch(projectId);
+    // What was actually produced, and where it was saved.
+    let cancelled = false;
+    wizardApi
+      .project(projectId)
+      .then((project) => {
+        if (cancelled) return;
+        setDetail(project);
+        setManifest(project);
+        register(project);
+      })
+      .catch(() => {
+        // The result step still works from the manifest it already has.
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [job?.kind, job?.status, projectId]);
+
+  // A cancel request has been answered once the job reaches any final state.
+  useEffect(() => {
+    if (job && isJobFinished(job.status)) setCancelling(false);
+  }, [job]);
 
   // ---- Actions -----------------------------------------------------------
 
@@ -222,10 +332,39 @@ export function Wizard() {
   const handleAnalyse = () =>
     run(async () => {
       if (!projectId) return null;
-      const started = await wizardApi.analyse(projectId);
+      const started = await wizardApi.analyse(projectId, { use_ai: useAi });
       setJob(started);
       return started;
     }, "Could not start the analysis");
+
+  /** Stop the running job. The server leaves the project as it was. */
+  const handleCancel = async () => {
+    if (!job || isJobFinished(job.status)) return;
+    setCancelling(true);
+    try {
+      // The answer is the job as it is now; polling reports CANCELLED once
+      // its processes have actually gone.
+      await wizardApi.cancelJob(job.job_id);
+    } catch (exc) {
+      setCancelling(false);
+      setProblem({
+        tone: "danger",
+        title: "Could not cancel",
+        detail: exc instanceof Error ? exc.message : String(exc),
+      });
+    }
+  };
+
+  /** Leave a stopped build and return to the scene it was built from. */
+  const handleBackToReview = () =>
+    run(async () => {
+      if (!projectId) return null;
+      const payload = await wizardApi.review(projectId);
+      setReview(payload);
+      setJob(null);
+      setStep("review");
+      return payload;
+    }, "Could not reopen the review");
 
   const handleApplyEdits = async (edits: ReviewEdits) => {
     await run(async () => {
@@ -254,10 +393,19 @@ export function Wizard() {
     }, "Could not apply your changes");
   };
 
-  const handleGenerate = () =>
+  /** The options of the last build, so "Try again" repeats the same request. */
+  const lastBuild = useRef<{ lighting: string; video: boolean } | null>(null);
+
+  const handleGenerate = (options: { lighting: string; video: boolean }) =>
     run(async () => {
       if (!projectId) return null;
-      const started = await wizardApi.generate(projectId);
+      lastBuild.current = options;
+      const started = await wizardApi.generate(projectId, {
+        lighting: options.lighting,
+        // The walkthrough video is a full render of every frame; it is only
+        // made when asked for.
+        skip_render: !options.video,
+      });
       setJob(started);
       setStep("generate");
       return started;
@@ -269,10 +417,10 @@ export function Wizard() {
 
   return (
     <AppShell
-      title="New generation"
+      title={manifest?.name ?? "New generation"}
       breadcrumbs={[
         { label: "Projects", href: "/projects" },
-        { label: manifest ? "New generation" : "New generation" },
+        { label: manifest?.name ?? "New generation" },
       ]}
       description="Turn a DXF floor plan and reference imagery into an explorable 3D model."
       width={step === "review" ? "wide" : "default"}
@@ -290,7 +438,14 @@ export function Wizard() {
           </Alert>
         )}
 
-        {step === "plan" && <PlanStep busy={busy} onFiles={handleDxf} />}
+        {resuming && (
+          <p className="flex items-center justify-center gap-2 py-10 text-xs text-tertiary">
+            <Spinner size="sm" label="Opening project" />
+            Opening the project…
+          </p>
+        )}
+
+        {!resuming && step === "plan" && <PlanStep busy={busy} onFiles={handleDxf} />}
 
         {step === "images" && manifest && (
           <>
@@ -303,12 +458,24 @@ export function Wizard() {
               onRemove={handleRemoveImage}
               onContinue={handleAnalyse}
               analysing={job?.kind === "analyse" && !isJobFinished(job.status)}
+              aiKeyConfigured={aiKeyConfigured}
+              useAi={useAi}
+              onUseAi={setUseAi}
             />
-            {job?.kind === "analyse" && !isJobFinished(job.status) && (
+            {/* Drawn while running *and* after it stops short: a failed or
+                cancelled analysis must stay on screen with its reason. */}
+            {job?.kind === "analyse" && job.status !== "READY_FOR_REVIEW" && (
               <JobProgress
                 job={job}
                 title="Analysing your project"
-                hint="Reading the plan and interpreting the reference imagery."
+                hint="Reading the plan and furnishing its rooms."
+                cancelling={cancelling}
+                onCancel={handleCancel}
+                actions={
+                  <Button variant="primary" size="sm" onClick={handleAnalyse} loading={busy}>
+                    Try again
+                  </Button>
+                }
               />
             )}
           </>
@@ -329,11 +496,41 @@ export function Wizard() {
             job={job}
             title="Building the 3D scene"
             hint="Extruding geometry, applying materials and lighting, exporting the model."
+            cancelling={cancelling}
+            onCancel={handleCancel}
+            actions={
+              <>
+                {lastBuild.current && (
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    loading={busy}
+                    onClick={() => lastBuild.current && handleGenerate(lastBuild.current)}
+                  >
+                    Try again
+                  </Button>
+                )}
+                <Button variant="secondary" size="sm" onClick={handleBackToReview} disabled={busy}>
+                  Back to review
+                </Button>
+                {projectId && job.status === "FAILED" && (
+                  <Button asChild variant="ghost" size="sm">
+                    <a href={wizardApi.fileUrl(projectId, "build.log")} target="_blank" rel="noreferrer">
+                      Open the build log
+                    </a>
+                  </Button>
+                )}
+              </>
+            }
           />
         )}
 
         {step === "walkthrough" && manifest && (
-          <WalkthroughStep manifest={manifest} />
+          <WalkthroughStep
+            manifest={manifest}
+            detail={detail}
+            onBackToReview={handleBackToReview}
+          />
         )}
 
         {/* Position in the flow, for orientation on a long page. */}
@@ -447,10 +644,13 @@ function PlanStep({
       </Alert>
 
       <DropZone
-        accept=".dxf"
+        accept=".dxf,.dwg"
         disabled={busy}
-        title="Upload your DXF floor plan"
-        hint="A single .dxf file, up to 120 MB"
+        title="Upload your floor plan"
+        // DWG is converted to DXF on this machine by the ODA File Converter or
+        // LibreDWG when one is installed; without one the upload is refused
+        // with instructions (see modules/cad/dwg.py).
+        hint="A single .dxf file, or .dwg if a DWG converter is installed. Up to 120 MB"
         onFiles={onFiles}
       />
 
@@ -477,6 +677,9 @@ function ImagesStep({
   onRemove,
   onContinue,
   analysing,
+  aiKeyConfigured,
+  useAi,
+  onUseAi,
 }: {
   manifest: ProjectManifest;
   projectId: string;
@@ -486,9 +689,15 @@ function ImagesStep({
   onRemove: (filename: string) => void;
   onContinue: () => void;
   analysing: boolean;
+  /** `null` while unknown; the server then decides and reports what it did. */
+  aiKeyConfigured: boolean | null;
+  useAi: boolean;
+  onUseAi: (value: boolean) => void;
 }) {
   const images = manifest.images ?? [];
   const hasImages = images.length > 0;
+  // Photographs leave this computer only when all of these hold.
+  const willUpload = hasImages && useAi && aiKeyConfigured !== false;
 
   return (
     <div className="space-y-4">
@@ -567,16 +776,47 @@ function ImagesStep({
       ) : (
         <EmptyState
           icon={<ImageIcon />}
-          title="No reference images"
-          description="Without photographs the model is built as an unfurnished architectural shell — correct geometry, no furniture or materials."
+          title="No reference images — and none are needed"
+          description="The model is built from the drawing alone, on this computer: walls, rooms, doors and windows, with each room furnished from its drawn type. No AI, no account and no internet connection are used."
         />
+      )}
+
+      {hasImages && (
+        <Alert
+          tone={willUpload ? "warning" : "info"}
+          title={
+            willUpload
+              ? `Analysing will send ${pluralise(images.length, "photograph")} to Google Gemini`
+              : "These photographs will stay on this computer"
+          }
+        >
+          <p>
+            {willUpload
+              ? "The photographs are uploaded to Google's Gemini API, using your API key, to read furniture, materials and lighting from them. Your drawing is not uploaded, and the walls never come from a photograph."
+              : aiKeyConfigured === false && useAi
+                ? "No Gemini API key is saved, so nothing can be uploaded. Rooms will be furnished from the drawing instead. Add a key in Settings if you want the photographs analysed."
+                : "AI analysis is off for this run. Rooms will be furnished from the drawing, with no network use."}
+          </p>
+          {aiKeyConfigured !== false && (
+            <label className="mt-2 flex cursor-pointer items-center gap-2 text-xs text-secondary">
+              <input
+                type="checkbox"
+                checked={useAi}
+                disabled={busy || analysing}
+                onChange={(event) => onUseAi(event.target.checked)}
+                className="size-3.5 accent-[--color-accent-solid]"
+              />
+              Use AI to analyse these photographs
+            </label>
+          )}
+        </Alert>
       )}
 
       <div className="flex flex-wrap items-center justify-between gap-3 border-t border-line-subtle pt-4">
         <p className="text-xs text-tertiary">
           {hasImages
             ? `${pluralise(images.length, "image")} attached.`
-            : "You can add images later by starting again."}
+            : "Reference images are optional."}
         </p>
 
         <Button
@@ -585,7 +825,7 @@ function ImagesStep({
           loading={busy || analysing}
           iconTrailing={<ArrowRightIcon />}
         >
-          {hasImages ? "Analyse images" : "Continue without images"}
+          {willUpload ? "Analyse images" : hasImages ? "Continue offline" : "Continue without images"}
         </Button>
       </div>
     </div>
@@ -609,12 +849,23 @@ function JobProgress({
   job,
   title,
   hint,
+  cancelling = false,
+  onCancel,
+  actions,
 }: {
   job: JobState;
   title: string;
   hint?: string;
+  /** A cancel request has been sent and the job has not yet stopped. */
+  cancelling?: boolean;
+  onCancel?: () => void;
+  /** What the user can do once the job has stopped without finishing. */
+  actions?: React.ReactNode;
 }) {
   const failed = job.status === "FAILED";
+  const cancelled = job.status === "CANCELLED";
+  const stopped = failed || cancelled;
+  const stages = jobStages(job);
   const logRef = useRef<HTMLDivElement>(null);
 
   // Follow the tail as events arrive.
@@ -631,28 +882,85 @@ function JobProgress({
             "flex size-8 shrink-0 items-center justify-center rounded-md border [&_svg]:size-4",
             failed
               ? "border-danger-border bg-danger-surface text-danger-text"
-              : "border-accent-border bg-accent-surface text-accent-text",
+              : cancelled
+                ? "border-line bg-sunken text-tertiary"
+                : "border-accent-border bg-accent-surface text-accent-text",
           )}
         >
-          {failed ? <WarningIcon /> : <Spinner />}
+          {stopped ? <WarningIcon /> : <Spinner />}
         </span>
 
         <div className="min-w-0 flex-1">
           <div className="flex items-baseline justify-between gap-3">
             <h2 className="truncate text-sm font-semibold text-primary">
-              {failed ? "Generation failed" : title}
+              {failed
+                ? job.kind === "analyse"
+                  ? "Analysis failed"
+                  : "Generation failed"
+                : cancelled
+                  ? "Cancelled"
+                  : title}
             </h2>
             <span className="shrink-0 font-mono text-xs text-tertiary">
               {formatDuration(job.elapsed_s)}
             </span>
           </div>
 
-          <p className="mt-0.5 truncate text-xs text-tertiary">
-            {job.message || hint}
+          <p className={cn("mt-0.5 text-xs text-tertiary", !stopped && "truncate")}>
+            {cancelling && !stopped
+              ? "Stopping…"
+              : failed
+                ? "Nothing in the project was changed."
+                : job.message || hint}
           </p>
 
-          {!failed && (
-            <Progress value={null} className="mt-3" />
+          {/* The stages, so the bar says how far along this is and what is
+              left — not only that something is happening. */}
+          <ol className="mt-3 flex flex-wrap gap-x-4 gap-y-1" aria-label="Stages">
+            {stages.map((stage) => (
+              <li
+                key={stage.status}
+                aria-current={stage.state === "active" ? "step" : undefined}
+                className={cn(
+                  "flex items-center gap-1.5 text-2xs",
+                  stage.state === "done" && "text-secondary",
+                  stage.state === "active" &&
+                    (failed ? "font-medium text-danger-text" : "font-medium text-primary"),
+                  stage.state === "todo" && "text-disabled",
+                )}
+              >
+                <span
+                  aria-hidden
+                  className={cn(
+                    "flex size-3.5 items-center justify-center rounded-full border [&_svg]:size-2.5",
+                    stage.state === "done" && "border-accent-solid bg-accent-solid text-on-solid",
+                    stage.state === "active" &&
+                      (failed ? "border-danger-border" : "border-accent-solid"),
+                    stage.state === "todo" && "border-line",
+                  )}
+                >
+                  {stage.state === "done" && <CheckIcon />}
+                </span>
+                {stage.label}
+              </li>
+            ))}
+          </ol>
+
+          {!stopped && (
+            <div className="mt-3 flex items-center gap-3">
+              <Progress value={jobProgress(job)} className="flex-1" />
+              {onCancel && (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={onCancel}
+                  loading={cancelling}
+                  disabled={cancelling}
+                >
+                  Cancel
+                </Button>
+              )}
+            </div>
           )}
         </div>
       </div>
@@ -663,6 +971,10 @@ function JobProgress({
             {job.error}
           </Alert>
         </div>
+      )}
+
+      {stopped && actions && (
+        <div className="flex flex-wrap items-center gap-2 px-4 pb-4">{actions}</div>
       )}
 
       <details className="border-t border-line-subtle">
@@ -705,8 +1017,20 @@ function JobProgress({
 /* Step 5 — result                                                            */
 /* -------------------------------------------------------------------------- */
 
-function WalkthroughStep({ manifest }: { manifest: ProjectManifest }) {
+function WalkthroughStep({
+  manifest,
+  detail,
+  onBackToReview,
+}: {
+  manifest: ProjectManifest;
+  /** Where the files were saved and which were produced, once known. */
+  detail: ProjectDetail | null;
+  onBackToReview: () => void;
+}) {
   const projectId = manifest.project_id;
+  const files = detail?.files ?? [];
+  const has = (name: string) => files.some((file) => file.name === name);
+  const size = (name: string) => formatBytes(files.find((file) => file.name === name)?.bytes);
 
   return (
     <div className="space-y-4">
@@ -739,10 +1063,41 @@ function WalkthroughStep({ manifest }: { manifest: ProjectManifest }) {
 
             <Button asChild variant="secondary" size="lg" icon={<DownloadIcon />}>
               <a href={wizardApi.modelUrl(projectId)} download>
-                Download GLB
+                Download GLB{has("model.glb") ? ` (${size("model.glb")})` : ""}
               </a>
             </Button>
+
+            {has("scene.blend") && (
+              <Button asChild variant="ghost" size="lg" icon={<DownloadIcon />}>
+                <a href={wizardApi.fileUrl(projectId, "scene.blend")} download>
+                  Blender scene ({size("scene.blend")})
+                </a>
+              </Button>
+            )}
           </div>
+
+          {has("walkthrough.mp4") && (
+            <div className="mt-4">
+              <p className="mb-1.5 text-xs font-medium text-secondary">Walkthrough video</p>
+              {/* eslint-disable-next-line jsx-a11y/media-has-caption */}
+              <video
+                controls
+                preload="metadata"
+                src={wizardApi.fileUrl(projectId, "walkthrough.mp4")}
+                className="w-full max-w-xl rounded-lg border border-line-subtle bg-sunken"
+              />
+            </div>
+          )}
+
+          {detail?.location && (
+            <p className="mt-4 text-xs text-tertiary">
+              Saved on this computer in{" "}
+              <code className="rounded-xs bg-sunken px-1 py-0.5 font-mono text-2xs break-all text-secondary select-all">
+                {detail.location}
+              </code>
+              , in its <span className="font-mono">output</span> folder.
+            </p>
+          )}
 
           <ul className="mt-5 grid gap-3 sm:grid-cols-3">
             {[
@@ -762,11 +1117,19 @@ function WalkthroughStep({ manifest }: { manifest: ProjectManifest }) {
       </Card>
 
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <Button asChild variant="ghost" size="sm">
-          <Link href="/projects">All projects</Link>
-        </Button>
+        <div className="flex flex-wrap items-center gap-1.5">
+          <Button asChild variant="ghost" size="sm">
+            <Link href="/projects">All projects</Link>
+          </Button>
+          <Button variant="ghost" size="sm" onClick={onBackToReview}>
+            Edit and rebuild
+          </Button>
+        </div>
         <Button asChild variant="secondary" size="sm" icon={<SparkIcon />}>
-          <Link href="/new">Start another</Link>
+          {/* A plain anchor: the wizard must start from nothing, and a
+              client-side navigation to the route it is already on would keep
+              this project's state. */}
+          <a href="/new/">Start another</a>
         </Button>
       </div>
     </div>

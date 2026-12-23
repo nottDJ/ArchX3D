@@ -9,7 +9,8 @@
  * ------------------------------------------------
  * The toolbar holds what a user touches repeatedly in a session — mode, roof,
  * view, screenshot. This panel holds what they set once and forget: walking
- * speed, eye height, mouse sensitivity, environment, exposure.
+ * speed, eye height, mouse sensitivity. Lighting has its own panel
+ * (`LightingPanel`), because it is adjusted while looking, not once.
  *
  * The distinction matters because the toolbar is always visible and every
  * control added to it costs the model screen space. A setting that is adjusted
@@ -27,8 +28,8 @@ import { useCallback } from "react";
 
 import { useViewerSettings } from "@/hooks/useViewerSettings";
 import { SETTING_BOUNDS, type NumericSetting } from "@/lib/viewer/settings";
-import type { EnvironmentPreset, ModelStats, ViewerSettings } from "@/types/viewer";
-import { ENVIRONMENT_PRESETS } from "@/types/viewer";
+import type { ModelStats, ViewerSettings } from "@/types/viewer";
+import { Section, Slider, Toggle } from "./controls";
 import { CloseIcon } from "./icons";
 
 export interface SettingsPanelProps {
@@ -125,35 +126,10 @@ export function SettingsPanel({
 
         {/* ---- Appearance ------------------------------------------------ */}
         <Section title="Appearance">
-          <Field label="Environment" hint="Drives reflections, not the background">
-            <select
-              value={settings.environment}
-              onChange={(event) =>
-                update({ environment: event.target.value as EnvironmentPreset })
-              }
-              className="h-8 w-full cursor-pointer rounded-lg border border-line bg-surface px-2.5 text-[13px] text-primary focus-visible:ring-2 focus-visible:ring-focus focus-visible:outline-none"
-            >
-              {ENVIRONMENT_PRESETS.map((preset) => (
-                <option key={preset} value={preset} className="bg-raised">
-                  {preset[0].toUpperCase() + preset.slice(1)}
-                </option>
-              ))}
-            </select>
-          </Field>
-          <Slider
-            label="Exposure"
-            value={settings.exposure}
-            unit=""
-            bounds={SETTING_BOUNDS.exposure}
-            onChange={setNumber("exposure")}
-          />
-          <Slider
-            label="Ambient light"
-            value={settings.ambientIntensity}
-            unit=""
-            bounds={SETTING_BOUNDS.ambientIntensity}
-            onChange={setNumber("ambientIntensity")}
-          />
+          <p className="text-[11px] leading-relaxed text-tertiary">
+            Sun, sky, lamps, environment and exposure are under{" "}
+            <span className="text-secondary">Lighting</span> (the sun button, or L).
+          </p>
           <Toggle
             label="Shadows"
             checked={settings.shadows}
@@ -236,115 +212,6 @@ export function SettingsPanel({
 }
 
 // ---------------------------------------------------------------------------
-
-function Section({ title, children }: { title: string; children: React.ReactNode }) {
-  return (
-    <section>
-      <h3 className="mb-3 font-mono text-[10px] tracking-widest text-tertiary uppercase">
-        {title}
-      </h3>
-      <div className="space-y-4">{children}</div>
-    </section>
-  );
-}
-
-function Field({
-  label,
-  hint,
-  children,
-}: {
-  label: string;
-  hint?: string;
-  children: React.ReactNode;
-}) {
-  return (
-    <div>
-      <label className="mb-1.5 block text-[13px] text-secondary">{label}</label>
-      {children}
-      {hint && <p className="mt-1 text-[11px] leading-relaxed text-tertiary">{hint}</p>}
-    </div>
-  );
-}
-
-function Slider({
-  label,
-  value,
-  unit,
-  bounds,
-  onChange,
-  hint,
-  format,
-}: {
-  label: string;
-  value: number;
-  unit: string;
-  bounds: { min: number; max: number; step: number };
-  onChange: (event: React.ChangeEvent<HTMLInputElement>) => void;
-  hint?: string;
-  format?: (value: number) => string;
-}) {
-  return (
-    <div>
-      <div className="mb-1.5 flex items-baseline justify-between gap-2">
-        <label className="text-[13px] text-secondary">{label}</label>
-        <span className="font-mono text-[11px] text-tertiary tabular-nums">
-          {format ? format(value) : value.toFixed(2)}
-          {unit && ` ${unit}`}
-        </span>
-      </div>
-      <input
-        type="range"
-        min={bounds.min}
-        max={bounds.max}
-        step={bounds.step}
-        value={value}
-        onChange={onChange}
-        aria-label={label}
-        className="h-1 w-full cursor-pointer appearance-none rounded-full bg-white/[0.09] accent-[--accent-solid] focus-visible:ring-2 focus-visible:ring-focus focus-visible:outline-none"
-      />
-      {hint && <p className="mt-1 text-[11px] leading-relaxed text-tertiary">{hint}</p>}
-    </div>
-  );
-}
-
-function Toggle({
-  label,
-  checked,
-  onChange,
-  hint,
-  disabled,
-}: {
-  label: string;
-  checked: boolean;
-  onChange: () => void;
-  hint?: string;
-  disabled?: boolean;
-}) {
-  return (
-    <div>
-      <label
-        className={[
-          "flex items-center justify-between gap-3",
-          disabled ? "cursor-not-allowed opacity-45" : "cursor-pointer",
-        ].join(" ")}
-      >
-        <span className="text-[13px] text-secondary">{label}</span>
-        <span className="relative inline-flex shrink-0">
-          <input
-            type="checkbox"
-            checked={checked}
-            disabled={disabled}
-            onChange={onChange}
-            className="peer sr-only"
-          />
-          <span className="block h-5 w-9 rounded-full bg-white/[0.12] transition-colors peer-checked:bg-accent-solid peer-focus-visible:ring-2 peer-focus-visible:ring-focus" />
-          <span className="pointer-events-none absolute top-0.5 left-0.5 block h-4 w-4 rounded-full bg-white transition-transform peer-checked:translate-x-4" />
-        </span>
-      </label>
-      {hint && <p className="mt-1 text-[11px] leading-relaxed text-tertiary">{hint}</p>}
-    </div>
-  );
-}
 
 function Stat({
   label,

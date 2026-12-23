@@ -179,6 +179,9 @@ def apply_relationships(
     """
     index = {obj.id: obj for obj in objects}
     applied: Dict[str, int] = {}
+    # Where earlier subjects were put beside each target, so the next one
+    # takes the other side instead of the same spot.
+    beside: Dict[str, List[Tuple[float, float]]] = {}
 
     # Group "surrounds" so all chairs around one table are solved together.
     surrounds: Dict[str, List[Relationship]] = {}
@@ -202,7 +205,14 @@ def apply_relationships(
             if target is None:
                 continue
 
-            if _apply_one(predicate, subject, target, room):
+            if predicate == "beside":
+                taken = beside.setdefault(target.id, [])
+                done = _put_beside(subject, target, room, avoid=taken)
+                if done:
+                    taken.append((subject.position.x, subject.position.y))
+            else:
+                done = _apply_one(predicate, subject, target, room)
+            if done:
                 relation.satisfied = True
                 applied[predicate] = applied.get(predicate, 0) + 1
 
@@ -330,24 +340,59 @@ def _put_on(subject: SceneObject, target: SceneObject, room: RoomFrame) -> bool:
     return True
 
 
-def _put_beside(subject: SceneObject, target: SceneObject, room: RoomFrame) -> bool:
-    """Place the subject alongside the target, sharing its orientation."""
+def _put_beside(subject: SceneObject, target: SceneObject, room: RoomFrame,
+                avoid: Sequence[Tuple[float, float]] = ()) -> bool:
+    """Place the subject alongside the target, sharing its orientation.
+
+    ``avoid`` holds where other subjects have already been put beside the same
+    target. Each subject used to choose its side alone — the one nearer its
+    own starting guess — so two bedside tables that both started on the same
+    side of a bed were both put there, one inside the other, in every bedroom.
+
+    The subject is also lined up with the target's *back*, not its middle:
+    a bedside table stands at the head of the bed, against the same wall, not
+    halfway down the mattress.
+    """
     theta = math.radians(target.rotation_z)
-    # Local +X runs along the target's width.
+    # Local +X runs along the target's width; its front points along local +Y
+    # (rotation is measured from +Y), so its back is local -Y.
     axis = (math.cos(theta), math.sin(theta))
+    back = (math.sin(theta), -math.cos(theta))
     offset = target.dimensions.width / 2.0 + subject.dimensions.width / 2.0 + BESIDE_GAP
+    setback = max(0.0, (target.dimensions.depth - subject.dimensions.depth) / 2.0)
+    head = (target.position.x + back[0] * setback, target.position.y + back[1] * setback)
 
     candidates = [
-        (target.position.x + axis[0] * offset, target.position.y + axis[1] * offset),
-        (target.position.x - axis[0] * offset, target.position.y - axis[1] * offset),
+        (head[0] + axis[0] * offset, head[1] + axis[1] * offset),
+        (head[0] - axis[0] * offset, head[1] - axis[1] * offset),
     ]
-    # Prefer the side that stays inside the room; fall back to whichever is
+    # A side somebody already stands on is not a candidate while the other is
+    # free. Then prefer the side that stays inside the room; then whichever is
     # closer to the subject's grounded guess.
-    inside = [c for c in candidates if room.contains(c)]
-    pool = inside or candidates
+    reach = max(subject.dimensions.width, subject.dimensions.depth) * 0.75
+    margin = max(subject.dimensions.width, subject.dimensions.depth) / 2.0
+
+    def fits(c: Tuple[float, float]) -> bool:
+        # There is room for it there: keeping it clear of the walls does not
+        # push it back toward — and so into — the thing it stands beside.
+        return room.contains(c) and math.dist(room.clamp_inside(c, margin=margin), c) <= 0.06
+
+    free = [c for c in candidates
+            if all(math.dist(c, taken) > reach for taken in avoid)]
+    pool = [c for c in free if fits(c)]
+    if not pool:
+        if avoid or not candidates:
+            # The only side left is against a wall or already taken. The
+            # subject stays where the layout solver put it — a valid place in
+            # the room — rather than being forced into the bed or its twin.
+            return False
+        # A lone companion with a wall on both sides keeps the old behaviour:
+        # the better side, pulled clear of the wall.
+        inside = [c for c in candidates if room.contains(c)]
+        pool = inside or candidates
     chosen = min(pool, key=lambda c: math.dist(c, (subject.position.x, subject.position.y)))
 
-    chosen = room.clamp_inside(chosen, margin=max(subject.dimensions.width, subject.dimensions.depth) / 2.0)
+    chosen = room.clamp_inside(chosen, margin=margin)
     subject.position = Vec3(chosen[0], chosen[1], subject.position.z)
     subject.rotation_z = target.rotation_z
     return True
