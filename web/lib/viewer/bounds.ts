@@ -112,7 +112,7 @@ export interface FitOptions {
   readonly direction?: Vec3;
 }
 
-const DEFAULT_DIRECTION: Vec3 = normalise([1, 0.55, 1]);
+const DEFAULT_DIRECTION: Vec3 = normalise([1, 0.95, 1]);
 
 function normalise(v: Vec3): Vec3 {
   const length = Math.hypot(v[0], v[1], v[2]);
@@ -123,14 +123,15 @@ function normalise(v: Vec3): Vec3 {
 /**
  * Place the camera so the whole box fits the frame.
  *
- * Fits on both axes and takes the larger distance, because fitting only on
- * height crops a wide building at the sides — which is the common case for a
- * floor plan, since buildings are much wider than they are tall.
+ * Solved per corner, with perspective: a corner nearer the camera takes up
+ * more of the frame than its size alone suggests. Fitting the box's extent as
+ * if it all stood at the target's depth ran the near corner of a long building
+ * off the bottom of the screen.
  */
 export function fitCameraToBox(box: Box, options: FitOptions = {}): FitResult {
   const fov = options.fov ?? 50;
   const aspect = options.aspect ?? 16 / 9;
-  const padding = options.padding ?? 1.25;
+  const padding = options.padding ?? 1.22;
   const direction = options.direction ? normalise(options.direction) : DEFAULT_DIRECTION;
 
   const safe: Box = isDegenerateBox(box)
@@ -138,18 +139,34 @@ export function fitCameraToBox(box: Box, options: FitOptions = {}): FitResult {
     : box;
 
   const target = boxCenter(safe);
-  const [width, height, depth] = boxSize(safe);
 
   const vFov = (fov * Math.PI) / 180;
   const hFov = 2 * Math.atan(Math.tan(vFov / 2) * aspect);
 
-  // The horizontal extent depends on where the camera is looking from, so use
-  // the diagonal — an upper bound that is correct for any azimuth.
-  const planSpan = Math.hypot(width, depth);
+  // The camera's right and up axes, looking back along `direction`.
+  const [dx, dy, dz] = direction;
+  const right = Math.hypot(dx, dz) < 1e-6 ? ([1, 0, 0] as Vec3) : normalise([dz, 0, -dx]);
+  const up: Vec3 = [
+    dy * right[2] - dz * right[1],
+    dz * right[0] - dx * right[2],
+    dx * right[1] - dy * right[0],
+  ];
+  const dot = (a: Vec3, b: Vec3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 
-  const distanceForHeight = height / 2 / Math.tan(vFov / 2);
-  const distanceForWidth = planSpan / 2 / Math.tan(hFov / 2);
-  const distance = Math.max(distanceForHeight, distanceForWidth, 0.1) * padding;
+  let distance = 0.1;
+  for (const x of [safe.min[0], safe.max[0]]) {
+    for (const y of [safe.min[1], safe.max[1]]) {
+      for (const z of [safe.min[2], safe.max[2]]) {
+        const corner: Vec3 = [x - target[0], y - target[1], z - target[2]];
+        const nearer = dot(corner, direction);
+        distance = Math.max(
+          distance,
+          nearer + (Math.abs(dot(corner, right)) * padding) / Math.tan(hFov / 2),
+          nearer + (Math.abs(dot(corner, up)) * padding) / Math.tan(vFov / 2),
+        );
+      }
+    }
+  }
 
   const position: Vec3 = [
     target[0] + direction[0] * distance,

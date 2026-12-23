@@ -340,6 +340,29 @@ describe("camera framing", () => {
     assert.ok(fit.position[1] > BUILDING.max[1], "should look down on the model");
   });
 
+  it("keeps every corner of a long, low building in the frame", () => {
+    // Fitted by extent alone, the near corner of this one was cut off.
+    const long = { min: [0, 0, 0], max: [14.2, 3, 7.8] };
+    for (const [fov, aspect] of [[55, 1.49], [55, 0.6], [50, 2.3]]) {
+      const { position: p, target: t } = fitCameraToBox(long, { fov, aspect });
+      const unit = (v) => v.map((c) => c / Math.hypot(...v));
+      const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+      const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+      const forward = unit(t.map((c, i) => c - p[i]));
+      const right = unit(cross(forward, [0, 1, 0]));
+      const up = cross(right, forward);
+      const tan = Math.tan((fov * Math.PI) / 360);
+      let widest = 0;
+      for (const x of [0, 14.2]) for (const y of [0, 3]) for (const z of [0, 7.8]) {
+        const c = [x - p[0], y - p[1], z - p[2]];
+        const depth = dot(c, forward);
+        assert.ok(depth > 0);
+        widest = Math.max(widest, Math.abs(dot(c, right)) / (depth * tan * aspect), Math.abs(dot(c, up)) / (depth * tan));
+      }
+      assert.ok(widest <= 1 && widest > 0.8, `fills ${widest.toFixed(2)} of the frame`);
+    }
+  });
+
   it("pulls back further for a narrow viewport", () => {
     const wide = fitCameraToBox(BUILDING, { fov: 50, aspect: 21 / 9 });
     const narrow = fitCameraToBox(BUILDING, { fov: 50, aspect: 9 / 16 });

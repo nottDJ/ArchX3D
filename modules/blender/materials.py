@@ -60,6 +60,7 @@ from typing import Dict, List, Optional, Sequence, Tuple
 import bpy
 
 from vision import catalog
+from vision.schema import Finish
 
 from . import colour, palette as palette_mod, styles
 
@@ -187,21 +188,23 @@ def _recipe_wood_grain(nodes, links, bsdf, base, prior, grain: float) -> None:
     vector = _coords(nodes, links, (0.35, 5.0, 5.0))
 
     # Distorted wave gives the band structure; the distortion is what stops it
-    # looking like corrugated iron.
+    # looking like corrugated iron. The bands are counted *across* the grain,
+    # along Y, about 26 mm apart: counted along X they were 37 cm wide stripes
+    # over every plank, and a floor looked like a stain rather than timber.
     wave = nodes.new("ShaderNodeTexWave")
     wave.wave_type = "BANDS"
-    wave.bands_direction = "X"
+    wave.bands_direction = "Y"
     wave.wave_profile = "SIN"
     wave.inputs["Scale"].default_value = 2.4
-    _set_input(wave, ["Distortion"], 12.0 * (0.4 + grain))
+    _set_input(wave, ["Distortion"], 7.0 * (0.4 + grain))
     _set_input(wave, ["Detail"], 3.0)
     _set_input(wave, ["Detail Scale"], 1.4)
     links.new(vector, wave.inputs["Vector"])
 
     fibre = _noise(nodes, vector, links, scale=90.0, detail=4.0, roughness=0.7)
 
-    dark = colour.hex_to_linear(colour.shift(base, int(-46 * (0.5 + grain))))
-    light = colour.hex_to_linear(colour.shift(base, int(20 * (0.5 + grain))))
+    dark = colour.hex_to_linear(colour.shift(base, int(-26 * (0.5 + grain))))
+    light = colour.hex_to_linear(colour.shift(base, int(12 * (0.5 + grain))))
     ramp = _ramp(nodes, [(0.30, dark), (0.72, light)])
     links.new(wave.outputs["Color"], ramp.inputs["Fac"])
 
@@ -218,7 +221,7 @@ def _recipe_wood_grain(nodes, links, bsdf, base, prior, grain: float) -> None:
     links.new(wave.outputs["Color"], rough_ramp.inputs["Fac"])
     links.new(rough_ramp.outputs["Color"], bsdf.inputs["Roughness"])
 
-    _bump(nodes, links, wave.outputs["Color"], 0.30 * grain, bsdf.inputs["Normal"])
+    _bump(nodes, links, wave.outputs["Color"], 0.10 * grain, bsdf.inputs["Normal"])
 
 
 def _recipe_veined(nodes, links, bsdf, base, prior, grain: float) -> None:
@@ -587,6 +590,10 @@ class MaterialLibrary:
         """
         observed = getattr(finish, "material", None)
         base_hex = getattr(finish, "color_hex", None)
+        # A finish nobody observed or chose still carries the schema's stock
+        # grey. That is a blank, not a colour: use the material's own.
+        if observed in (None, "unknown") and base_hex == Finish.color_hex:
+            base_hex = None
 
         decision = self.resolve(observed, surface)
         tint = palette_mod.for_surface(

@@ -469,6 +469,86 @@ def build_ceiling_fan(part: Part, w: float, d: float, h: float, params: Dict) ->
         )
 
 
+def build_fridge(part: Part, w: float, d: float, h: float, params: Dict) -> None:
+    """Two doors, freezer below, with the handles that make it a fridge."""
+    body_d = d - 0.05
+    part.box_base((0, -0.025), (w, body_d, h - 0.04), 0.04, slot=0)
+    split = h * 0.36
+    front = d / 2.0 - 0.025
+    for z0, z1 in ((0.06, split - 0.006), (split + 0.006, h - 0.01)):
+        part.box((0, front, (z0 + z1) / 2.0), (w - 0.01, 0.045, z1 - z0), slot=0)
+    for z in (split - 0.16, split + 0.24):
+        part.box((-w * 0.40, d / 2.0 + 0.012, z), (0.02, 0.024, 0.22), slot=1)
+
+
+def build_appliance(part: Part, w: float, d: float, h: float, params: Dict) -> None:
+    """A box with a control strip and a dark door — or a drum — in its front."""
+    part.box_base((0, 0), (w, d, h), 0.0, slot=0)
+    front = d / 2.0
+    part.box((0, front, h * 0.90), (w * 0.94, 0.012, h * 0.10), slot=1)
+    if params.get("front") == "drum":
+        radius = min(w, h) * 0.30
+        steps = 5  # a round door from stacked bands: the part has no tilted cylinder
+        for i in range(steps):
+            z = (i + 0.5) / steps * 2.0 - 1.0
+            half = math.sqrt(max(0.0, 1.0 - z * z)) * radius
+            part.box((0, front, h * 0.46 + z * radius),
+                     (half * 2.0, 0.02, 2.0 * radius / steps), slot=1)
+    else:
+        part.box((0, front, h * 0.42), (w * 0.86, 0.016, h * 0.62), slot=1)
+        part.box((0, front + 0.02, h * 0.79), (w * 0.70, 0.03, 0.02), slot=2)
+
+
+def build_toilet(part: Part, w: float, d: float, h: float, params: Dict) -> None:
+    seat_h = min(0.42, h * 0.55)
+    tank_d = min(0.20, d * 0.28)
+    back = -d / 2.0
+    part.box_base((0, back + tank_d / 2.0), (w, tank_d, h - seat_h * 0.7), seat_h * 0.7, slot=0)
+    bowl_d = d - tank_d
+    centre = back + tank_d + bowl_d / 2.0
+    part.box_base((0, centre - bowl_d * 0.12), (w * 0.55, bowl_d * 0.70, seat_h * 0.7), 0.0, slot=0)
+    # A square rim against the tank and a round front, as they are cast.
+    rim = seat_h * 0.30
+    radius = min(w * 0.47, bowl_d / 2.0)
+    part.box_base((0, centre - radius / 2.0), (radius * 2.0, bowl_d - radius, rim), seat_h * 0.7)
+    part.cylinder((0, d / 2.0 - radius, seat_h * 0.85), radius, rim, slot=0, segments=24)
+    part.cylinder((0, d / 2.0 - radius, seat_h + 0.01), radius * 0.98, 0.02, slot=2, segments=24)
+
+
+def build_sink(part: Part, w: float, d: float, h: float, params: Dict) -> None:
+    """A basin on a small vanity, with a tap."""
+    basin_h = min(0.14, h * 0.18)
+    part.box_base((0, -d * 0.04), (w * 0.94, d * 0.88, h - basin_h - 0.08), 0.08, slot=2)
+    part.box_base((0, 0), (w, d, basin_h * 0.6), h - basin_h, slot=0)
+    rim, top = 0.045, basin_h * 0.4
+    z0 = h - top
+    for x, y, sx, sy in ((0, d / 2 - rim / 2, w, rim), (0, -d / 2 + rim, w, rim * 2),
+                         (w / 2 - rim / 2, 0, rim, d), (-w / 2 + rim / 2, 0, rim, d)):
+        part.box_base((x, y), (sx, sy, top), z0, slot=0)
+    part.box_base((0, -d / 2 + rim), (0.03, 0.03, 0.16), h, slot=1)
+    part.box((0, -d / 2 + rim + 0.06, h + 0.155), (0.026, 0.14, 0.022), slot=1)
+
+
+def build_bathtub(part: Part, w: float, d: float, h: float, params: Dict) -> None:
+    rim = 0.07
+    part.box_base((0, 0), (w - 0.02, d - 0.02, h * 0.35), 0.0, slot=0)
+    for x, y, sx, sy in ((0, d / 2 - rim / 2, w, rim), (0, -d / 2 + rim / 2, w, rim),
+                         (w / 2 - rim / 2, 0, rim, d), (-w / 2 + rim / 2, 0, rim, d)):
+        part.box_base((x, y), (sx, sy, h), 0.0, slot=0)
+    part.box_base((-w / 2 + rim, -d / 2 + rim / 2), (0.03, 0.03, 0.14), h, slot=1)
+
+
+def build_shower(part: Part, w: float, d: float, h: float, params: Dict) -> None:
+    """A tray, a framed screen on one side, and a riser with its head."""
+    part.box_base((0, 0), (w, d, 0.06), 0.0, slot=0)
+    part.box_base((w / 2 - 0.01, 0), (0.012, d, h - 0.06), 0.06, slot=2)
+    for y in (-d / 2 + 0.015, d / 2 - 0.015):
+        part.box_base((w / 2 - 0.01, y), (0.03, 0.03, h - 0.06), 0.06, slot=1)
+    part.box_base((0, -d / 2 + 0.03), (0.025, 0.025, h - 0.95), 0.90, slot=1)
+    part.box((0, -d / 2 + 0.16, h - 0.05), (0.022, 0.28, 0.022), slot=1)
+    part.cylinder((0, -d / 2 + 0.28, h - 0.075), 0.10, 0.02, slot=1, segments=20)
+
+
 #: Builder lookup, keyed by the names `assets.AssetVariant.builder` uses.
 BUILDERS = {
     "build_box_furniture": build_box_furniture,
@@ -493,6 +573,12 @@ BUILDERS = {
     "build_clock": build_clock,
     "build_plant": build_plant,
     "build_vase": build_vase,
+    "build_fridge": build_fridge,
+    "build_appliance": build_appliance,
+    "build_toilet": build_toilet,
+    "build_sink": build_sink,
+    "build_bathtub": build_bathtub,
+    "build_shower": build_shower,
     "build_ceiling_fan": build_ceiling_fan,
 }
 

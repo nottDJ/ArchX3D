@@ -34,6 +34,7 @@ import { useEffect, useMemo, useRef } from "react";
 import * as THREE from "three";
 
 import { kelvinToRgb, nearestIndices } from "@/lib/viewer/lighting";
+import { LAMP_WHITE_BALANCE, lampExposure } from "@/lib/viewer/lights";
 import type { ViewerSettings } from "@/types/viewer";
 
 /** A layer no camera renders. Lights on it contribute nothing and cost nothing. */
@@ -44,6 +45,8 @@ const RESELECT_SECONDS = 0.2;
 
 /** Soft light that travels with the camera, in viewer units. */
 const HEADLIGHT_INTENSITY = 1.6;
+
+const WHITE = new THREE.Color(1, 1, 1);
 
 interface Lamp {
   readonly light: THREE.PointLight | THREE.SpotLight;
@@ -69,11 +72,13 @@ export interface LightRigProps {
   >;
   /** Proxy lamps to render; fewer on a model the quality plan reduced. */
   readonly budget: number;
+  /** Power the build scaled its lamps by; see `lampExposure`. */
+  readonly builtScale?: number;
   /** The file's lamps and sun, once per loaded model. */
   readonly onInventory?: (inventory: { lamps: number; sun: FileSun | null }) => void;
 }
 
-export function LightRig({ scene, settings, budget, onInventory }: LightRigProps) {
+export function LightRig({ scene, settings, budget, builtScale = 1, onInventory }: LightRigProps) {
   const invalidate = useThree((state) => state.invalidate);
 
   // -- Inventory: what the file carries -------------------------------------
@@ -97,7 +102,7 @@ export function LightRig({ scene, settings, budget, onInventory }: LightRigProps
           light: lamp,
           position: [position.x, position.y, position.z],
           intensity: lamp.intensity,
-          color: lamp.color.clone(),
+          color: lamp.color.clone().lerp(WHITE, LAMP_WHITE_BALANCE),
           distance: lamp.distance,
           decay: lamp.decay,
         });
@@ -108,8 +113,16 @@ export function LightRig({ scene, settings, budget, onInventory }: LightRigProps
         sun = { direction: [direction.x, direction.y, direction.z], lux: light.intensity };
       }
     });
-    return { lamps, sun, hidden };
-  }, [scene]);
+    const exposure = lampExposure(
+      lamps.map((lamp) => lamp.intensity),
+      builtScale,
+    );
+    return {
+      lamps: lamps.map((lamp) => ({ ...lamp, intensity: lamp.intensity * exposure })),
+      sun,
+      hidden,
+    };
+  }, [scene, builtScale]);
 
   useEffect(() => {
     for (const light of inventory.hidden) light.layers.set(INACTIVE_LAYER);

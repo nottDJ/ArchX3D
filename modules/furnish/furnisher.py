@@ -215,11 +215,29 @@ def _furnish_room(
             near = None
             if item.relation_target and item.relation_target in placed_by_category:
                 near = placed_by_category[item.relation_target].position
-            result = solver.place(
-                item.category, dimensions, prior.wall_affinity,
-                wall_clearance=prior.wall_clearance,
-                prefer_near=near,
-            )
+            sofa = placed_by_category.get("sofa")
+            if item.category == "tv_unit" and sofa is not None:
+                near = _across_from(sofa, space)
+            result = None
+            if item.category == "coffee_table" and sofa is not None:
+                result = solver.place_in_front(
+                    item.category, dimensions, sofa, COFFEE_TABLE_GAP_M)
+            if result is not None:
+                pass
+            elif prior.support == "wall":
+                # The catalogue's mounting height is to the item's middle.
+                hung_at = max(0.05, min(
+                    prior.mount_height - dimensions[2] / 2.0,
+                    space.ceiling_height - dimensions[2] - 0.05,
+                ))
+                result = solver.place_on_wall(
+                    item.category, dimensions, hung_at, prefer_near=near)
+            else:
+                result = solver.place(
+                    item.category, dimensions, prior.wall_affinity,
+                    wall_clearance=prior.wall_clearance,
+                    prefer_near=near,
+                )
 
         if result is None:
             failure = next(
@@ -233,6 +251,8 @@ def _furnish_room(
         placed_by_category.setdefault(item.category, result)
 
         base_z = 0.0
+        if prior.support == "wall" and not item.on_surface:
+            base_z = round(hung_at, 3)
         if item.on_surface:
             carrier_prior = catalog.get_prior(item.requires)
             base_z = carrier_prior.surface_height if carrier_prior else 0.75
@@ -396,6 +416,12 @@ def _light_room(
 # ---------------------------------------------------------------------------
 
 
+#: How far from a room's outline an opening can be and still be in its wall:
+#: a thick wall and some drafting slack. An opening is placed on the wall's
+#: centre line, or on its far face when drawn there.
+OPENING_REACH_M = 0.5
+
+
 def _space_for(room, graph) -> Optional[place.RoomSpace]:
     """Build the solver's view of a room from the scene graph."""
     polygon = [tuple(p) for p in (room.polygon or [])]
@@ -419,16 +445,24 @@ def _space_for(room, graph) -> Optional[place.RoomSpace]:
     for i in range(len(inner)):
         walls.append((inner[i], inner[(i + 1) % len(inner)]))
 
-    doors = [
-        ((o.position.x, o.position.y), o.width)
-        for o in graph.openings
-        if o.room_id == room.id and o.kind in ("door", "archway")
+    # By position, not by the opening's one ``room_id``: a door has a room on
+    # each side, and both have to keep it clear.
+    edges = [(polygon[i], polygon[(i + 1) % len(polygon)]) for i in range(len(polygon))]
+    bounding = [
+        o for o in graph.openings
+        if min(place._point_segment_distance((o.position.x, o.position.y), a, b)
+               for a, b in edges) <= OPENING_REACH_M
+        or place.point_in_polygon((o.position.x, o.position.y), polygon)
     ]
-    windows = [
-        ((o.position.x, o.position.y), o.width)
-        for o in graph.openings
-        if o.room_id == room.id and o.kind == "window"
+    partitions = [
+        (tuple(w.start[:2]), tuple(w.end[:2]), w.thickness) for w in graph.walls
+        if place.point_in_polygon(
+            ((w.start[0] + w.end[0]) / 2.0, (w.start[1] + w.end[1]) / 2.0), inner)
     ]
+    doors = [((o.position.x, o.position.y), o.width)
+             for o in bounding if o.kind in ("door", "archway")]
+    windows = [((o.position.x, o.position.y), o.width)
+               for o in bounding if o.kind == "window"]
 
     return place.RoomSpace(
         polygon=inner,
@@ -436,9 +470,27 @@ def _space_for(room, graph) -> Optional[place.RoomSpace]:
         bounds_max=(max(xs), max(ys)),
         ceiling_height=room.ceiling_height or 3.0,
         walls=walls,
+        partitions=partitions,
         doors=doors,
         windows=windows,
     )
+
+
+#: Knee room between a sofa and the table in front of it.
+COFFEE_TABLE_GAP_M = 0.45
+
+
+def _across_from(sofa: place.Placement, space: place.RoomSpace) -> place.Point:
+    """The point on the far side of the room that a sofa looks at."""
+    theta = math.radians(sofa.rotation_z)
+    fx, fy = -math.sin(theta), math.cos(theta)
+    x, y = sofa.position
+    x0, y0 = space.bounds_min
+    x1, y1 = space.bounds_max
+    reach = [((x1 if f > 0 else x0) - p) / f
+             for p, f, x0, x1 in ((x, fx, x0, x1), (y, fy, y0, y1)) if abs(f) > 1e-6]
+    distance = max(0.0, min(reach)) if reach else 0.0
+    return (x + fx * distance, y + fy * distance)
 
 
 def _dimensions_for(prior, space: place.RoomSpace) -> Tuple[float, float, float]:
@@ -487,7 +539,37 @@ _DEFAULT_COLOURS = {
     "fixture": "#D8D8D8",
 }
 
+#: What each piece usually looks like, for a room nobody photographed. One
+#: colour per group made every sofa, bed, table and plant the same grey-beige.
+#: Quiet and mostly natural, so the pieces are told apart without the model
+#: claiming a scheme the drawing never gave.
+_CATEGORY_COLOURS = {
+    "sofa": "#7C8894", "sectional": "#7C8894", "armchair": "#A77F5E",
+    "bed": "#E3DDD2", "pillow": "#F1EEE8", "cushion": "#B98F66",
+    "chair": "#A87B51", "dining_chair": "#A87B51", "office_chair": "#3D4248",
+    "stool": "#A87B51", "bench": "#A87B51",
+    "coffee_table": "#8F6643", "dining_table": "#9C7048", "side_table": "#8F6643",
+    "bedside_table": "#A87B51", "study_table": "#A87B51", "console_table": "#8F6643",
+    "tv_unit": "#6E5540", "cabinet": "#C4A47E", "wardrobe": "#C9AE8C",
+    "bookshelf": "#A87B51", "shelves": "#A87B51", "sideboard": "#8F6643",
+    "kitchen_counter": "#D9D6CF", "kitchen_island": "#D9D6CF",
+    "toilet": "#F2F1EE", "sink": "#F2F1EE", "bathtub": "#F2F1EE", "shower": "#DDE5E8",
+    "refrigerator": "#C9CDD2", "microwave": "#4A4E53", "oven": "#4A4E53",
+    "washing_machine": "#ECEDEE", "ac_unit": "#F2F2F0",
+    "tv": "#1B1D20", "monitor": "#1B1D20", "laptop": "#55595E", "speaker": "#26282B",
+    "rug": "#A9A198", "carpet": "#A9A198", "curtains": "#DDD6CA", "blinds": "#E6E2DA",
+    "painting": "#7F95A3", "photo_frame": "#4A4038", "mirror": "#C9D3D8",
+    "clock": "#33363A", "plant": "#4F7A45", "flower_vase": "#8FA3A0",
+    "books": "#8A4B3C", "bowl": "#C9C2B4",
+}
+
 _MATERIALS = {
+    "toilet": "ceramic", "sink": "ceramic", "bathtub": "ceramic",
+    "flower_vase": "ceramic", "bowl": "ceramic", "cushion": "fabric",
+    "pillow": "fabric", "carpet": "carpet", "office_chair": "fabric",
+    "chair": "wood", "bench": "wood", "tv_unit": "wood", "photo_frame": "wood",
+    "laptop": "plastic", "speaker": "plastic", "ac_unit": "plastic",
+    "ceiling_fan": "metal", "clock": "plastic",
     "sofa": "fabric", "sectional": "fabric", "armchair": "fabric",
     "bed": "fabric", "rug": "carpet", "curtains": "fabric",
     "coffee_table": "wood", "dining_table": "wood", "side_table": "wood",
@@ -502,11 +584,21 @@ _MATERIALS = {
 
 
 def _colour_for(category: str, group: str, palette) -> str:
-    if palette is not None:
+    """The room's own colour for this group if one was observed, else the usual.
+
+    A palette carries a stock value for every role nobody saw, and that is not
+    an observation. Plants stay green whatever the room's decor colour is.
+    """
+    from vision.schema import ColourPalette  # lazy, as elsewhere in this module
+
+    if palette is not None and category != "plant":
         role = _PALETTE_ROLE.get(group, "furniture")
         colour = getattr(palette, role, None)
-        if isinstance(colour, str) and colour.startswith("#"):
+        stock = getattr(ColourPalette(), role, None)
+        if isinstance(colour, str) and colour.startswith("#") and colour != stock:
             return colour
+    if category in _CATEGORY_COLOURS:
+        return _CATEGORY_COLOURS[category]
     return _DEFAULT_COLOURS.get(group, "#B5AFA5")
 
 

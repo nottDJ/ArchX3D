@@ -142,11 +142,18 @@ ASSET_VARIANTS: Tuple[AssetVariant, ...] = (
        styles=("contemporary", "luxury"), materials=("fabric",), params={"headboard": 1.15}),
 
     # ---- Appliances ------------------------------------------------------
-    _v("fridge_tall", "refrigerator", "build_box_furniture", (0.39, 0.39, 1.0), materials=("metal",)),
-    _v("microwave_box", "microwave", "build_box_furniture", (1.67, 1.33, 1.0), materials=("metal",)),
-    _v("washer_box", "washing_machine", "build_box_furniture", (0.71, 0.71, 1.0), materials=("metal",)),
-    _v("oven_box", "oven", "build_box_furniture", (1.00, 0.97, 1.0), materials=("metal",)),
+    _v("fridge_tall", "refrigerator", "build_fridge", (0.39, 0.39, 1.0), materials=("metal",)),
+    _v("microwave_box", "microwave", "build_appliance", (1.67, 1.33, 1.0), materials=("metal",)),
+    _v("washer_box", "washing_machine", "build_appliance", (0.71, 0.71, 1.0), materials=("metal",),
+       params={"front": "drum"}),
+    _v("oven_box", "oven", "build_appliance", (1.00, 0.97, 1.0), materials=("metal",)),
     _v("ac_wall_split", "ac_unit", "build_box_furniture", (3.00, 0.73, 1.0), materials=("plastic",)),
+
+    # ---- Sanitary ware ---------------------------------------------------
+    _v("toilet_close_coupled", "toilet", "build_toilet", (0.49, 0.90, 1.0), materials=("ceramic",)),
+    _v("sink_vanity", "sink", "build_sink", (0.71, 0.56, 1.0), materials=("ceramic",)),
+    _v("bathtub_panelled", "bathtub", "build_bathtub", (3.09, 1.36, 1.0), materials=("ceramic",)),
+    _v("shower_tray_screen", "shower", "build_shower", (0.45, 0.45, 1.0)),
 
     # ---- Screens ---------------------------------------------------------
     _v("tv_panel", "tv", "build_screen", (1.71, 0.10, 1.0)),

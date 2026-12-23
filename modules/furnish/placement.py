@@ -44,6 +44,9 @@ MIN_CIRCULATION_M = 0.75
 #: Clear floor kept in front of a door leaf so it can open.
 DOOR_SWING_CLEARANCE_M = 0.85
 
+#: How far in front of a window a tall item counts as blocking it.
+WINDOW_CLEARANCE_M = 0.60
+
 #: Objects taller than this must not sit in front of a window.
 WINDOW_BLOCKING_HEIGHT_M = 1.1
 
@@ -73,6 +76,9 @@ class Obstacle:
 
     corners: List[Point]
     height: float = 1.0
+    #: Height of its underside above the floor. A picture on the wall is only
+    #: in the way of something tall enough to reach it.
+    base: float = 0.0
     #: Free-text, used when explaining a rejection.
     label: str = ""
 
@@ -87,6 +93,9 @@ class RoomSpace:
     ceiling_height: float = 3.0
     #: Wall runs bounding this room, as ``(start, end)`` pairs.
     walls: List[Tuple[Point, Point]] = field(default_factory=list)
+    #: Walls standing inside the room, as ``(start, end, thickness)``: a stub
+    #: or a screen in an open plan, which the outline does not follow.
+    partitions: List[Tuple[Point, Point, float]] = field(default_factory=list)
     #: Door centres and widths.
     doors: List[Tuple[Point, float]] = field(default_factory=list)
     #: Window centres and widths.
@@ -163,16 +172,43 @@ class Solver:
         # Door swings are obstacles from the outset: nothing may be placed in
         # the arc a door needs, and treating them as pre-existing obstacles is
         # simpler and safer than checking them per-candidate.
-        for centre, width in space.doors:
-            half = max(width, 0.8) / 2.0
+        for start, end, thickness in space.partitions:
             self.obstacles.append(Obstacle(
                 corners=rect_corners(
-                    centre[0], centre[1],
-                    half * 2.0, DOOR_SWING_CLEARANCE_M * 2.0, 0.0,
-                ),
+                    (start[0] + end[0]) / 2.0, (start[1] + end[1]) / 2.0,
+                    math.dist(start, end), thickness,
+                    math.degrees(math.atan2(end[1] - start[1], end[0] - start[0]))),
+                height=space.ceiling_height,
+                label="wall",
+            ))
+        for centre, width in space.doors:
+            self.obstacles.append(Obstacle(
+                corners=self._opening_zone(centre, max(width, 0.8), DOOR_SWING_CLEARANCE_M),
                 height=2.1,
                 label="door swing",
             ))
+        self._window_zones = [
+            self._opening_zone(centre, max(width, 0.9), WINDOW_CLEARANCE_M)
+            for centre, width in space.windows
+        ]
+
+    def _opening_zone(self, centre: Point, width: float, reach: float) -> List[Point]:
+        """The floor to keep clear at an opening: its width, ``reach`` into the room.
+
+        Turned to lie along the wall it is in. ``reach`` is measured from the
+        wall face, which the room's outline follows; the opening's own centre
+        is inside the wall's thickness.
+        """
+        angle, gap = 0.0, 0.0
+        runs = list(self.space.walls) + [(a, b) for a, b, _ in self.space.partitions]
+        if runs:
+            start, end = min(
+                runs,
+                key=lambda run: _point_segment_distance(centre, run[0], run[1]),
+            )
+            angle = math.degrees(math.atan2(end[1] - start[1], end[0] - start[0]))
+            gap = min(0.5, _point_segment_distance(centre, start, end))
+        return rect_corners(centre[0], centre[1], width, 2.0 * (reach + gap), angle)
 
     # -- checks ------------------------------------------------------------
 
@@ -254,7 +290,7 @@ class Solver:
             if not self._inside(corners):
                 continue
             if not is_covering:
-                if self._collides(corners):
+                if self._collides(corners, height):
                     blocked += 1
                     continue
                 if height > WINDOW_BLOCKING_HEIGHT_M and self._blocks_window(corners):
@@ -292,6 +328,78 @@ class Solver:
             self.obstacles.append(Obstacle(
                 corners=best.corners(), height=dimensions[2], label=category
             ))
+        return best
+
+    def place_in_front(
+        self,
+        category: str,
+        dimensions: Tuple[float, float, float],
+        target: Placement,
+        gap: float,
+    ) -> Optional[Placement]:
+        """Place an item squarely in front of another, ``gap`` metres away.
+
+        ``None``, with nothing recorded, when it does not fit there; the
+        caller then tries anywhere.
+        """
+        theta = math.radians(target.rotation_z)
+        reach = target.dimensions[1] / 2.0 + gap + dimensions[1] / 2.0
+        position = (target.position[0] - math.sin(theta) * reach,
+                    target.position[1] + math.cos(theta) * reach)
+        corners = rect_corners(position[0], position[1], dimensions[0], dimensions[1],
+                               target.rotation_z)
+        if not self._inside(corners) or self._collides(corners, dimensions[2]):
+            return None
+        placement = Placement(
+            category=category, position=position, rotation_z=target.rotation_z,
+            dimensions=dimensions, reason=f"in front of the {target.category}")
+        self.placements.append(placement)
+        self.obstacles.append(Obstacle(
+            corners=corners, height=dimensions[2], label=category))
+        return placement
+
+    def place_on_wall(
+        self,
+        category: str,
+        dimensions: Tuple[float, float, float],
+        base: float,
+        *,
+        prefer_near: Optional[Point] = None,
+    ) -> Optional[Placement]:
+        """Hang one item on a wall with its lower edge ``base`` above the floor.
+
+        Clear of doors and windows, and of anything tall enough to cover it.
+        Never in open floor: a picture with no wall to hang on is left out.
+        """
+        width, depth, height = dimensions
+        best: Optional[Placement] = None
+        best_score = float("-inf")
+        for position, rotation, _, _ in self._wall_candidates(dimensions, 0.0):
+            corners = rect_corners(position[0], position[1], width, depth, rotation)
+            if any(rects_overlap(corners, zone) for zone in self._window_zones):
+                continue
+            if self._collides(corners, height, base):
+                continue
+            if prefer_near is not None:
+                score = -math.dist(position, prefer_near)
+            else:
+                # Mid-wall, where a picture is hung, rather than in a corner.
+                score = -self._corner_affinity(position)
+            if score > best_score:
+                best_score = score
+                best = Placement(
+                    category=category, position=position, rotation_z=rotation,
+                    dimensions=dimensions, reason="on a wall", score=score,
+                    against_wall=True,
+                )
+
+        if best is None:
+            self.rejections.append(Rejection(
+                category, "no free stretch of wall clear of doors, windows and tall furniture"))
+            return None
+        self.placements.append(best)
+        self.obstacles.append(Obstacle(
+            corners=best.corners(), height=height, base=max(base, 0.01), label=category))
         return best
 
     def place_on_surface(
@@ -410,20 +518,19 @@ class Solver:
         """Every corner must lie within the room outline."""
         return all(point_in_polygon(c, self.space.polygon) for c in corners)
 
-    def _collides(self, corners: Sequence[Point]) -> bool:
+    def _collides(self, corners: Sequence[Point], height: float,
+                  base: float = 0.0) -> bool:
+        """Whether an item from ``base`` up to ``base + height`` hits anything."""
         return any(
-            rects_overlap(corners, obstacle.corners)
+            base < obstacle.base + obstacle.height
+            and obstacle.base < base + height
+            and rects_overlap(corners, obstacle.corners)
             for obstacle in self.obstacles
         )
 
     def _blocks_window(self, corners: Sequence[Point]) -> bool:
         """A tall item must not stand in front of a window."""
-        for centre, width in self.space.windows:
-            reach = max(width, 0.9) / 2.0 + 0.35
-            for corner in corners:
-                if math.dist(corner, centre) <= reach:
-                    return True
-        return False
+        return any(rects_overlap(corners, zone) for zone in self._window_zones)
 
     def _clearance_free(
         self,
@@ -452,7 +559,8 @@ class Solver:
         # The clearance zone may leave the room (an item against an external
         # wall faces inward, so this rarely triggers) but must not be occupied.
         return not any(
-            rects_overlap(zone, obstacle.corners) for obstacle in self.obstacles
+            rects_overlap(zone, obstacle.corners)
+            for obstacle in self.obstacles if obstacle.base <= 0.0
         )
 
     # -- scoring -----------------------------------------------------------
@@ -511,7 +619,8 @@ class Solver:
         captures the failure that matters: furniture bunching into a wall of
         stuff with no way through.
         """
-        if not self.obstacles:
+        standing = [o for o in self.obstacles if o.base <= 0.0]
+        if not standing:
             return 1.0
 
         corners = rect_corners(
@@ -519,7 +628,7 @@ class Solver:
         )
         nearest = min(
             _rect_distance(corners, obstacle.corners)
-            for obstacle in self.obstacles
+            for obstacle in standing
         )
         return min(1.0, nearest / MIN_CIRCULATION_M)
 

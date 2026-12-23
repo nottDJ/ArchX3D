@@ -70,6 +70,8 @@ export interface SceneProps {
   /** Camera position in plan metres and heading in radians, for the minimap. */
   readonly onPose?: (position: readonly [number, number], heading: number) => void;
   /** The model's lamps and sun, reported once per model; see `LightRig`. */
+  /** Power the build scaled the model's lamps by, from its manifest. */
+  readonly builtLampScale?: number;
   readonly onLightInventory?: (inventory: { lamps: number; sun: FileSun | null }) => void;
 }
 
@@ -86,6 +88,7 @@ export function Scene({
   onRoomChange,
   onFps,
   onPose,
+  builtLampScale,
   onLightInventory,
 }: SceneProps) {
   const index = useModelIndex(scene);
@@ -128,6 +131,7 @@ export function Scene({
         settings={settings}
         // Fewer lamps when the quality plan had to step down for a heavy model.
         budget={quality.shadowMapSize >= 2048 ? LAMP_BUDGET : LAMP_BUDGET_REDUCED}
+        builtScale={builtLampScale}
         onInventory={onLightInventory}
       />
 
@@ -144,7 +148,9 @@ export function Scene({
       <VisibilityManager
         index={index}
         viewMode={settings.viewMode}
-        highlightRoom={highlightRoom}
+        // On foot you are in the room already; fading its ceiling away and
+        // everything beyond the doorway only spoils the view.
+        highlightRoom={settings.cameraMode === "orbit" ? highlightRoom : null}
       />
       <RoofManager index={index} visible={roofVisible} />
 

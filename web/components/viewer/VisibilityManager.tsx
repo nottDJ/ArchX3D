@@ -133,10 +133,24 @@ export function VisibilityManager({
     const inRoom = new Set(index.byRoom.get(highlightRoom) ?? []);
     if (inRoom.size === 0) return;
 
-    const previous = new Map<
-      THREE.Material,
-      { opacity: number; transparent: boolean; depthWrite: boolean }
-    >();
+    // Dimmed copies, swapped in per mesh. Rooms share materials — one oak for
+    // every wardrobe — so fading the material itself faded the furniture of
+    // the highlighted room along with the rest.
+    const dimmed = new Map<THREE.Material, THREE.Material>();
+    const dim = (material: THREE.Material): THREE.Material => {
+      let copy = dimmed.get(material);
+      if (!copy) {
+        copy = material.clone();
+        copy.transparent = true;
+        copy.opacity = DIMMED_OPACITY;
+        // Without this, dimmed geometry still occludes what is behind it and
+        // the highlighted room stays hidden behind a ghost.
+        copy.depthWrite = false;
+        dimmed.set(material, copy);
+      }
+      return copy;
+    };
+    const original = new Map<THREE.Mesh, THREE.Material | THREE.Material[]>();
 
     for (const entry of index.entries) {
       const mesh = entry.object as THREE.Mesh;
@@ -147,28 +161,14 @@ export function VisibilityManager({
         continue;
       }
 
-      const materials = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
-      for (const material of materials) {
-        if (!material || previous.has(material)) continue;
-        previous.set(material, {
-          opacity: material.opacity,
-          transparent: material.transparent,
-          depthWrite: material.depthWrite,
-        });
-        material.transparent = true;
-        material.opacity = DIMMED_OPACITY;
-        // Without this, dimmed geometry still occludes what is behind it and
-        // the highlighted room stays hidden behind a ghost.
-        material.depthWrite = false;
-      }
+      if (!mesh.material) continue;
+      original.set(mesh, mesh.material);
+      mesh.material = Array.isArray(mesh.material) ? mesh.material.map(dim) : dim(mesh.material);
     }
 
     return () => {
-      for (const [material, state] of previous) {
-        material.opacity = state.opacity;
-        material.transparent = state.transparent;
-        material.depthWrite = state.depthWrite;
-      }
+      for (const [mesh, material] of original) mesh.material = material;
+      for (const copy of dimmed.values()) copy.dispose();
     };
   }, [index, highlightRoom]);
 

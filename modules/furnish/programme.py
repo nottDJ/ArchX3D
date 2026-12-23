@@ -102,16 +102,16 @@ PROGRAMMES: Dict[str, Tuple[ProgrammeItem, ...]] = {
     ),
     "living_room": (
         _i("sofa", 12.0, 1.0),
-        _i("coffee_table", 14.0, 0.8, relation="faces", relation_target="sofa"),
+        _i("coffee_table", 14.0, 0.8, relation_target="sofa"),
         _i("tv_unit", 13.0, 0.75),
-        _i("tv", 13.0, 0.7, requires="tv_unit"),
+        _i("tv", 13.0, 0.7, requires="tv_unit", relation_target="tv_unit"),
         _i("armchair", 18.0, 0.5, count=1, per_area=12.0, max_count=2),
         _i("rug", 15.0, 0.4, requires="coffee_table",
            relation="centered_under", relation_target="coffee_table"),
         _i("side_table", 20.0, 0.3),
         _i("bookshelf", 22.0, 0.3),
         _i("plant", 16.0, 0.25, count=1, per_area=18.0, max_count=3),
-        _i("painting", 14.0, 0.2),
+        _i("painting", 14.0, 0.2, relation_target="sofa"),
     ),
     "dining_room": (
         _i("dining_table", 7.0, 1.0),
@@ -148,17 +148,16 @@ PROGRAMMES: Dict[str, Tuple[ProgrammeItem, ...]] = {
         _i("rug", 12.0, 0.2),
     ),
     "bathroom": (
-        # No catalog priors or asset builders exist for sanitary ware yet, so
-        # a bathroom is deliberately furnished only with what can actually be
-        # built. Generating a `toilet` category with no builder would emit an
-        # object the Blender stage silently skips — worse than an empty room,
-        # because the scene graph would claim something the model lacks.
-        _i("cabinet", 3.5, 0.5),
-        _i("mirror", 2.5, 0.4),
+        _i("toilet", 1.0, 1.0),
+        _i("sink", 1.4, 0.9),
+        _i("shower", 2.6, 0.8),
+        _i("bathtub", 6.5, 0.6),
+        _i("mirror", 1.4, 0.4, relation_target="sink"),
+        _i("cabinet", 8.0, 0.3),
     ),
     "hallway": (
         _i("console_table", 6.0, 0.5),
-        _i("mirror", 5.0, 0.35),
+        _i("mirror", 5.0, 0.35, relation_target="console_table"),
         _i("rug", 6.0, 0.3),
         _i("plant", 7.0, 0.25),
         _i("painting", 5.0, 0.2),
@@ -172,7 +171,7 @@ PROGRAMMES: Dict[str, Tuple[ProgrammeItem, ...]] = {
            relation_target="dining_table"),
         _i("wardrobe", 18.0, 0.6),
         _i("kitchen_counter", 16.0, 0.5),
-        _i("coffee_table", 22.0, 0.4, relation="faces", relation_target="sofa"),
+        _i("coffee_table", 22.0, 0.4, relation_target="sofa"),
         _i("rug", 20.0, 0.25),
         _i("plant", 18.0, 0.2),
     ),

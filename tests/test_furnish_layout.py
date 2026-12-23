@@ -163,3 +163,83 @@ def test_a_second_companion_takes_the_free_side():
     # Rotation 0: the front faces +Y, so the head of the bed is toward -Y.
     assert left.position.y == pytest.approx(5.0 - (2.0 - 0.4) / 2)
     assert right.position.y == pytest.approx(left.position.y)
+
+
+# ---------------------------------------------------------------------------
+# Doors, windows and walls
+# ---------------------------------------------------------------------------
+
+
+def _near_wall_zone(graph, opening, reach):
+    """Floor within ``reach`` of an opening, across the opening's width."""
+    from shapely.geometry import LineString, Point
+
+    at = Point(opening["position"]["x"], opening["position"]["y"])
+    lines = [LineString([w["start"], w["end"]]) for w in graph["walls"]]
+    (x0, y0), (x1, y1) = min(lines, key=lambda line: line.distance(at)).coords
+    length = math.hypot(x1 - x0, y1 - y0)
+    ux, uy = (x1 - x0) / length, (y1 - y0) / length
+    half = opening["width"] / 2 - 0.05
+    return LineString([(at.x - ux * half, at.y - uy * half),
+                       (at.x + ux * half, at.y + uy * half)]).buffer(reach, cap_style=2)
+
+
+@pytest.fixture(scope="module", params=[APARTMENT, REAL_PLAN], ids=["apartment", "real"])
+def furnished(request, tmp_path_factory):
+    return _furnished(request.param, tmp_path_factory.mktemp("plan"))
+
+
+def test_the_scene_knows_its_doors_and_windows_without_photographs(furnished):
+    kinds = {o["kind"] for o in furnished["openings"]}
+    assert {"door", "window"} <= kinds
+
+
+def test_no_door_is_blocked_from_either_side(furnished):
+    doors = [_near_wall_zone(furnished, o, 0.6)
+             for o in furnished["openings"] if o["kind"] == "door"]
+    for obj in furnished["objects"]:
+        if obj["category"] in ("rug", "chair", "dining_chair", "office_chair"):
+            continue
+        for door in doors:
+            assert _footprint(obj).intersection(door).area < 0.03, obj["id"]
+
+
+def test_nothing_tall_stands_across_a_window(furnished):
+    windows = [_near_wall_zone(furnished, o, 0.4)
+               for o in furnished["openings"] if o["kind"] == "window"]
+    for obj in furnished["objects"]:
+        if obj["support"] == "on_object" or obj["dimensions"]["height"] <= 1.1:
+            continue
+        for window in windows:
+            assert _footprint(obj).intersection(window).area < 0.03, obj["id"]
+
+
+def test_wall_items_hang_on_a_wall_at_eye_level(furnished):
+    from shapely.geometry import Point, Polygon
+
+    rooms = {r["id"]: Polygon(r["polygon"]) for r in furnished["rooms"]}
+    hung = [o for o in furnished["objects"] if o["support"] == "wall"]
+    assert hung
+    for obj in hung:
+        at = Point(obj["position"]["x"], obj["position"]["y"])
+        assert rooms[obj["room_id"]].exterior.distance(at) < 0.3, obj["id"]
+        middle = obj["position"]["z"] + obj["dimensions"]["height"] / 2
+        assert 1.0 < middle < 2.4, obj["id"]
+
+
+def test_a_coffee_table_is_square_to_its_sofa(furnished):
+    by_room = {}
+    for obj in furnished["objects"]:
+        by_room.setdefault(obj["room_id"], {})[obj["category"]] = obj
+    for contents in by_room.values():
+        if {"sofa", "coffee_table"} <= contents.keys():
+            turn = contents["sofa"]["rotation_z"] - contents["coffee_table"]["rotation_z"]
+            assert min(turn % 90, 90 - turn % 90) < 1
+
+
+def test_a_bathroom_has_its_fittings(tmp_path):
+    graph = _furnished(APARTMENT, tmp_path)
+    bathrooms = {r["id"] for r in graph["rooms"] if r["room_type"] == "bathroom"}
+    assert bathrooms
+    fitted = {o["category"] for o in graph["objects"] if o["room_id"] in bathrooms}
+    assert {"toilet", "sink", "shower"} <= fitted

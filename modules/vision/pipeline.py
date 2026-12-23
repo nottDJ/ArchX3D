@@ -156,6 +156,16 @@ def analyse(
         graph.diagnostics["segmentation"] = seg_stats
         graph.diagnostics["room_classification"] = _classification_diagnostics(cad_results)
 
+        # Before furnishing, which has to keep doors and windows clear. This
+        # path used to leave them out, so a plan without photographs — the
+        # usual case — had wardrobes across windows and desks against doors.
+        graph.openings = (
+            _merge_reconstruction_openings(geometry, [], log)
+            if room_seg.is_reconstruction(geometry)
+            else _merge_cad_openings(_cad_document(geometry), walls, [], log)
+        )
+        assignment.stamp_room_ids([], [], graph.openings, regions)
+
         # No imagery is the case procedural furnishing exists for. The rooms
         # are typed from the drawing, so they can be furnished from their types
         # — a DXF on its own should still yield a furnished building, not a

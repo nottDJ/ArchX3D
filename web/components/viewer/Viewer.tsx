@@ -390,6 +390,9 @@ export function Viewer({
             onLockChange={setPointerLocked}
             onRoomChange={setOccupiedRoom}
             onPose={handlePose}
+            builtLampScale={
+              builtLighting?.interior.enabled ? builtLighting.interior.power_scale : undefined
+            }
             onLightInventory={setLightInventory}
             onFps={IS_DEVELOPMENT && settings.showStats ? setFps : undefined}
           />

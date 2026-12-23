@@ -44,6 +44,36 @@
 
 import type * as THREE from "three";
 
+/**
+ * The brightest a typical lamp may be, in viewer units, and how much of its
+ * colour is taken out.
+ *
+ * The scale above was measured with table and floor lamps. A ceiling light
+ * leaves the build at 45 W and every room has two, so a furnished flat came in
+ * several times too bright and clipped to flat peach. An eye, or a camera's
+ * exposure, adapts to the room it is in; the viewer has one fixed exposure, so
+ * the lamps are brought to it instead. White balance is the same story: 3000 K
+ * looks white to someone standing under it, and orange on a screen.
+ */
+export const TYPICAL_LAMP_LIMIT = 14;
+export const LAMP_WHITE_BALANCE = 0.65;
+
+/**
+ * What to multiply every lamp by so the typical one is within the limit.
+ *
+ * `builtScale` is the power the build itself scaled its lamps by. The limit is
+ * for a lamp at full power, so a model built for daylight keeps its lamps
+ * dimmer than the same model built for night.
+ */
+export function lampExposure(intensities: readonly number[], builtScale = 1): number {
+  const sorted = [...intensities].filter((value) => value > 0).sort((a, b) => a - b);
+  if (sorted.length === 0) return 1;
+  // Upper quartile: the ceiling lights that do the lighting, not the many
+  // small lamps around them, and not one odd bright fixture either.
+  const typical = sorted[Math.floor((sorted.length - 1) * 0.75)];
+  return Math.min(1, (TYPICAL_LAMP_LIMIT * (builtScale > 0 ? builtScale : 1)) / typical);
+}
+
 /** glTF candela per unit of viewer light intensity: the exporter's W→cd factor. */
 export const CANDELA_PER_VIEWER_UNIT = 683 / (4 * Math.PI);
 
