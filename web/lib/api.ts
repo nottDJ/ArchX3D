@@ -50,9 +50,8 @@ export function projectViewerUrl(projectId: string): string {
 /**
  * The GLB a generation job produced.
  *
- * The server resolves the job to its project's own model, and falls back to
- * the shared `output/model.glb` (what the one-shot `/api/generate` pipeline
- * writes) for a job it no longer knows, e.g. after a restart. The job id is
+ * The server resolves the job to its project's own model, including a job from
+ * before a restart, and answers 404 for one it does not know. The job id is
  * part of the path, so two builds never share a cache entry.
  */
 export function jobModelUrl(jobId: string): string {
@@ -62,6 +61,29 @@ export function jobModelUrl(jobId: string): string {
 /** The GLB produced by the wizard for one project. */
 export function projectModelUrl(projectId: string): string {
   return `${API_BASE_URL}/api/projects/${encodeURIComponent(projectId)}/model.glb`;
+}
+
+/* -------------------------------------------------------------------------- */
+/* What this computer can do                                                  */
+/* -------------------------------------------------------------------------- */
+
+/** `GET /api/capabilities`: the external programs ArchX3D found. */
+export interface Capabilities {
+  readonly version: string;
+  readonly blender: {
+    readonly available: boolean;
+    readonly path: string | null;
+    /** How to install it, when it is missing. */
+    readonly help: string | null;
+  };
+  readonly dwg: { readonly available: boolean; readonly converter?: string | null };
+  readonly storage: { readonly projects: string };
+}
+
+export async function fetchCapabilities(): Promise<Capabilities> {
+  const response = await fetch(`${API_BASE_URL}/api/capabilities`, { cache: "no-store" });
+  if (!response.ok) throw new Error(`Request failed (${response.status})`);
+  return (await response.json()) as Capabilities;
 }
 
 /* -------------------------------------------------------------------------- */

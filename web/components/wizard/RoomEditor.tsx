@@ -16,6 +16,10 @@ export interface RoomEditorProps {
   onFinish: (patch: RoomFinishEdit) => void;
   onLight: (lightId: string, patch: LightOverride) => void;
   onRemoveLight: (lightId: string) => void;
+  onRestoreLight: (lightId: string) => void;
+  /** Fixtures added here and not applied yet, by their place in the edits. */
+  addedLights: Array<{ index: number; kind: string }>;
+  onDropAddedLight: (index: number) => void;
   onAddLight: (kind: string) => void;
 }
 
@@ -37,6 +41,9 @@ export function RoomEditor({
   onFinish,
   onLight,
   onRemoveLight,
+  onRestoreLight,
+  addedLights,
+  onDropAddedLight,
   onAddLight,
 }: RoomEditorProps) {
   const [open, setOpen] = useState<"finishes" | "lighting" | null>(null);
@@ -57,7 +64,7 @@ export function RoomEditor({
         >
           <BulbIcon className="h-3.5 w-3.5" />
           Lighting
-          <span className="text-tertiary">({room.lights.length})</span>
+          <span className="text-tertiary">({room.lights.length - room.lights.filter((light) => removedLights.has(light.id)).length + addedLights.length})</span>
         </Tab>
       </div>
 
@@ -102,7 +109,7 @@ export function RoomEditor({
 
       {open === "lighting" && (
         <div className="space-y-2 border-t border-line-subtle px-4 py-3">
-          {room.lights.length === 0 && (
+          {room.lights.length === 0 && addedLights.length === 0 && (
             <p className="py-2 text-[11px] text-tertiary">
               No fixtures were recovered for this room. The generator will fall
               back to default lighting unless you add one.
@@ -132,14 +139,25 @@ export function RoomEditor({
                       </option>
                     ))}
                   </select>
-                  <button
-                    type="button"
-                    onClick={() => onRemoveLight(light.id)}
-                    title="Remove this fixture"
-                    className="rounded-md p-1.5 text-tertiary transition-colors hover:bg-surface-hover hover:text-danger-text"
-                  >
-                    <TrashIcon className="h-3.5 w-3.5" />
-                  </button>
+                  {removed ? (
+                    <button
+                      type="button"
+                      onClick={() => onRestoreLight(light.id)}
+                      className="rounded-md px-1.5 py-1 text-[11px] text-secondary transition-colors hover:bg-surface-hover hover:text-primary"
+                    >
+                      Restore
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => onRemoveLight(light.id)}
+                      title="Remove this fixture"
+                      aria-label={`Remove ${light.kind.replace(/_/g, " ")}`}
+                      className="rounded-md p-1.5 text-tertiary transition-colors hover:bg-surface-hover hover:text-danger-text"
+                    >
+                      <TrashIcon className="h-3.5 w-3.5" />
+                    </button>
+                  )}
                 </div>
 
                 <div className="grid grid-cols-3 gap-2">
@@ -201,6 +219,25 @@ export function RoomEditor({
               </article>
             );
           })}
+
+          {addedLights.map((entry) => (
+            <div
+              key={entry.index}
+              className="flex items-center gap-2 rounded-lg border border-accent-border bg-accent-surface px-2.5 py-1.5 text-[11px] text-accent-text"
+            >
+              <span className="flex-1">
+                New {entry.kind.replace(/_/g, " ")} — added when you apply
+              </span>
+              <button
+                type="button"
+                onClick={() => onDropAddedLight(entry.index)}
+                aria-label={`Do not add ${entry.kind.replace(/_/g, " ")}`}
+                className="rounded-md p-1.5 transition-colors hover:bg-surface-hover hover:text-danger-text"
+              >
+                <TrashIcon className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          ))}
 
           <div className="flex items-center gap-2 pt-1">
             <select

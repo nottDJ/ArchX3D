@@ -42,7 +42,7 @@
  */
 
 import Link from "next/link";
-import { useSearchParams } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { DropZone } from "./DropZone";
@@ -53,8 +53,12 @@ import {
   Badge,
   Button,
   Card,
+  ConfirmDialog,
   EmptyState,
+  Field,
+  Input,
   Progress,
+  Select,
   Spinner,
   cn,
   useToast,
@@ -72,13 +76,16 @@ import {
   WalkIcon,
   WarningIcon,
 } from "@/components/ui/icons";
-import { fetchApiKeyStatus, projectViewerUrl } from "@/lib/api";
+import { fetchApiKeyStatus, fetchCapabilities, projectViewerUrl } from "@/lib/api";
 import { formatBytes, formatDuration, pluralise } from "@/lib/format";
 import { register, touch } from "@/lib/projects";
 import {
+  DRAWING_UNITS,
   isJobFinished,
   jobProgress,
   jobStages,
+  MAX_WALL_HEIGHT,
+  MIN_WALL_HEIGHT,
   resumeStep,
   wizardApi,
   WizardApiError,
@@ -93,6 +100,10 @@ import {
 
 /** How often to poll a running job. Analysis is slow; this is not a hot loop. */
 const POLL_INTERVAL_MS = 1500;
+/** Failed polls in a row before the user is told. One is a hiccup. */
+const POLL_FAILURES_BEFORE_NOTICE = 3;
+
+const LOST_CONTACT = "Trying to reach ArchX3D's engine again";
 
 interface Problem {
   tone: "warning" | "danger";
@@ -119,55 +130,134 @@ export function Wizard() {
   /** The user's choice for this run. Photographs are only uploaded if true. */
   const [useAi, setUseAi] = useState(true);
   const [cancelling, setCancelling] = useState(false);
+  /** How the drawing is read. Empty means "work it out" / the default. */
+  const [wallHeight, setWallHeight] = useState("");
+  const [drawingScale, setDrawingScale] = useState("");
+  /** Asked before an analysis replaces a review the user has edited. */
+  const [confirmReplace, setConfirmReplace] = useState(false);
+  /** Why no model can be built on this computer; `null` when one can. */
+  const [buildProblem, setBuildProblem] = useState<string | null>(null);
+  /** Bumped when a different scene is loaded, so the editor starts clean. */
+  const [reviewKey, setReviewKey] = useState(0);
 
   // ---- Resume a stored project ------------------------------------------
   //
   // `/new?project_id=…`. Read once per id: after that the wizard's own state
   // is the truth, and re-reading the URL would yank the user back a step.
+  const router = useRouter();
   const searchParams = useSearchParams();
   const resumeId = (searchParams.get("project_id") ?? "").trim();
   const [resuming, setResuming] = useState(resumeId !== "");
   const resumed = useRef<string | null>(null);
+  /** The job being watched vanished: the engine was restarted under it. */
+  const interrupted = useRef(false);
+  const [resumeFailed, setResumeFailed] = useState(false);
+  const [resumeAttempt, setResumeAttempt] = useState(0);
+
+  /** Show a project as the server describes it, at the step it has reached. */
+  const adopt = useCallback((project: ProjectDetail, payload: ReviewPayload | null) => {
+    setManifest(project);
+    register(project);
+    setReview(payload);
+    setReviewKey((key) => key + 1);
+    setJob(project.active_job);
+    setDetail(project);
+    setRejected([]);
+    setWallHeight(project.analysis_options?.wall_height?.toString() ?? "");
+    setDrawingScale(project.analysis_options?.scale?.toString() ?? "");
+  }, []);
 
   useEffect(() => {
-    if (!resumeId || resumed.current === resumeId) return;
+    if (!resumeId) {
+      // "New" while a project is open: the page is the same one, so without
+      // this it would go on showing that project.
+      if (resumed.current) {
+        resumed.current = null;
+        setStep("plan");
+        setManifest(null);
+        setReview(null);
+        setJob(null);
+        setDetail(null);
+        setProblem(null);
+        setRejected([]);
+        setWallHeight("");
+        setDrawingScale("");
+        setResumeFailed(false);
+      }
+      setResuming(false);
+      return;
+    }
+    if (resumed.current === resumeId) return;
     resumed.current = resumeId;
     let cancelled = false;
+    let settled = false;
     setResuming(true);
+    setResumeFailed(false);
+    setProblem(null);
 
     (async () => {
       try {
         const project = await wizardApi.project(resumeId);
         if (cancelled) return;
-        const target = resumeStep(project);
-        // The review needs its payload before the step can render.
-        const payload = target === "review" ? await wizardApi.review(resumeId) : null;
+        let target = resumeStep(project);
+        let payload: ReviewPayload | null = null;
+        if (target === "review") {
+          try {
+            payload = await wizardApi.review(resumeId);
+          } catch (exc) {
+            // The drawing is still there, so the way on is to analyse it again.
+            if (!(exc instanceof WizardApiError) || exc.status !== 404) throw exc;
+            target = "images";
+            setProblem({
+              tone: "warning",
+              title: "This project needs to be analysed again",
+              detail: "Its saved analysis is missing or cannot be read. The drawing is intact.",
+            });
+          }
+        }
         if (cancelled) return;
-        setManifest(project);
-        register(project);
-        setReview(payload);
-        setJob(project.active_job);
-        setDetail(project);
+        adopt(project, payload);
         setStep(target);
+        if (interrupted.current && !project.active_job) {
+          setProblem({
+            tone: "warning",
+            title: "ArchX3D was restarted while it was working",
+            detail: "That run was not finished. The project is as it was before it; start it again when you are ready.",
+          });
+        } else if (!project.active_job && project.last_job?.status === "FAILED") {
+          setProblem({
+            tone: "warning",
+            title:
+              project.last_job.kind === "analyse"
+                ? "The last analysis did not finish"
+                : "The last build did not finish",
+            detail: project.last_job.error ?? "No reason was recorded.",
+          });
+        }
       } catch (exc) {
         if (!cancelled) {
+          setResumeFailed(true);
           setProblem({
             tone: "danger",
             title: "Could not open that project",
-            detail:
-              (exc instanceof Error ? exc.message : String(exc)) +
-              " You can start a new one below.",
+            detail: exc instanceof Error ? exc.message : String(exc),
           });
         }
       } finally {
-        if (!cancelled) setResuming(false);
+        if (!cancelled) {
+          settled = true;
+          interrupted.current = false;
+          setResuming(false);
+        }
       }
     })();
 
     return () => {
       cancelled = true;
+      // Interrupted before it finished: let the next run start over.
+      if (!settled && resumed.current === resumeId) resumed.current = null;
     };
-  }, [resumeId]);
+  }, [resumeId, resumeAttempt, adopt]);
 
   // Whether AI analysis is even possible, so the images step can say what
   // will happen to the photographs before the user commits to it.
@@ -180,43 +270,73 @@ export function Wizard() {
       .catch(() => {
         // Unknown: the server decides at analysis time and reports what it did.
       });
+    fetchCapabilities()
+      .then((found) => {
+        if (!cancelled) setBuildProblem(found.blender.available ? null : found.blender.help);
+      })
+      .catch(() => {
+        // Unknown: the build says so itself if Blender is missing.
+      });
     return () => {
       cancelled = true;
     };
   }, []);
 
   // ---- Job polling -------------------------------------------------------
-  const pollTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  //
+  // A poll that fails is retried for as long as the page is open: the job is
+  // running in another process and does not care that one request was lost.
+  // Only the server saying it has no such job ends it — ArchX3D was restarted
+  // — and then the project itself says how far it got.
+  const jobId = job?.job_id;
+  const jobRunning = Boolean(job && !isJobFinished(job.status));
 
   useEffect(() => {
-    if (!job || isJobFinished(job.status)) return;
+    if (!jobId || !jobRunning || !projectId) return;
 
     let cancelled = false;
+    let timer: ReturnType<typeof setTimeout>;
+    let failures = 0;
+
     const tick = async () => {
       try {
-        const next = await wizardApi.job(job.job_id);
+        const next = await wizardApi.job(jobId);
         if (cancelled) return;
-        setJob(next);
-        if (!isJobFinished(next.status)) {
-          pollTimer.current = setTimeout(tick, POLL_INTERVAL_MS);
+        if (failures >= POLL_FAILURES_BEFORE_NOTICE) {
+          setProblem((current) => (current?.title === LOST_CONTACT ? null : current));
         }
+        failures = 0;
+        setJob(next);
+        if (isJobFinished(next.status)) return;
       } catch (exc) {
-        if (!cancelled) {
+        if (cancelled) return;
+        if (exc instanceof WizardApiError && exc.status === 404) {
+          // Read the project again from the start.
+          setJob(null);
+          interrupted.current = true;
+          resumed.current = null;
+          setResumeAttempt((attempt) => attempt + 1);
+          return;
+        }
+        failures += 1;
+        if (failures === POLL_FAILURES_BEFORE_NOTICE) {
           setProblem({
-            tone: "danger",
-            title: "Lost contact with the server",
-            detail: exc instanceof Error ? exc.message : String(exc),
+            tone: "warning",
+            title: LOST_CONTACT,
+            detail:
+              "The last few progress checks went unanswered. This page picks up again by itself.",
           });
         }
       }
+      timer = setTimeout(tick, POLL_INTERVAL_MS * Math.min(1 + failures, 6));
     };
 
-    pollTimer.current = setTimeout(tick, POLL_INTERVAL_MS);
+    timer = setTimeout(tick, POLL_INTERVAL_MS);
     return () => {
       cancelled = true;
-      if (pollTimer.current) clearTimeout(pollTimer.current);
+      clearTimeout(timer);
     };
-  }, [job]);
+  }, [jobId, jobRunning, projectId]);
 
   // When analysis finishes, pull the review payload and advance.
   useEffect(() => {
@@ -224,9 +344,16 @@ export function Wizard() {
     let cancelled = false;
     (async () => {
       try {
-        const payload = await wizardApi.review(projectId);
+        const [payload, project] = await Promise.all([
+          wizardApi.review(projectId),
+          wizardApi.project(projectId),
+        ]);
         if (!cancelled) {
           setReview(payload);
+          setReviewKey((key) => key + 1);
+          setManifest(project);
+          setDetail(project);
+          register(project);
           setStep("review");
         }
       } catch (exc) {
@@ -304,6 +431,10 @@ export function Wizard() {
       // is invisible from the dashboard, which is where users look for it.
       register(created);
       setStep("images");
+      // The address names the project from now on, so a reload or Back returns
+      // to it instead of to an empty wizard.
+      resumed.current = created.project_id;
+      router.replace(`/new/?project_id=${encodeURIComponent(created.project_id)}`);
       return created;
     }, "Could not create the project");
 
@@ -329,12 +460,33 @@ export function Wizard() {
       return null;
     }, "Could not remove the image");
 
-  const handleAnalyse = () =>
+  const handleAnalyse = (replaceEdits = false) =>
     run(async () => {
       if (!projectId) return null;
-      const started = await wizardApi.analyse(projectId, { use_ai: useAi });
-      setJob(started);
-      return started;
+      const height = Number(wallHeight);
+      if (wallHeight && !(height >= MIN_WALL_HEIGHT && height <= MAX_WALL_HEIGHT)) {
+        throw new Error(
+          `The storey height must be between ${MIN_WALL_HEIGHT} and ${MAX_WALL_HEIGHT} metres.`,
+        );
+      }
+      try {
+        const started = await wizardApi.analyse(projectId, {
+          use_ai: useAi,
+          ...(wallHeight ? { wall_height: height } : {}),
+          ...(drawingScale ? { scale: Number(drawingScale) } : {}),
+          ...(replaceEdits ? { replace_edits: true } : {}),
+        });
+        setConfirmReplace(false);
+        setJob(started);
+        return started;
+      } catch (exc) {
+        if (exc instanceof WizardApiError && exc.code === "review_edited") {
+          setConfirmReplace(true);
+          return null;
+        }
+        setConfirmReplace(false);
+        throw exc;
+      }
     }, "Could not start the analysis");
 
   /** Stop the running job. The server leaves the project as it was. */
@@ -359,15 +511,38 @@ export function Wizard() {
   const handleBackToReview = () =>
     run(async () => {
       if (!projectId) return null;
-      const payload = await wizardApi.review(projectId);
+      const [payload, project] = await Promise.all([
+        wizardApi.review(projectId),
+        wizardApi.project(projectId),
+      ]);
       setReview(payload);
+      setReviewKey((key) => key + 1);
+      setDetail(project);
+      setManifest(project);
       setJob(null);
       setStep("review");
       return payload;
     }, "Could not reopen the review");
 
+  /** Return to the drawing and photographs, to change them and analyse again. */
+  const handleBackToInputs = () => {
+    setProblem(null);
+    setJob(null);
+    setStep("images");
+  };
+
+  const handleRestoreReview = () =>
+    run(async () => {
+      if (!projectId) return null;
+      const payload = await wizardApi.restoreReview(projectId);
+      const project = await wizardApi.project(projectId);
+      adopt(project, payload);
+      toast({ tone: "success", title: "Earlier review restored" });
+      return payload;
+    }, "Could not restore the earlier review");
+
   const handleApplyEdits = async (edits: ReviewEdits) => {
-    await run(async () => {
+    const response = await run(async () => {
       if (!projectId) return null;
       const response = await wizardApi.applyEdits(projectId, edits);
       setReview(response.review);
@@ -391,6 +566,7 @@ export function Wizard() {
       }
       return response;
     }, "Could not apply your changes");
+    return response?.validation ?? null;
   };
 
   /** The options of the last build, so "Try again" repeats the same request. */
@@ -435,6 +611,23 @@ export function Wizard() {
             onDismiss={() => setProblem(null)}
           >
             {problem.detail}
+            {resumeFailed && (
+              <div className="mt-2 flex flex-wrap gap-2">
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => {
+                    resumed.current = null;
+                    setResumeAttempt((attempt) => attempt + 1);
+                  }}
+                >
+                  Try again
+                </Button>
+                <Button asChild variant="ghost" size="sm">
+                  <Link href="/projects">All projects</Link>
+                </Button>
+              </div>
+            )}
           </Alert>
         )}
 
@@ -445,7 +638,7 @@ export function Wizard() {
           </p>
         )}
 
-        {!resuming && step === "plan" && <PlanStep busy={busy} onFiles={handleDxf} />}
+        {!resuming && !resumeFailed && step === "plan" && <PlanStep busy={busy} onFiles={handleDxf} />}
 
         {step === "images" && manifest && (
           <>
@@ -456,11 +649,20 @@ export function Wizard() {
               rejected={rejected}
               onFiles={handleImages}
               onRemove={handleRemoveImage}
-              onContinue={handleAnalyse}
+              onContinue={() => handleAnalyse()}
               analysing={job?.kind === "analyse" && !isJobFinished(job.status)}
               aiKeyConfigured={aiKeyConfigured}
               useAi={useAi}
               onUseAi={setUseAi}
+              wallHeight={wallHeight}
+              onWallHeight={setWallHeight}
+              drawingScale={drawingScale}
+              onDrawingScale={setDrawingScale}
+              onBackToReview={
+                manifest.stage === "analysed" || manifest.stage === "generated"
+                  ? handleBackToReview
+                  : undefined
+              }
             />
             {/* Drawn while running *and* after it stops short: a failed or
                 cancelled analysis must stay on screen with its reason. */}
@@ -472,7 +674,7 @@ export function Wizard() {
                 cancelling={cancelling}
                 onCancel={handleCancel}
                 actions={
-                  <Button variant="primary" size="sm" onClick={handleAnalyse} loading={busy}>
+                  <Button variant="primary" size="sm" onClick={() => handleAnalyse()} loading={busy}>
                     Try again
                   </Button>
                 }
@@ -482,7 +684,23 @@ export function Wizard() {
         )}
 
         {step === "review" && review && manifest && (
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <Button variant="ghost" size="sm" onClick={handleBackToInputs} disabled={busy}>
+              Change photographs or drawing settings
+            </Button>
+            {detail?.previous_review && (
+              <Button variant="ghost" size="sm" onClick={handleRestoreReview} disabled={busy}>
+                Restore the review from {formatSavedAt(detail.previous_review.saved_at)}
+              </Button>
+            )}
+          </div>
+        )}
+
+        {step === "review" && review && manifest && (
           <ReviewStep
+            key={`${manifest.project_id}:${reviewKey}`}
+            initialLighting={manifest.lighting}
+            buildProblem={buildProblem}
             projectId={manifest.project_id}
             review={review}
             busy={busy}
@@ -513,7 +731,7 @@ export function Wizard() {
                 <Button variant="secondary" size="sm" onClick={handleBackToReview} disabled={busy}>
                   Back to review
                 </Button>
-                {projectId && job.status === "FAILED" && (
+                {projectId && job.status === "FAILED" && job.result?.build_log && (
                   <Button asChild variant="ghost" size="sm">
                     <a href={wizardApi.fileUrl(projectId, "build.log")} target="_blank" rel="noreferrer">
                       Open the build log
@@ -533,6 +751,17 @@ export function Wizard() {
           />
         )}
 
+        <ConfirmDialog
+          open={confirmReplace}
+          onOpenChange={setConfirmReplace}
+          title="Replace your edited review?"
+          description="You have edited this project's review. Analysing again starts a new one from the drawing. Your edited review is kept, and you can restore it from the review step."
+          confirmLabel="Analyse again"
+          destructive={false}
+          loading={busy}
+          onConfirm={() => handleAnalyse(true)}
+        />
+
         {/* Position in the flow, for orientation on a long page. */}
         {step !== "walkthrough" && (
           <p className="text-center text-xs text-tertiary">
@@ -542,6 +771,14 @@ export function Wizard() {
       </div>
     </AppShell>
   );
+}
+
+/** `2026-12-24T03:10:00` as the user's own short date and time. */
+function formatSavedAt(value: string): string {
+  const date = new Date(value);
+  return Number.isNaN(date.getTime())
+    ? "earlier"
+    : date.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
 }
 
 /* -------------------------------------------------------------------------- */
@@ -680,6 +917,11 @@ function ImagesStep({
   aiKeyConfigured,
   useAi,
   onUseAi,
+  wallHeight,
+  onWallHeight,
+  drawingScale,
+  onDrawingScale,
+  onBackToReview,
 }: {
   manifest: ProjectManifest;
   projectId: string;
@@ -693,6 +935,12 @@ function ImagesStep({
   aiKeyConfigured: boolean | null;
   useAi: boolean;
   onUseAi: (value: boolean) => void;
+  wallHeight: string;
+  onWallHeight: (value: string) => void;
+  drawingScale: string;
+  onDrawingScale: (value: string) => void;
+  /** Leave the existing analysis as it is. Absent before the first one. */
+  onBackToReview?: () => void;
 }) {
   const images = manifest.images ?? [];
   const hasImages = images.length > 0;
@@ -812,12 +1060,64 @@ function ImagesStep({
         </Alert>
       )}
 
+      <details className="rounded-lg border border-line-subtle bg-surface">
+        <summary className="cursor-pointer px-4 py-2.5 text-xs font-medium text-secondary transition-colors hover:text-primary">
+          Drawing settings
+        </summary>
+        <div className="grid gap-4 border-t border-line-subtle p-4 sm:grid-cols-2">
+          <Field
+            label="Storey height"
+            hint="Floor to ceiling, in metres. A plan does not state it, so 3 m is used unless you set one."
+          >
+            <Input
+              type="number"
+              inputMode="decimal"
+              min={MIN_WALL_HEIGHT}
+              max={MAX_WALL_HEIGHT}
+              step={0.1}
+              placeholder="3.0"
+              value={wallHeight}
+              disabled={busy || analysing}
+              onChange={(event) => onWallHeight(event.target.value)}
+            />
+          </Field>
+          <Field
+            label="Drawing units"
+            hint="Worked out from the drawing. Set them only if the rooms come out the wrong size."
+          >
+            <Select
+              value={drawingScale}
+              disabled={busy || analysing}
+              onChange={(event) => onDrawingScale(event.target.value)}
+            >
+              <option value="">Automatic</option>
+              {DRAWING_UNITS.map((unit) => (
+                <option key={unit.label} value={String(unit.scale)}>
+                  {unit.label}
+                </option>
+              ))}
+            </Select>
+          </Field>
+        </div>
+      </details>
+
       <div className="flex flex-wrap items-center justify-between gap-3 border-t border-line-subtle pt-4">
-        <p className="text-xs text-tertiary">
-          {hasImages
-            ? `${pluralise(images.length, "image")} attached.`
-            : "Reference images are optional."}
-        </p>
+        {onBackToReview ? (
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={onBackToReview}
+            disabled={busy || analysing}
+          >
+            Back to review
+          </Button>
+        ) : (
+          <p className="text-xs text-tertiary">
+            {hasImages
+              ? `${pluralise(images.length, "image")} attached.`
+              : "Reference images are optional."}
+          </p>
+        )}
 
         <Button
           variant="primary"
@@ -1034,6 +1334,19 @@ function WalkthroughStep({
 
   return (
     <div className="space-y-4">
+      {detail?.model_outdated && (
+        <Alert tone="warning" title="This model is older than your review">
+          <p>You changed the review after building it. Rebuild to see those changes.</p>
+          <Button variant="secondary" size="sm" className="mt-2" onClick={onBackToReview}>
+            Review and rebuild
+          </Button>
+        </Alert>
+      )}
+      {manifest.video_problem && (
+        <Alert tone="warning" title="There is no walkthrough video">
+          {manifest.video_problem}
+        </Alert>
+      )}
       <Card elevation="raised" className="overflow-hidden">
         <div className="flex items-start gap-3 border-b border-line-subtle bg-success-surface p-4">
           <span className="flex size-8 shrink-0 items-center justify-center rounded-md border border-success-border text-success-text [&_svg]:size-4">

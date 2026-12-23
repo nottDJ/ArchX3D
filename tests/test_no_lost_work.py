@@ -206,6 +206,20 @@ def test_a_failed_reanalysis_of_an_edited_project_changes_nothing(api, monkeypat
     assert described["review_edited"] is True and described["previous_review"] is None
 
 
+def test_a_model_older_than_the_review_is_reported(api):
+    client, project_api, _ = api
+    project = _project(project_api)
+    output = os.path.join(project_api.project_dir(project), "output")
+    os.makedirs(output, exist_ok=True)
+    with open(os.path.join(output, "model.glb"), "wb") as fh:
+        fh.write(b"glTF")
+    project_api.update_manifest(
+        project, lambda m: m.update(stage="generated", generated_at="2026-01-01T00:00:00"))
+    assert project_api.describe_project(project)["model_outdated"] is False
+    _remove_first_object(client, project_api, project)
+    assert project_api.describe_project(project)["model_outdated"] is True
+
+
 # ---------------------------------------------------------------------------
 # Saving is all or nothing
 # ---------------------------------------------------------------------------

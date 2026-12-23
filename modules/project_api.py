@@ -440,6 +440,10 @@ def describe_project(project_id: str) -> Dict[str, Any]:
     active = JOBS.active_for(project_id)
     manifest["active_job"] = active.to_dict() if active else None
     manifest["review_edited"] = _review_edited(project_id, manifest)
+    # Both are local timestamps of the same form, so they compare as text.
+    manifest["model_outdated"] = bool(
+        manifest["has_model"] and manifest.get("generated_at")
+        and (manifest.get("review_edited_at") or "") > manifest["generated_at"])
     previous = _read_json(os.path.join(root, "data", PREVIOUS_REVIEW, "about.json"))
     manifest["previous_review"] = (
         {"saved_at": previous.get("saved_at")} if previous else None)
@@ -1412,9 +1416,11 @@ def _run_generation(job: Job, project_id: str, options: Dict[str, Any]) -> None:
         environment["ARCHX3D_DATA_ROOT"] = work
         environment.pop("ARCHX3D_BASE_DIR", None)
 
+        # A log from an earlier build must not be read as this one's.
+        _remove_quietly(os.path.join(root, "output", "build.log"))
         result = _run_child(job, command, cwd=work, env=environment,
                             timeout=limits.build_limit(video=rendering))
-        _save_build_log(root, result)
+        job.result["build_log"] = _save_build_log(root, result)
         if result.returncode != 0:
             raise RuntimeError("The 3D build failed: %s" % _failure_summary(result.stderr))
 
@@ -1470,8 +1476,15 @@ def _run_generation(job: Job, project_id: str, options: Dict[str, Any]) -> None:
         _discard(work)
 
 
-def _save_build_log(root: str, result: subprocess.CompletedProcess) -> None:
-    """Keep the build's full log beside its outputs.
+def _remove_quietly(path: str) -> None:
+    try:
+        os.remove(path)
+    except OSError:
+        pass
+
+
+def _save_build_log(root: str, result: subprocess.CompletedProcess) -> bool:
+    """Keep the build's full log beside its outputs. Whether it was written.
 
     The job reports a few lines; the reason a build failed is usually thirty
     lines further up. ``output/build.log`` is the one place to look, and is
@@ -1482,8 +1495,9 @@ def _save_build_log(root: str, result: subprocess.CompletedProcess) -> None:
         with open(os.path.join(root, "output", "build.log"), "w", encoding="utf-8") as fh:
             fh.write("exit code: %s\n\n--- log ---\n%s\n--- output ---\n%s\n"
                      % (result.returncode, result.stderr or "", result.stdout or ""))
+        return True
     except OSError:
-        pass
+        return False
 
 
 # ---------------------------------------------------------------------------

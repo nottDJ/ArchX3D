@@ -59,6 +59,11 @@ export interface LightOverride {
 }
 
 export interface AddObjectSpec extends ObjectOverride {
+  /**
+   * Identifies this addition until it is applied, e.g. `new:3`. Given by the
+   * reducer and never sent: the server names the object it creates.
+   */
+  key?: string;
   /** Clone this object; omit to create a fresh one from `category`. */
   source_id?: string;
   category?: string;
@@ -81,6 +86,22 @@ export interface EditorDoc {
   removedLights: string[];
   added: AddObjectSpec[];
   addedLights: AddLightSpec[];
+}
+
+const PENDING_PREFIX = "new:";
+
+/** Whether an id names an object that exists only in the pending edits. */
+export function isPendingId(id: string): boolean {
+  return id.startsWith(PENDING_PREFIX);
+}
+
+/** Give each new spec a key no other pending addition has. */
+function withKeys(existing: AddObjectSpec[], specs: AddObjectSpec[]): AddObjectSpec[] {
+  let last = 0;
+  for (const spec of existing) {
+    last = Math.max(last, Number(spec.key?.slice(PENDING_PREFIX.length)) || 0);
+  }
+  return specs.map((spec) => ({ ...spec, key: `${PENDING_PREFIX}${(last += 1)}` }));
 }
 
 export const EMPTY_DOC: EditorDoc = {
@@ -150,7 +171,7 @@ export function toEdits(doc: EditorDoc): ReviewEdits {
   if (Object.keys(doc.finishes).length) edits.room_finishes = doc.finishes;
   if (Object.keys(doc.lights).length) edits.light_overrides = doc.lights;
   if (doc.removedLights.length) edits.remove_lights = doc.removedLights;
-  if (doc.added.length) edits.add_objects = doc.added;
+  if (doc.added.length) edits.add_objects = doc.added.map(({ key: _key, ...spec }) => spec);
   if (doc.addedLights.length) edits.add_lights = doc.addedLights;
   return edits;
 }
@@ -171,17 +192,21 @@ export type EditorAction =
   | { type: "finish"; roomId: string; patch: RoomFinishEdit }
   | { type: "light"; lightId: string; patch: LightOverride }
   | { type: "remove-light"; lightId: string }
+  | { type: "restore-light"; lightId: string }
+  | { type: "drop-added-light"; index: number }
   | { type: "add-light"; spec: AddLightSpec }
   | { type: "copy"; specs: AddObjectSpec[] }
   | { type: "add"; specs: AddObjectSpec[] }
   | { type: "undo" }
   | { type: "redo" }
+  /** Bring back edits saved from an earlier visit. */
+  | { type: "load"; doc: EditorDoc }
   | { type: "reset" };
 
 /** Actions that change the document and therefore create a history entry. */
 const MUTATING = new Set([
   "patch", "revert", "remove", "restore", "keep", "room-type", "finish", "light",
-  "remove-light", "add-light", "add",
+  "remove-light", "restore-light", "drop-added-light", "add-light", "add",
 ]);
 
 export function editorReducer(state: EditorState, action: EditorAction): EditorState {
@@ -229,6 +254,9 @@ export function editorReducer(state: EditorState, action: EditorAction): EditorS
     case "reset":
       return { ...INITIAL_STATE, clipboard: state.clipboard };
 
+    case "load":
+      return { ...INITIAL_STATE, doc: { ...EMPTY_DOC, ...action.doc } };
+
     default:
       break;
   }
@@ -253,10 +281,18 @@ function applyToDoc(doc: EditorDoc, action: EditorAction): EditorDoc {
     case "patch": {
       if (!action.ids.length) return doc;
       const overrides = { ...doc.overrides };
+      const pending = new Set(action.ids.filter(isPendingId));
       for (const id of action.ids) {
-        overrides[id] = mergeOverride(overrides[id], action.patch);
+        if (!pending.has(id)) overrides[id] = mergeOverride(overrides[id], action.patch);
       }
-      return { ...doc, overrides };
+      // An object that is not applied yet has nothing to override: the edit
+      // changes what will be added.
+      const added = pending.size
+        ? doc.added.map((spec) =>
+            spec.key && pending.has(spec.key) ? patchSpec(spec, action.patch) : spec,
+          )
+        : doc.added;
+      return { ...doc, overrides, added };
     }
 
     case "revert": {
@@ -274,12 +310,14 @@ function applyToDoc(doc: EditorDoc, action: EditorAction): EditorDoc {
     }
 
     case "remove": {
-      const removed = [...new Set([...doc.removed, ...action.ids])];
+      const applied = action.ids.filter((id) => !isPendingId(id));
+      const removed = [...new Set([...doc.removed, ...applied])];
+      const added = doc.added.filter((spec) => !spec.key || !action.ids.includes(spec.key));
       // Dropping a removed object's pending edits keeps the payload honest:
       // the server would reject overrides for something being deleted.
       const overrides = { ...doc.overrides };
       for (const id of action.ids) delete overrides[id];
-      return { ...doc, removed, overrides };
+      return { ...doc, removed, overrides, added };
     }
 
     case "restore":
@@ -288,6 +326,7 @@ function applyToDoc(doc: EditorDoc, action: EditorAction): EditorDoc {
     case "keep": {
       const kept = new Set(doc.kept);
       for (const id of action.ids) {
+        if (isPendingId(id)) continue;
         action.keep ? kept.add(id) : kept.delete(id);
       }
       return { ...doc, kept: [...kept] };
@@ -336,15 +375,35 @@ function applyToDoc(doc: EditorDoc, action: EditorAction): EditorDoc {
       };
     }
 
+    case "restore-light":
+      return {
+        ...doc,
+        removedLights: doc.removedLights.filter((id) => id !== action.lightId),
+      };
+
+    case "drop-added-light":
+      return {
+        ...doc,
+        addedLights: doc.addedLights.filter((_, index) => index !== action.index),
+      };
+
     case "add-light":
       return { ...doc, addedLights: [...doc.addedLights, action.spec] };
 
     case "add":
-      return { ...doc, added: [...doc.added, ...action.specs] };
+      return { ...doc, added: [...doc.added, ...withKeys(doc.added, action.specs)] };
 
     default:
       return doc;
   }
+}
+
+function patchSpec(spec: AddObjectSpec, patch: ObjectOverride): AddObjectSpec {
+  const next: AddObjectSpec = { ...spec, ...mergeOverride(spec, patch) };
+  // A copy that has become something else is no longer a copy: the server
+  // takes a clone's category from its source.
+  if (patch.category) delete next.source_id;
+  return next;
 }
 
 function mergeOverride(
@@ -371,6 +430,8 @@ export interface ResolvedObject {
   room: ReviewRoom;
   edited: boolean;
   removed: boolean;
+  /** The addition this stands for, when the object is not applied yet. */
+  pending?: AddObjectSpec;
 }
 
 /**
@@ -397,7 +458,103 @@ export function resolveObjects(
       });
     }
   }
+
+  // Additions are shown as soon as they are made. Before, only the pending
+  // counter moved, so a duplicate looked like a button that did nothing.
+  for (const spec of doc.added) {
+    if (!spec.key) continue;
+    const source = spec.source_id ? index.get(spec.source_id)?.object : undefined;
+    const room = review.rooms.find((entry) => entry.id === (spec.room_id ?? source?.room_id));
+    if (!room) continue;
+    index.set(spec.key, {
+      object: pendingObject(spec, room, review, source),
+      room,
+      edited: false,
+      removed: false,
+      pending: spec,
+    });
+  }
   return index;
+}
+
+/** A pending addition as the object it will become. */
+function pendingObject(
+  spec: AddObjectSpec,
+  room: ReviewRoom,
+  review: ReviewPayload,
+  source?: ReviewObject,
+): ReviewObject {
+  const category = spec.category ?? source?.category ?? "object";
+  const prior = review.vocabulary?.categories?.find((entry) => entry.category === category);
+  const [width = 0.6, depth = 0.6, height = 0.6] = prior?.typical ?? [];
+  const base: ReviewObject = source ?? {
+    id: spec.key ?? "",
+    category,
+    label: "",
+    group: prior?.group ?? "furniture",
+    room_id: room.id,
+    position: {
+      x: (room.bounds_min[0] + room.bounds_max[0]) / 2,
+      y: (room.bounds_min[1] + room.bounds_max[1]) / 2,
+      z: 0,
+    },
+    rotation_z: 0,
+    dimensions: { width, depth, height },
+    material: "",
+    material_family: "",
+    color_hex: "",
+    asset: "",
+    asset_score: 0,
+    asset_quality: "none",
+    confidence: 1,
+    band: "accept",
+    uncertain: false,
+    locked: false,
+    support: prior?.support ?? "floor",
+    support_id: "",
+    will_build: true,
+    source_images: [],
+    observation_count: 0,
+    flags: [],
+    distance_to_nearest_wall: 0,
+  };
+  return withOverride(
+    {
+      ...base,
+      id: spec.key ?? "",
+      room_id: room.id,
+      // The server makes a copy a free-standing, unlocked, certain object.
+      support: base.support === "on_object" ? "floor" : base.support,
+      support_id: "",
+      uncertain: false,
+      locked: false,
+      will_build: true,
+      confidence: 1,
+      observation_count: 0,
+      source_images: [],
+    },
+    spec,
+  );
+}
+
+/**
+ * A new object of `category`, placed at a room's middle.
+ *
+ * Clamped into the room's outline: the middle of an L-shaped room's bounding
+ * box can fall outside it, where the server would refuse to put anything.
+ */
+export function newObjectSpec(category: string, room: ReviewRoom): AddObjectSpec {
+  return {
+    category,
+    room_id: room.id,
+    position: clampToPolygon(
+      {
+        x: (room.bounds_min[0] + room.bounds_max[0]) / 2,
+        y: (room.bounds_min[1] + room.bounds_max[1]) / 2,
+      },
+      room.polygon,
+    ),
+  };
 }
 
 /** Ids matching a selection query, used by "select all in room" and friends. */
@@ -421,6 +578,12 @@ export function toClipboard(
   for (const id of ids) {
     const entry = resolved.get(id);
     if (!entry) continue;
+    if (entry.pending) {
+      // Not on the server yet, so it cannot be a source; copy what it is.
+      const { key: _key, ...spec } = entry.pending;
+      specs.push(spec);
+      continue;
+    }
     specs.push({
       source_id: id,
       room_id: entry.object.room_id,

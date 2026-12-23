@@ -105,9 +105,13 @@ describe("resuming a stored project", () => {
     assert.equal(resumeStep({ stage: "dxf_uploaded", dxf, active_job: { kind: "analyse" } }), "images");
   });
 
-  it("an analysed or built project reopens at the review", () => {
+  it("an analysed project reopens at the review", () => {
     assert.equal(resumeStep({ stage: "analysed", dxf, active_job: null }), "review");
-    assert.equal(resumeStep({ stage: "generated", dxf }), "review");
+  });
+
+  it("a built project reopens at its result, unless its model is gone", () => {
+    assert.equal(resumeStep({ stage: "generated", dxf, has_model: true }), "walkthrough");
+    assert.equal(resumeStep({ stage: "generated", dxf, has_model: false }), "review");
   });
 
   it("a project with only a drawing reopens at the images step", () => {

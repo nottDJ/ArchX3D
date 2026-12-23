@@ -22,7 +22,10 @@ const {
   resolveObjects,
   toClipboard,
   offsetForPaste,
+  newObjectSpec,
+  isPendingId,
 } = require("../.test-build/editor.js");
+const { reviewFingerprint, loadDraft, saveDraft } = require("../.test-build/reviewDraft.js");
 const {
   DEFAULT_SNAP,
   align,
@@ -475,5 +478,121 @@ describe("distribute", () => {
       [object("c", 9.5, 1), object("a", 0.5, 1), object("b", 3, 1)], "x",
     );
     assert.deepEqual(forward, shuffled);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Additions that are not applied yet
+// ---------------------------------------------------------------------------
+
+function reduce(...actions) {
+  return actions.reduce((state, action) => editorReducer(state, action), INITIAL_STATE);
+}
+
+describe("pending additions", () => {
+  const base = review([object("a", 2, 2)]);
+  const copyOfA = { source_id: "a", room_id: "r1", position: { x: 2.4, y: 1.7 } };
+
+  it("a duplicate is visible at once, as what it will become", () => {
+    const state = reduce({ type: "add", specs: [copyOfA] });
+    const pending = [...resolveObjects(base, state.doc).values()].filter((e) => e.pending);
+    assert.equal(pending.length, 1);
+    assert.equal(pending[0].object.category, "sofa");
+    assert.deepEqual([pending[0].object.position.x, pending[0].object.position.y], [2.4, 1.7]);
+    assert.ok(isPendingId(pending[0].object.id));
+  });
+
+  it("each addition has its own key, and none is sent to the server", () => {
+    const state = reduce({ type: "add", specs: [copyOfA] }, { type: "add", specs: [copyOfA, copyOfA] });
+    assert.equal(new Set(state.doc.added.map((s) => s.key)).size, 3);
+    assert.deepEqual(toEdits(state.doc).add_objects, [copyOfA, copyOfA, copyOfA]);
+  });
+
+  it("moving one changes what will be added, not an override for an unknown id", () => {
+    let state = reduce({ type: "add", specs: [copyOfA, copyOfA] });
+    const [first] = state.doc.added.map((s) => s.key);
+    state = editorReducer(state, { type: "patch", ids: [first, "a"], patch: { rotation_z: 90 } });
+    const edits = toEdits(state.doc);
+    assert.deepEqual(edits.add_objects.map((s) => s.rotation_z), [90, undefined]);
+    assert.deepEqual(Object.keys(edits.object_overrides), ["a"]);
+  });
+
+  it("deleting one drops it without asking the server to remove it", () => {
+    let state = reduce({ type: "add", specs: [copyOfA] });
+    state = editorReducer(state, { type: "remove", ids: [state.doc.added[0].key] });
+    assert.equal(isDirty(state.doc), false);
+    assert.equal(editorReducer(state, { type: "undo" }).doc.added.length, 1);
+  });
+
+  it("a copy of an addition does not name it as its source", () => {
+    const state = reduce({ type: "add", specs: [copyOfA] });
+    const resolved = resolveObjects(base, state.doc);
+    const [spec] = toClipboard([state.doc.added[0].key], resolved);
+    assert.equal(spec.source_id, "a");
+    assert.equal(spec.key, undefined);
+  });
+
+  it("a copy given another category stops being a copy", () => {
+    let state = reduce({ type: "add", specs: [copyOfA] });
+    state = editorReducer(state, {
+      type: "patch", ids: [state.doc.added[0].key], patch: { category: "desk" },
+    });
+    assert.equal(state.doc.added[0].source_id, undefined);
+    assert.equal(state.doc.added[0].category, "desk");
+  });
+
+  it("a new object starts inside its room", () => {
+    const spec = newObjectSpec("desk", base.rooms[0]);
+    assert.equal(spec.room_id, "r1");
+    const entry = [...resolveObjects(base, reduce({ type: "add", specs: [spec] }).doc).values()]
+      .find((e) => e.pending);
+    assert.equal(entry.object.category, "desk");
+  });
+
+  it("an added light can be taken back, and a removed one restored", () => {
+    let state = reduce(
+      { type: "add-light", spec: { kind: "pendant", room_id: "r1" } },
+      { type: "remove-light", lightId: "l1" },
+    );
+    state = editorReducer(state, { type: "drop-added-light", index: 0 });
+    state = editorReducer(state, { type: "restore-light", lightId: "l1" });
+    assert.equal(isDirty(state.doc), false);
+  });
+});
+
+describe("edits to an object's look", () => {
+  it("asset, material and colour show before they are applied", () => {
+    const patch = { asset: "sectional", material: "leather", color_hex: "#112233" };
+    const state = reduce({ type: "patch", ids: ["a"], patch });
+    const { object: shown } = resolveObjects(review([object("a", 2, 2)]), state.doc).get("a");
+    assert.deepEqual(
+      { asset: shown.asset, material: shown.material, color_hex: shown.color_hex }, patch);
+  });
+});
+
+describe("unapplied edits kept between visits", () => {
+  const scene = review([object("a", 2, 2)]);
+  const store = new Map();
+
+  it("come back for the same scene, and only for it", () => {
+    globalThis.window = {
+      localStorage: {
+        getItem: (k) => store.get(k) ?? null,
+        setItem: (k, v) => store.set(k, v),
+        removeItem: (k) => store.delete(k),
+      },
+    };
+    try {
+      const { doc } = reduce({ type: "remove", ids: ["a"] });
+      saveDraft("p1", scene, doc);
+      assert.deepEqual(loadDraft("p1", scene), doc);
+      assert.equal(loadDraft("p2", scene), null);
+      const moved = review([object("a", 3, 2)]);
+      assert.notEqual(reviewFingerprint(moved), reviewFingerprint(scene));
+      assert.equal(loadDraft("p1", moved), null);
+      assert.equal(store.size, 0, "a draft for another scene is dropped");
+    } finally {
+      delete globalThis.window;
+    }
   });
 });

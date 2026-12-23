@@ -55,6 +55,10 @@ export interface ProjectManifest {
   } | null;
   /** Lighting preset the last build was asked for. */
   lighting?: string;
+  /** What the current analysis was measured with. */
+  analysis_options?: { wall_height?: number; scale?: number };
+  /** Why the last build has no walkthrough video, when one was asked for. */
+  video_problem?: string;
   /** The job running for this project now. A summary in the project list. */
   active_job?: Pick<JobState, "job_id" | "kind" | "status"> | null;
 }
@@ -71,6 +75,12 @@ export interface ProjectDetail extends ProjectManifest {
   files: Array<{ name: string; bytes: number }>;
   /** The job running for this project right now, if any. */
   active_job: JobState | null;
+  /** The current review holds changes the user made. */
+  review_edited?: boolean;
+  /** The review was edited after the model was built from it. */
+  model_outdated?: boolean;
+  /** The edited review the last analysis replaced; it can be restored. */
+  previous_review?: { saved_at: string } | null;
 }
 
 export interface UploadResult {
@@ -100,7 +110,22 @@ export interface JobState {
   events: Array<{ status: JobStatus; message: string; at: number }>;
   error: string | null;
   elapsed_s: number;
+  /** What the job handed back besides its log. */
+  result?: { build_log?: boolean; video_problem?: string };
 }
+
+/** Units a drawing can be stated to be in, as metres per drawing unit. */
+export const DRAWING_UNITS = [
+  { label: "Millimetres", scale: 0.001 },
+  { label: "Centimetres", scale: 0.01 },
+  { label: "Metres", scale: 1 },
+  { label: "Inches", scale: 0.0254 },
+  { label: "Feet", scale: 0.3048 },
+] as const;
+
+/** Storey heights the server accepts, in metres. */
+export const MIN_WALL_HEIGHT = 1.5;
+export const MAX_WALL_HEIGHT = 20;
 
 export type ConfidenceBand = "accept" | "uncertain" | "discard";
 
@@ -428,6 +453,8 @@ export class WizardApiError extends Error {
   constructor(
     message: string,
     readonly status: number,
+    /** Machine-readable reason, for the refusals the UI answers with a choice. */
+    readonly code?: string,
   ) {
     super(message);
     this.name = "WizardApiError";
@@ -442,20 +469,22 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     // A network-level failure is almost always "the backend is not running",
     // which is far more useful to say than "Failed to fetch".
     throw new WizardApiError(
-      `Cannot reach the ArchX3D server at ${API_BASE_URL}. Is it running?`,
+      "ArchX3D's engine is not answering. If this continues, close ArchX3D and open it again.",
       0,
     );
   }
 
   if (!response.ok) {
     let detail = `${response.status} ${response.statusText}`;
+    let code: string | undefined;
     try {
       const body = await response.json();
       if (typeof body?.detail === "string") detail = body.detail;
+      if (typeof body?.code === "string") code = body.code;
     } catch {
       /* keep the status line */
     }
-    throw new WizardApiError(detail, response.status);
+    throw new WizardApiError(detail, response.status, code);
   }
 
   return (await response.json()) as T;
@@ -531,6 +560,13 @@ export const wizardApi = {
 
   async review(projectId: string): Promise<ReviewPayload> {
     return request<ReviewPayload>(`/api/projects/${projectId}/review`);
+  },
+
+  /** Bring back the edited review the last analysis replaced. */
+  async restoreReview(projectId: string): Promise<ReviewPayload> {
+    return request<ReviewPayload>(`/api/projects/${projectId}/review/restore`, {
+      method: "POST",
+    });
   },
 
   async applyEdits(projectId: string, edits: ReviewEdits): Promise<EditResponse> {
@@ -653,15 +689,18 @@ export function jobProgress(job: Pick<JobState, "kind" | "status" | "events">): 
  * The wizard step a stored project should reopen at.
  *
  * A running job wins: the user is taken to its progress. Otherwise the project
- * resumes at the furthest step its saved state supports — an analysed (or
- * already built) project at the review, one with a drawing at the images step.
+ * resumes at the furthest step its saved state supports — a built project at
+ * its result, an analysed one at the review, one with a drawing at the images
+ * step. The result step leads back to the review, so nothing is out of reach.
  */
 export function resumeStep(project: {
   stage: string;
   dxf: unknown;
   active_job?: { kind: JobState["kind"] } | null;
+  has_model?: boolean;
 }): WizardStep {
   if (project.active_job) return project.active_job.kind === "analyse" ? "images" : "generate";
+  if (project.stage === "generated" && project.has_model !== false) return "walkthrough";
   if (project.stage === "analysed" || project.stage === "generated") return "review";
   return project.dxf ? "images" : "plan";
 }
@@ -703,6 +742,9 @@ export function withOverride(object: ReviewObject, override?: ObjectOverride): R
     room_id: override.room_id ?? object.room_id,
     label: override.label ?? object.label,
     locked: override.locked ?? object.locked,
+    asset: override.asset ?? object.asset,
+    material: override.material ?? object.material,
+    color_hex: override.color_hex ?? object.color_hex,
     rotation_z: override.rotation_z ?? object.rotation_z,
     position: override.position
       ? { ...object.position, x: override.position.x, y: override.position.y }

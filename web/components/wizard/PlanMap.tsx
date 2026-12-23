@@ -359,7 +359,8 @@ export function PlanMap({
             <path
               d="M 1 0 L 0 0 0 1"
               fill="none"
-              stroke="rgb(255 255 255 / 0.045)"
+              stroke="var(--text-primary)"
+              strokeOpacity={0.05}
               strokeWidth={0.01}
             />
           </pattern>
@@ -384,22 +385,10 @@ export function PlanMap({
                 onClick={() => onSelectRoom(isSelected ? null : room.id)}
                 onPointerDown={beginMarquee}
                 className="cursor-pointer transition-[fill,stroke] duration-200"
-                fill={
-                  isSelected
-                    ? "rgb(56 132 255 / 0.18)"
-                    : room.has_imagery
-                      ? "rgb(255 255 255 / 0.05)"
-                      : "rgb(255 255 255 / 0.02)"
-                }
-                stroke={
-                  isSelected
-                    ? "rgb(125 190 255 / 0.9)"
-                    : room.has_imagery
-                      ? "rgb(255 255 255 / 0.28)"
-                      : "rgb(255 255 255 / 0.12)"
-                }
+                fill={isSelected ? "var(--accent-solid)" : "var(--text-primary)"}
+                fillOpacity={isSelected ? 0.18 : 0.04}
+                stroke={isSelected ? "var(--accent-text)" : "var(--text-tertiary)"}
                 strokeWidth={isSelected ? 0.07 : 0.04}
-                strokeDasharray={room.has_imagery ? undefined : "0.18 0.14"}
               />
 
               <text
@@ -407,7 +396,7 @@ export function PlanMap({
                 y={flipY((room.bounds_min[1] + room.bounds_max[1]) / 2)}
                 textAnchor="middle"
                 className="pointer-events-none select-none"
-                fill={room.has_imagery ? "rgb(255 255 255 / 0.55)" : "rgb(255 255 255 / 0.28)"}
+                fill="var(--text-primary)"
                 fontSize={Math.min(0.42, room.width / 9)}
               >
                 {formatRoomType(room.room_type)}
@@ -417,7 +406,7 @@ export function PlanMap({
                 y={flipY((room.bounds_min[1] + room.bounds_max[1]) / 2) + 0.4}
                 textAnchor="middle"
                 className="pointer-events-none select-none"
-                fill="rgb(255 255 255 / 0.3)"
+                fill="var(--text-secondary)"
                 fontSize={Math.min(0.3, room.width / 13)}
               >
                 {room.area.toFixed(0)} m² · {room.object_count} items
@@ -468,7 +457,6 @@ export function PlanMap({
         <Legend swatch="bg-accent-solid/70" label="Confident" />
         <Legend swatch="bg-warning-surface" label="Uncertain" />
         <Legend swatch="bg-danger-solid/60" label="Marked for removal" />
-        <Legend swatch="border border-dashed border-line-strong" label="No reference image" />
         <span className="ml-auto text-tertiary">
           {selection.length > 1
             ? `${selection.length} selected — drag to move together`
@@ -504,7 +492,7 @@ function SnapGuide({
     indicator.kind === "wall" || indicator.kind === "corner"
       ? "rgb(244 114 182 / 0.9)"
       : indicator.kind === "grid"
-        ? "rgb(255 255 255 / 0.25)"
+        ? "var(--text-tertiary)"
         : "rgb(45 212 191 / 0.9)";
 
   const isVertical = indicator.axis === "x";
@@ -606,7 +594,7 @@ function ObjectFootprint({
         height={halfDepth * 2}
         rx={0.05}
         fill={fill}
-        stroke={selected ? "rgb(255 255 255 / 0.95)" : stroke}
+        stroke={selected ? "var(--text-primary)" : stroke}
         strokeWidth={selected ? 0.05 : highlighted ? 0.055 : 0.025}
         className={editable ? "cursor-move" : "cursor-pointer"}
         onPointerDown={(event) =>

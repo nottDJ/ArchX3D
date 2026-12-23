@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useReducer, useState } from "react";
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 
 import {
   ANALYSIS_MODE_COPY,
@@ -22,6 +22,7 @@ import {
   editorReducer,
   idsInRoom,
   isDirty,
+  newObjectSpec,
   offsetForPaste,
   resolveObjects,
   toClipboard,
@@ -40,6 +41,8 @@ import {
   type SnapSettings,
 } from "@/lib/snapping";
 import { NAMED_PRESETS } from "@/lib/viewer/lighting";
+import { Alert, Button, Select } from "@/components/ui";
+import { clearDraft, loadDraft, saveDraft } from "@/lib/reviewDraft";
 import { EditorToolbar } from "./EditorToolbar";
 import { Inspector } from "./Inspector";
 import { PlanMap } from "./PlanMap";
@@ -54,7 +57,12 @@ export interface ReviewStepProps {
   projectId: string;
   review: ReviewPayload;
   busy: boolean;
-  onApply: (edits: ReviewEdits) => Promise<void>;
+  /** Lighting the project was last built with; the choice starts from it. */
+  initialLighting?: string;
+  /** Why a model cannot be built on this computer, if it cannot. */
+  buildProblem?: string | null;
+  /** Resolves to the re-check of the edited scene, or `null` if not applied. */
+  onApply: (edits: ReviewEdits) => Promise<ValidationReport | null>;
   /** `lighting` is a preset id for the build, or "auto"; see modules/lighting_config.py. */
   onGenerate: (options: { lighting: string; video: boolean }) => void;
 }
@@ -69,7 +77,15 @@ export interface ReviewStepProps {
  * All pending edits live in one document (see `lib/editor`), which is what
  * makes undo able to restore a whole batch operation rather than one field.
  */
-export function ReviewStep({ projectId, review, busy, onApply, onGenerate }: ReviewStepProps) {
+export function ReviewStep({
+  projectId,
+  review,
+  busy,
+  initialLighting,
+  buildProblem,
+  onApply,
+  onGenerate,
+}: ReviewStepProps) {
   const [state, dispatch] = useReducer(editorReducer, INITIAL_STATE);
   const [snap, setSnap] = useState<SnapSettings>(DEFAULT_SNAP);
   const [selectedRoom, setSelectedRoom] = useState<string | null>(null);
@@ -77,13 +93,38 @@ export function ReviewStep({ projectId, review, busy, onApply, onGenerate }: Rev
   const [showIgnored, setShowIgnored] = useState(false);
   const [validation, setValidation] = useState<ValidationReport | null>(null);
   const [checking, setChecking] = useState(false);
-  const [lighting, setLighting] = useState("auto");
+  const [checkProblem, setCheckProblem] = useState<string | null>(null);
+  const [lighting, setLighting] = useState(() =>
+    NAMED_PRESETS.some((preset) => preset.id === initialLighting) ? initialLighting! : "auto",
+  );
   // Off by default: the video renders every frame in Blender and turns a
   // build of seconds into one of minutes.
   const [video, setVideo] = useState(false);
 
   const { doc, selection, clipboard, past, future } = state;
   const dirty = isDirty(doc);
+
+  // ---- Unapplied edits survive leaving ------------------------------------
+  //
+  // They exist only here until Apply. Kept in this browser as they are made,
+  // so closing the app or opening another project does not discard them.
+  const [restored, setRestored] = useState(false);
+  const draftReady = useRef(false);
+  useEffect(() => {
+    const draft = loadDraft(projectId, review);
+    if (draft) {
+      dispatch({ type: "load", doc: draft });
+      setRestored(true);
+    }
+    draftReady.current = true;
+    // Once per project; a new review after Apply has nothing to restore.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [projectId]);
+  useEffect(() => {
+    if (!draftReady.current) return;
+    if (dirty) saveDraft(projectId, review, doc);
+    else clearDraft(projectId);
+  }, [projectId, review, doc, dirty]);
 
   const resolved = useMemo(() => resolveObjects(review, doc), [review, doc]);
 
@@ -103,8 +144,8 @@ export function ReviewStep({ projectId, review, busy, onApply, onGenerate }: Rev
         count += 1;
       }
     }
-    return count + doc.added.length;
-  }, [resolved, doc.kept, doc.added]);
+    return count;
+  }, [resolved, doc.kept]);
 
   // -------------------------------------------------------------------------
   // Commands
@@ -265,14 +306,22 @@ export function ReviewStep({ projectId, review, busy, onApply, onGenerate }: Rev
   // -------------------------------------------------------------------------
 
   const handleApply = async () => {
-    await onApply(toEdits(doc));
+    const report = await onApply(toEdits(doc));
+    // Not applied: the edits stay, with their undo history, to try again.
+    if (!report) return;
     dispatch({ type: "reset" });
+    setRestored(false);
+    setValidation(report);
+    setCheckProblem(null);
   };
 
   const runCheck = async () => {
     setChecking(true);
+    setCheckProblem(null);
     try {
       setValidation(await wizardApi.validate(projectId));
+    } catch (exc) {
+      setCheckProblem(exc instanceof Error ? exc.message : String(exc));
     } finally {
       setChecking(false);
     }
@@ -284,6 +333,30 @@ export function ReviewStep({ projectId, review, busy, onApply, onGenerate }: Rev
 
   return (
     <div className="space-y-6">
+      {restored && dirty && (
+        <Alert
+          tone="info"
+          title="Your unapplied changes are still here"
+          onDismiss={() => setRestored(false)}
+        >
+          <p>
+            You left this project with {countChanges(doc)} change
+            {countChanges(doc) === 1 ? "" : "s"} not applied.
+          </p>
+          <Button
+            variant="ghost"
+            size="sm"
+            className="mt-2"
+            onClick={() => {
+              dispatch({ type: "reset" });
+              setRestored(false);
+            }}
+          >
+            Discard them
+          </Button>
+        </Alert>
+      )}
+
       {/* ---- How this was analysed ------------------------------------ */}
       {review.analysis && (
         <section
@@ -338,8 +411,14 @@ export function ReviewStep({ projectId, review, busy, onApply, onGenerate }: Rev
         dirty={dirty}
         onRun={runCheck}
       />
+      {checkProblem && (
+        <Alert tone="danger" title="The checks could not run">
+          {checkProblem}
+        </Alert>
+      )}
 
       {/* ---- Images and how each was used ---------------------------- */}
+      {review.images.length > 0 && (
       <section>
         <h3 className="mb-3 text-sm font-semibold text-primary">
           Reference images and how each was used
@@ -378,6 +457,7 @@ export function ReviewStep({ projectId, review, busy, onApply, onGenerate }: Rev
           })}
         </div>
       </section>
+      )}
 
       {/* ---- Editor -------------------------------------------------- */}
       <section className="space-y-3">
@@ -492,6 +572,11 @@ export function ReviewStep({ projectId, review, busy, onApply, onGenerate }: Rev
             onAddLight={(kind) =>
               dispatch({ type: "add-light", spec: { kind, room_id: room.id } })
             }
+            onRestoreLight={(lightId) => dispatch({ type: "restore-light", lightId })}
+            onDropAddedLight={(index) => dispatch({ type: "drop-added-light", index })}
+            onAddObject={(category) =>
+              dispatch({ type: "add", specs: [newObjectSpec(category, room)] })
+            }
           />
         ))}
       </section>
@@ -546,17 +631,16 @@ export function ReviewStep({ projectId, review, busy, onApply, onGenerate }: Rev
           )}
         </p>
 
-        <div className="flex gap-2.5">
+        <div className="flex flex-wrap items-center gap-2.5">
           {dirty && (
-            <button
-              type="button"
+            <Button
+              variant="secondary"
               disabled={busy}
               onClick={handleApply}
-              className="flex items-center gap-2 rounded-lg border border-white/15 px-4 py-2 text-sm font-medium text-primary transition-colors hover:border-white/30 hover:text-primary disabled:opacity-50"
+              icon={<CheckIcon className="h-3.5 w-3.5" />}
             >
-              <CheckIcon className="h-3.5 w-3.5" />
               Apply changes
-            </button>
+            </Button>
           )}
           {/* The build's lighting: the same presets the viewer offers. It can
               still be changed in the viewer afterwards; this decides the
@@ -570,7 +654,7 @@ export function ReviewStep({ projectId, review, busy, onApply, onGenerate }: Rev
             disabled={busy}
             onChange={(event) => setLighting(event.target.value)}
             title="Lighting for the build"
-            className="h-9 cursor-pointer rounded-lg border border-white/15 bg-transparent px-2.5 text-sm text-primary disabled:opacity-50"
+            className="h-9 cursor-pointer rounded-lg border border-line-strong bg-transparent px-2.5 text-sm text-primary disabled:opacity-50"
           >
             <option value="auto" className="bg-raised">
               Lighting: auto
@@ -582,7 +666,7 @@ export function ReviewStep({ projectId, review, busy, onApply, onGenerate }: Rev
             ))}
           </select>
           <label
-            className="flex h-9 cursor-pointer items-center gap-2 rounded-lg border border-white/15 px-2.5 text-sm text-primary"
+            className="flex h-9 cursor-pointer items-center gap-2 rounded-lg border border-line-strong px-2.5 text-sm text-primary"
             title="Also render a walkthrough video (MP4). Adds a few minutes to the build."
           >
             <input
@@ -594,16 +678,20 @@ export function ReviewStep({ projectId, review, busy, onApply, onGenerate }: Rev
             />
             Walkthrough video
           </label>
-          <button
-            type="button"
+          <Button
+            variant="primary"
             disabled={busy || dirty}
             title={dirty ? "Apply your changes first" : undefined}
             onClick={() => onGenerate({ lighting, video })}
-            className="rounded-lg bg-white px-5 py-2 text-sm font-medium text-on-solid transition-transform hover:-translate-y-px active:translate-y-0 disabled:translate-y-0 disabled:opacity-40"
           >
             Generate 3D model
-          </button>
+          </Button>
         </div>
+        {buildProblem && (
+          <p className="basis-full text-xs text-warning-text" role="status">
+            {buildProblem}
+          </p>
+        )}
       </section>
     </div>
   );
@@ -725,7 +813,10 @@ function RoomPanel({
   onFinish,
   onLight,
   onRemoveLight,
+  onRestoreLight,
+  onDropAddedLight,
   onAddLight,
+  onAddObject,
 }: {
   room: ReviewRoom;
   doc: EditorDoc;
@@ -741,11 +832,19 @@ function RoomPanel({
   onFinish: (patch: RoomFinishEdit) => void;
   onLight: (lightId: string, patch: LightOverride) => void;
   onRemoveLight: (lightId: string) => void;
+  onRestoreLight: (lightId: string) => void;
+  onDropAddedLight: (index: number) => void;
   onAddLight: (kind: string) => void;
+  onAddObject: (category: string) => void;
 }) {
   const [open, setOpen] = useState(room.object_count > 0);
   const currentType = doc.roomTypes[room.id] ?? room.room_type;
   const selected = new Set(selection);
+  // What the room holds as edited: its own objects, less any moved away, plus
+  // those moved or added here and not applied yet.
+  const objects = [...resolved.values()].filter(
+    (entry) => entry.object.room_id === room.id,
+  );
 
   return (
     <article className="overflow-hidden rounded-xl border border-line-subtle bg-surface">
@@ -765,7 +864,7 @@ function RoomPanel({
           {room.area.toFixed(1)} m² · {room.width.toFixed(1)}×{room.depth.toFixed(1)} m
         </span>
 
-        {!room.has_imagery && <Tag tone="amber">no reference image — will be empty</Tag>}
+        {objects.length === 0 && <Tag tone="amber">nothing to build — will be empty</Tag>}
 
         <div className="ml-auto flex items-center gap-2">
           <label className="text-[11px] text-tertiary">
@@ -787,33 +886,49 @@ function RoomPanel({
 
       {open && (
         <>
-          <div className="divide-y divide-white/[0.04]">
-            {room.objects.length === 0 ? (
+          <div className="divide-y divide-line-subtle">
+            {objects.length === 0 ? (
               <p className="px-4 py-6 text-center text-xs text-tertiary">
-                {room.has_imagery
-                  ? "No objects were detected in this room."
-                  : "Upload a reference image of this room to furnish it."}
+                This room has no furniture. Set its room type if it is wrong, or
+                add objects below.
               </p>
             ) : (
-              room.objects.map((raw) => {
-                const entry = resolved.get(raw.id);
-                if (!entry) return null;
+              objects.map((entry) => {
+                const id = entry.object.id;
                 return (
                   <ObjectRow
-                    key={raw.id}
+                    key={id}
                     object={entry.object}
                     edited={entry.edited}
-                    selected={selected.has(raw.id)}
+                    pending={Boolean(entry.pending)}
+                    selected={selected.has(id)}
                     removed={entry.removed}
-                    kept={doc.kept.includes(raw.id)}
-                    onSelect={(additive) => onSelectObject(raw.id, additive)}
-                    onToggleRemoved={() => onToggleRemoved(raw.id)}
-                    onToggleKept={() => onToggleKept(raw.id)}
+                    kept={doc.kept.includes(id)}
+                    onSelect={(additive) => onSelectObject(id, additive)}
+                    onToggleRemoved={() => onToggleRemoved(id)}
+                    onToggleKept={() => onToggleKept(id)}
                     onHover={onHover}
                   />
                 );
               })
             )}
+            <div className="px-4 py-2.5">
+              <Select
+                aria-label={`Add an object to ${formatRoomType(currentType)}`}
+                value=""
+                onChange={(event) => {
+                  if (event.target.value) onAddObject(event.target.value);
+                }}
+                className="max-w-56 text-xs"
+              >
+                <option value="">Add an object…</option>
+                {vocabulary.categories.map(({ category }) => (
+                  <option key={category} value={category}>
+                    {formatCategory(category)}
+                  </option>
+                ))}
+              </Select>
+            </div>
           </div>
 
           <RoomEditor
@@ -822,9 +937,14 @@ function RoomPanel({
             finishEdit={doc.finishes[room.id]}
             lightEdits={doc.lights}
             removedLights={new Set(doc.removedLights)}
+            addedLights={doc.addedLights
+              .map((spec, index) => ({ index, kind: spec.kind, roomId: spec.room_id }))
+              .filter((entry) => entry.roomId === room.id)}
             onFinish={onFinish}
             onLight={onLight}
             onRemoveLight={onRemoveLight}
+            onRestoreLight={onRestoreLight}
+            onDropAddedLight={onDropAddedLight}
             onAddLight={onAddLight}
           />
         </>
@@ -836,6 +956,7 @@ function RoomPanel({
 function ObjectRow({
   object,
   edited,
+  pending,
   selected,
   removed,
   kept,
@@ -846,6 +967,8 @@ function ObjectRow({
 }: {
   object: ReviewObject;
   edited: boolean;
+  /** Added here and not applied yet. */
+  pending: boolean;
   selected: boolean;
   removed: boolean;
   kept: boolean;
@@ -872,15 +995,17 @@ function ObjectRow({
         }`}
       />
 
-      <span
-        className={`min-w-0 flex-1 truncate text-sm ${
+      <button
+        type="button"
+        aria-pressed={selected}
+        className={`min-w-0 flex-1 truncate rounded-xs text-left text-sm focus-visible:ring-1 focus-visible:ring-focus focus-visible:outline-none ${
           removed ? "text-tertiary line-through" : "text-primary"
         }`}
         title={object.label || object.category}
       >
         {formatCategory(object.category)}
         {object.label && <span className="ml-2 text-xs text-tertiary">{object.label}</span>}
-      </span>
+      </button>
 
       <span className="hidden font-mono text-[11px] text-tertiary sm:block">
         {object.dimensions.width.toFixed(2)}×{object.dimensions.depth.toFixed(2)}×
@@ -894,6 +1019,7 @@ function ObjectRow({
       {object.uncertain && !kept && !edited && <Tag tone="amber">uncertain — skipped</Tag>}
       {kept && <Tag tone="sky">kept</Tag>}
       {edited && <Tag tone="sky">edited</Tag>}
+      {pending && <Tag tone="sky">new</Tag>}
       {object.locked && <Tag tone="neutral">locked</Tag>}
 
       <span className="w-10 text-right font-mono text-[11px] text-secondary">

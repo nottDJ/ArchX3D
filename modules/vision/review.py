@@ -579,6 +579,7 @@ def apply_edits(graph: SceneGraph, edits: Dict[str, Any]) -> tuple[SceneGraph, E
             report.rejected.append(
                 f"object_overrides: {object_id!r} has unrecognised key {key!r}"
             )
+        refused_before = len(report.rejected)
 
         if "category" in changes:
             category = catalog.normalise_category(str(changes["category"]))
@@ -615,6 +616,15 @@ def apply_edits(graph: SceneGraph, edits: Dict[str, Any]) -> tuple[SceneGraph, E
         # in, which the room_id override above may just have changed.
         _apply_transform(obj, updated, changes, report)
 
+        # Working on an object is deciding to keep it, whatever was changed.
+        # Only a move used to count: an uncertain chair that was recoloured or
+        # locked was shown as "will be built", and then left out.
+        if obj.uncertain and set(changes) & OVERRIDE_KEYS and len(
+                report.rejected) == refused_before:
+            obj.uncertain = False
+            obj.flags.append("confirmed_by_user")
+            report.kept.append(object_id)
+
     # --- Room types -------------------------------------------------------
     for room_id, room_type in (edits.get("room_types") or {}).items():
         room = updated.room_by_id(room_id)
@@ -641,7 +651,7 @@ def apply_edits(graph: SceneGraph, edits: Dict[str, Any]) -> tuple[SceneGraph, E
 
     # --- Duplicated / pasted objects --------------------------------------
     for spec in edits.get("add_objects") or []:
-        _add_object(updated, spec, report)
+        _add_object(updated, spec, report, graph)
 
     # --- Surface finishes --------------------------------------------------
     for room_id, surfaces in (edits.get("room_finishes") or {}).items():
@@ -763,13 +773,18 @@ def _parse_hex(value: Any) -> Optional[str]:
     return text.upper()
 
 
-def _add_object(graph: SceneGraph, spec: Any, report: EditReport) -> None:
+def _add_object(graph: SceneGraph, spec: Any, report: EditReport,
+                original: SceneGraph) -> None:
     """Insert a duplicated or pasted object.
 
     Copying an existing object is the common case — duplicate and paste both
     land here — so ``source_id`` clones everything about it and the rest of the
     spec overrides individual fields. Creating from scratch requires only a
     category, with the catalog supplying plausible dimensions.
+
+    The source is looked up in ``original``, the scene as it was before this
+    batch of edits: cut and paste removes an object and adds a copy of it in
+    one request, and by now the removal has already happened.
     """
     if not isinstance(spec, dict):
         report.rejected.append("add_objects: entry is not an object")
@@ -777,7 +792,7 @@ def _add_object(graph: SceneGraph, spec: Any, report: EditReport) -> None:
 
     source_id = spec.get("source_id")
     if source_id:
-        source = graph.object_by_id(str(source_id))
+        source = graph.object_by_id(str(source_id)) or original.object_by_id(str(source_id))
         if source is None:
             report.rejected.append(f"add_objects: unknown source_id {source_id!r}")
             return

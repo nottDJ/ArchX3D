@@ -129,6 +129,36 @@ def test_transforming_an_object_confirms_it(graph):
     assert report.kept == ["sofa"]
 
 
+@pytest.mark.parametrize("change", [
+    {"color_hex": "#336699"}, {"locked": True}, {"category": "armchair"}, {"label": "Dad's"}])
+def test_any_edit_confirms_an_uncertain_object(graph, change):
+    """The review says an edited object will be built; so it must be."""
+    graph.object_by_id("sofa").uncertain = True
+    updated, report = review.apply_edits(graph, {"object_overrides": {"sofa": change}})
+    assert updated.object_by_id("sofa").uncertain is False
+    assert report.kept == ["sofa"]
+
+
+def test_a_refused_edit_confirms_nothing(graph):
+    graph.object_by_id("sofa").uncertain = True
+    updated, _ = review.apply_edits(
+        graph, {"object_overrides": {"sofa": {"category": "no such thing"}}})
+    assert updated.object_by_id("sofa").uncertain is True
+
+
+def test_cut_and_paste_keeps_the_object(graph):
+    """Copy, delete and paste arrive as one request, removal first."""
+    updated, report = review.apply_edits(graph, {
+        "remove_objects": ["sofa"],
+        "add_objects": [{"source_id": "sofa", "room_id": "r1",
+                         "position": {"x": 2.0, "y": 2.0}}],
+    })
+    assert report.rejected == []
+    assert updated.object_by_id("sofa") is None
+    (pasted,) = [o for o in updated.objects if o.category == "sofa"]
+    assert (pasted.position.x, pasted.position.y) == (2.0, 2.0)
+
+
 def test_combined_move_and_resize_is_judged_on_the_result(graph):
     """A resize that only fits because of a simultaneous move must be allowed."""
     updated, report = review.apply_edits(
