@@ -39,7 +39,7 @@ import type { FileSun } from "./LightRig";
 import { LoadingOverlay } from "./LoadingOverlay";
 import { Minimap } from "./Minimap";
 import { RoomNavigator } from "./RoomNavigator";
-import { RendererSettings, Scene } from "./Scene";
+import { LAMP_BUDGET, LAMP_BUDGET_REDUCED, RendererSettings, Scene } from "./Scene";
 import { SettingsPanel } from "./SettingsPanel";
 import { Toolbar } from "./Toolbar";
 import { CubeIcon, DownloadIcon, WalkIcon } from "./icons";
@@ -506,7 +506,7 @@ export function Viewer({
         built={builtLighting}
         fileSun={fileSun}
         lampCount={lightInventory?.lamps ?? null}
-        lampBudget={renderQuality.shadowMapSize >= 2048 ? 12 : 6}
+        lampBudget={renderQuality.shadowMapSize >= 2048 ? LAMP_BUDGET : LAMP_BUDGET_REDUCED}
       />
 
       {/* ---- Toolbar ----------------------------------------------------- */}

@@ -585,7 +585,7 @@ The sun button (**L**) opens `LightingPanel`:
 - **Camera** — exposure and tone mapping (ACES, AgX, Neutral, Linear).
 
 **The GLB's lights are never rendered directly.** `LightRig.tsx` moves every
-file light to render layer 31. A fixed pool of 12 proxy point lights (6 on a
+file light to render layer 31. A fixed pool of 8 proxy point lights (6 on a
 model the quality plan reduced) stands in for the lamps nearest the camera,
 re-chosen as it moves. A 250-room model exports 250 lamps, which would
 exceed the fragment shader's uniform budget; a fixed pool also means the

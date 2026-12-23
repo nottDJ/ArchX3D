@@ -124,6 +124,15 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "tauri build failed" }
 } finally { Pop-Location }
 
+# The installer is packed from dist, but target\release\backend, which the
+# release shell runs from in place, is only copied when Cargo reruns the build
+# script. Left alone it can be weeks old, and docs/RELEASING.md section 4 then
+# verifies a backend that is not the one being shipped.
+$inPlace = Join-Path $DesktopDir "src-tauri\target\release\backend"
+robocopy (Join-Path $DesktopDir "dist\archx3d-backend") $inPlace /MIR /NFL /NDL /NJH /NJS /NP | Out-Null
+if ($LASTEXITCODE -ge 8) { throw "could not refresh $inPlace" }
+$global:LASTEXITCODE = 0
+
 # The newest one: earlier versions' installers stay in this folder, and taking
 # the first by name announced the *previous* release as this build's result.
 $installer = Get-ChildItem (Join-Path $DesktopDir "src-tauri\target\release\bundle\nsis\*.exe") `

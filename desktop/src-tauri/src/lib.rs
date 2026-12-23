@@ -12,6 +12,7 @@ use std::sync::Arc;
 
 use tauri::{Manager, WindowEvent};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+use tauri_plugin_opener::OpenerExt;
 
 /// Reported to the UI so it can say what is and is not available.
 #[derive(serde::Serialize)]
@@ -39,8 +40,25 @@ pub struct AppState {
     data_root: String,
 }
 
+/// Ask WebView2 for the faster of a laptop's two graphics chips.
+///
+/// The viewer already asks through WebGL's `powerPreference`, and on Windows
+/// that is ignored: it ran on integrated graphics beside an idle GeForce, at
+/// about a quarter of the frame rate. On a machine with one chip this does
+/// nothing. Passed through the environment because WebView2 adds it to Tauri's
+/// own arguments, where setting them on the window would replace those.
+fn prefer_fast_graphics() {
+    const KEY: &str = "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS";
+    let mut arguments = std::env::var(KEY).unwrap_or_default();
+    if !arguments.contains("high_performance_gpu") {
+        arguments.push_str(" --force_high_performance_gpu");
+        std::env::set_var(KEY, arguments.trim());
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    prefer_fast_graphics();
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
@@ -96,6 +114,7 @@ pub fn run() {
             // injection has to happen before any page script runs. Declaring a
             // window in the config *as well* would panic on the duplicate
             // `main` label, which is why `app.windows` there is empty.
+            let opener = app.handle().clone();
             let window = tauri::WebviewWindowBuilder::new(
                 app,
                 "main",
@@ -109,6 +128,17 @@ pub fn run() {
             // Tauri otherwise takes file drops for itself, and the page's own
             // drop areas for drawings and photographs never see them.
             .disable_drag_drop_handler()
+            // Links that ask for a new tab (the build log, outside pages) have
+            // no tabs to open in here, and did nothing at all when clicked.
+            // They go to the user's browser; no second window is ever made.
+            .on_new_window(move |url, _features| {
+                if matches!(url.scheme(), "http" | "https") {
+                    if let Err(error) = opener.opener().open_url(url.as_str(), None::<&str>) {
+                        eprintln!("could not open {url}: {error}");
+                    }
+                }
+                tauri::webview::NewWindowResponse::Deny
+            })
             .build()?;
 
             // The backend is a separate OS process; closing the window must

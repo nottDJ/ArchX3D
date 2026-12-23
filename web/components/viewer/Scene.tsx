@@ -42,12 +42,13 @@ import type { QualityPlan } from "@/lib/viewer/quality";
 import type { RoomInfo, ViewerSettings } from "@/types/viewer";
 
 /**
- * Lamps rendered at once. Twelve point lights is cheap on any GPU that runs
- * this viewer and covers the room you are in and its neighbours; the rest of
+ * Lamps rendered at once. Every one is evaluated for every pixel, so this is
+ * the setting integrated graphics feel most: eight covers the room you are in
+ * and its neighbours, and measured a quarter faster than twelve. The rest of
  * the model's lamps wait their turn. See `LightRig.tsx`.
  */
-const LAMP_BUDGET = 12;
-const LAMP_BUDGET_REDUCED = 6;
+export const LAMP_BUDGET = 8;
+export const LAMP_BUDGET_REDUCED = 6;
 
 export interface SceneProps {
   readonly scene: THREE.Group | null;

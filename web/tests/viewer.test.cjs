@@ -911,3 +911,36 @@ describe("environment maps ship with the app (offline viewer)", () => {
     assert.deepEqual(offenders, []);
   });
 });
+
+// ---------------------------------------------------------------------------
+// Materials
+// ---------------------------------------------------------------------------
+
+describe("viewer materials", () => {
+  const THREE = require("three");
+  const { simplifyMaterials } = require("../.test-build/viewer/lib/viewer/materials.js");
+
+  it("leaves nothing that makes three.js draw the scene twice", () => {
+    const glass = new THREE.MeshPhysicalMaterial({ color: 0x88aacc, transmission: 1, roughness: 0.05 });
+    const fabric = new THREE.MeshPhysicalMaterial({ color: 0xa77f5e, sheen: 1, roughness: 0.95 });
+    fabric.name = "M_fabric";
+    const paint = new THREE.MeshStandardMaterial({ color: 0xffffff });
+    const root = new THREE.Group();
+    const [pane, sofa, chair, wall] = [glass, fabric, fabric, paint].map((material) => {
+      const mesh = new THREE.Mesh(new THREE.BufferGeometry(), material);
+      root.add(mesh);
+      return mesh;
+    });
+
+    simplifyMaterials(root);
+
+    root.traverse((o) => assert.ok(!o.isMesh || !o.material.isMeshPhysicalMaterial));
+    assert.ok(pane.material.transparent && pane.material.opacity > 0.1 && pane.material.opacity < 0.5);
+    assert.equal(pane.material.color.getHex(), 0x88aacc);
+    assert.equal(sofa.material, chair.material, "shared materials stay shared");
+    assert.equal(sofa.material.name, "M_fabric");
+    assert.equal(sofa.material.roughness, 0.95);
+    assert.equal(sofa.material.transparent, false);
+    assert.equal(wall.material, paint);
+  });
+});
