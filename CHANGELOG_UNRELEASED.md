@@ -13,6 +13,20 @@ a downgrade to the installer.
 
 ## Fixed
 
+### Nothing goes to Gemini without being asked (December 2026)
+
+- **A Gemini key in the environment was treated as consent on the command
+  line.** A plain run sent the sample photographs; `--skip-vision` instead sent
+  the drawing's geometry, with its file path on this computer. Now
+  `--use-ai` is needed to send the photographs named with `--images`, and
+  `--ai-styling` to send coordinates. Neither is ever on by itself.
+- `--offline`, or `ARCHX3D_OFFLINE=1`, refuses both, and the two modules that
+  can contact Gemini check it themselves.
+- The styling request holds coordinates, sizes and types only. Text comments
+  inside photographs are removed before upload; location data already was.
+- **Scripts that relied on `--images` alone must add `--use-ai`.** The wizard
+  and the API behave as before.
+
 ### Keeping work, and finding the way back (client-ready work, December 2026)
 
 - **Edits, reviews and finished models survive failure.** Unapplied edits stay

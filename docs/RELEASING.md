@@ -101,6 +101,8 @@ its backend for its version, Blender and project list, closes it and checks
 nothing is left running, uninstalls, checks the projects are still on disk,
 installs again, and writes `desktop\verify-install-report.txt`. Steps 4, 5 and
 10 are for a person: build a model and walk through it in the installed app.
+Each run replaces the installed copy and overwrites the report, so check the
+SHA-256 at the top of a report against the build it is said to cover.
 
 On a machine that has the previous version installed:
 

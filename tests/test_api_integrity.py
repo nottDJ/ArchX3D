@@ -829,6 +829,7 @@ def test_photographs_are_uploaded_only_with_images_consent_and_a_key(
 
     assert job.status == "READY_FOR_REVIEW", job.error
     assert bool(launched) is expect_upload
+    assert all("--use-ai" in command for command in launched)
     assert job.result["analysis"] == {
         "ai_used": expect_upload, "images_sent": 1 if expect_upload else 0, "reason": reason}
     said = " ".join(e["message"] for e in job.events)

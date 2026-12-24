@@ -154,8 +154,10 @@ API key in **Settings**, ArchX3D can read furniture, materials and lighting
 from them.
 
 - The step says, before you continue, whether anything will be uploaded.
-- Only the photographs are sent to Google's Gemini API, using your key. The
-  drawing is never uploaded, and walls never come from a photograph.
+- The photographs are sent to Google's Gemini API, using your key, with a few
+  figures from the plan: its overall size, the ceiling height, and how many
+  rooms and walls it has. The drawing itself is never uploaded, and walls never
+  come from a photograph.
 - Untick **Use AI to analyse these photographs** to keep everything local for
   that run.
 - With no key saved, nothing can be sent: the rooms are furnished from the
@@ -188,7 +190,9 @@ python main.py plan.dxf --offline --furnish
 ```
 
 builds `output/model.glb` and `output/scene.blend` (and a video, unless
-`--skip-render`) with no AI and no network. Useful options:
+`--skip-render`) with no AI and no network. No command sends anything unless it
+says `--use-ai` (with `--images`) or `--ai-styling`, even if a Gemini key is
+set; `--offline` refuses both. Useful options:
 `--lighting night`, `--wall-height 2.7`, `--scale 0.001` (metres per drawing
 unit, only if the units were read wrongly), `--blender <path>`.
 `python main.py --help` lists the rest.

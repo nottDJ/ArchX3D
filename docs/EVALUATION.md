@@ -343,7 +343,7 @@ are not trusted input.
 python modules/evaluation/engine.py
 
 # or as a pipeline step
-python main.py plan.dxf --images reference_images/ --evaluate
+python main.py plan.dxf --use-ai --images reference_images/ --evaluate
 
 # targeted
 python modules/evaluation/engine.py --manifest output/preview/manifest.json \

@@ -66,8 +66,8 @@ flowchart TD
     class SA,EV,OPT opt
 ```
 
-<sub>Dashed borders mark the optional stages: vision enrichment (`--skip-vision`,
-or `--offline` to state the intent outright), evaluation (`--evaluate`) and
+<sub>Dashed borders mark the optional stages: vision enrichment (`--use-ai`,
+never on by itself), evaluation (`--evaluate`) and
 refinement (`--refine`). Reconstruction is not among them — it is the only stage
 whose failure stops the build.</sub>
 
@@ -80,7 +80,7 @@ The system is orchestrated by `main.py`, which sequences the following stages:
            -> structures -> openings -> rooms -> buildings and storeys
            -> evidence bridge -> validate -> building.json
 
-2. **Step 2: Scene Analysis** (`modules/scene_analyzer.py`) [Optional, needs a key]
+2. **Step 2: Scene Analysis** (`modules/scene_analyzer.py`) [Optional, needs `--use-ai` and a key]
 3. **Step 3: Blender 3D Generation** (`modules/blender_generator.py` +
    `modules/blender_build.py`) — also renders evaluation previews (`modules/render/`)
 4. **Step 4: Video Stitching** (`modules/video_stitcher.py`)
@@ -99,9 +99,9 @@ and measured in [`docs/CORPUS_REPORT.md`](docs/CORPUS_REPORT.md).
   first). A requested path that does not exist is an error, not silently
   replaced by another install.
 - **GEMINI_API_KEY** environment variable — **optional**. Needed only for
-  vision-based furnishing and styling. Without it the pipeline still produces
-  a complete, geometrically correct building; run `--offline` to state that
-  intent explicitly.
+  vision-based furnishing and styling, and never used unless a run asks for it
+  (`--use-ai`, `--ai-styling`). Without it the pipeline still produces a
+  complete, geometrically correct building.
 
 ## Installation
 
@@ -135,15 +135,26 @@ python main.py path/to/your_file.dxf
 ```
 
 **Options:**
-- `--offline`: Deterministic CPU-only build — no vision, no styling, no
-  network. The geometry engine never needed a key; this says so out loud.
+- `--use-ai`: Agree to send the photographs named with `--images` to Google
+  Gemini, which reads furniture, materials and lighting from them. The plan's
+  overall size, ceiling height and number of rooms and walls go with them; the
+  drawing does not. **Without this option nothing is sent, even with a key set.**
+- `--images PATH...`: Interior photographs, or a folder of them. Without
+  `--use-ai` they stay on this computer.
+- `--ai-styling`: Agree to send the plan's wall, room and opening coordinates to
+  Gemini for wall colours and floor materials (legacy). No names, text or file
+  paths are included.
+- `--offline`: Guarantee that nothing is sent to an AI service. Refuses the two
+  options above and withholds the key from every step. Setting
+  `ARCHX3D_OFFLINE=1` does the same for every run.
 - `--furnish`: Furnish every room from its drawn type (bedroom, kitchen, …)
   with the same deterministic programme the wizard uses. No AI and no network,
   so it combines with `--offline`. Without it a CLI build with no reference
   photos is the unfurnished architectural shell.
 - `--wall-height`: Storey height in metres (1.5–20), overriding `config.json`
   `wall_height` for this build.
-- `--skip-styling`: Bypass the Gemini AI material generation for a faster, unstyled export.
+- `--skip-vision`, `--skip-styling`: Switch those steps off even where
+  `--use-ai` or `--ai-styling` is given. Neither ever switches the other on.
 - `--skip-render`: Skip rendering animation frames and stitching a video, exporting only the GLB model and Blend file.
 - `--scale`: Metres per DXF unit, overriding the engine's own unit resolution.
   Use only when the drawing's evidence is genuinely wrong.
@@ -239,7 +250,7 @@ passes for the evaluation engine. See
 Scores the build against the reference photographs and says **which subsystem
 to change** — not just how similar it is:
 ```bash
-python main.py plan.dxf --images reference_images/ --evaluate
+python main.py plan.dxf --use-ai --images reference_images/ --evaluate
 python modules/evaluation/engine.py            # re-run on an existing build
 ```
 Five axes (colour, material, lighting, layout, objects) produce findings like
@@ -256,7 +267,7 @@ what measurably improves the score:
 ```bash
 python modules/optimizer/pipeline.py --dry-run     # see the plan, change nothing
 python modules/optimizer/pipeline.py               # run it
-python main.py plan.dxf --images reference_images/ --refine
+python main.py plan.dxf --use-ai --images reference_images/ --refine
 ```
 Three lighting complaints about one room become **one** `LightingAdjustment`
 rather than three edits. Each action is applied, re-rendered, re-evaluated, and

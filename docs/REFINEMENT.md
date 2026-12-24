@@ -325,7 +325,7 @@ python modules/optimizer/pipeline.py --only lighting_adjustment material_adjustm
 python modules/optimizer/pipeline.py --write-graph      # keep the result
 
 # as a pipeline step (implies --evaluate)
-python main.py plan.dxf --images reference_images/ --refine
+python main.py plan.dxf --use-ai --images reference_images/ --refine
 ```
 
 ```python

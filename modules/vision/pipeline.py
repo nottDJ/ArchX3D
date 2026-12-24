@@ -87,6 +87,8 @@ class PipelineConfig:
     #: observed contents are never touched, so this only ever adds to an
     #: otherwise-empty room.
     furnish: bool = True
+    #: The user agreed, for this run, to the images being sent to Gemini.
+    allow_upload: bool = False
 
 
 @dataclass
@@ -719,9 +721,9 @@ def _observe_images(images, profiles, regions, config: PipelineConfig, log):
     cache = ResponseCache(config.cache_dir, enabled=config.use_cache)
 
     try:
-        backend = GeminiBackend(config.model)
+        backend = GeminiBackend(config.model, consent=config.allow_upload)
         fallback = (
-            GeminiBackend(config.fallback_model)
+            GeminiBackend(config.fallback_model, consent=config.allow_upload)
             if config.fallback_model and config.fallback_model != config.model
             else None
         )

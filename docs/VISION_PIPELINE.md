@@ -389,24 +389,25 @@ Ordered by expected realism gain per unit of effort:
 
 ```bash
 # Furnished rebuild from reference photographs
-python main.py plan.dxf --images reference_images/
+python main.py plan.dxf --use-ai --images reference_images/
 
 # Or point at specific files
-python main.py plan.dxf --images living_a.jpg living_b.jpg --skip-render
+python main.py plan.dxf --use-ai --images living_a.jpg living_b.jpg --skip-render
 
 # Unfurnished architectural shell
-python main.py plan.dxf --skip-vision
+python main.py plan.dxf
 
 # Analyse only
 python modules/scene_analyzer.py data/geometry.json data/scene_graph.json \
-    --images reference_images/ --wall-height 3.0
+    --use-ai --images reference_images/ --wall-height 3.0
 
 # Force a re-query instead of using cached responses
-python main.py plan.dxf --images reference_images/ --no-vision-cache
+python main.py plan.dxf --use-ai --images reference_images/ --no-vision-cache
 
 # Build the low-confidence detections too
-python main.py plan.dxf --images reference_images/ --include-uncertain
+python main.py plan.dxf --use-ai --images reference_images/ --include-uncertain
 ```
 
-Requires `GEMINI_API_KEY`. Without it the pipeline still produces the
+Requires `GEMINI_API_KEY` and `--use-ai`, which is how a run agrees to send the
+photographs to Google. Without both, the pipeline still produces the
 architectural shell. Configuration lives under `vision` in `config.json`.

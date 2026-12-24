@@ -4,17 +4,17 @@ ArchX3D — Pipeline Orchestrator
 Runs the full 2D DXF → 3D model pipeline:
 
   Step 1: DXF Reconstruction (modules/recon) — deterministic, CPU-only
-  Step 2: Scene Analysis    (scene_analyzer.py)   — with --images
-          or AI Styling     (style_generator.py)  — legacy, colours only
+  Step 2: Scene Analysis    (scene_analyzer.py)   — with --images and --use-ai
+          or AI Styling     (style_generator.py)  — legacy, with --ai-styling
   Step 3: Blender 3D Gen    (blender_generator.py)
   Step 4: Video Stitching   (video_stitcher.py)
   Step 5: Evaluation        (evaluation/engine.py)     — with --evaluate
   Step 6: Refinement        (optimizer/pipeline.py)    — with --refine
 
 Usage:
-  python main.py <input.dxf> --images ref1.jpg ref2.jpg
-  python main.py <input.dxf> --images reference_images/
-  python main.py <input.dxf> --skip-vision          # unfurnished shell
+  python main.py <input.dxf>                        # unfurnished shell
+  python main.py <input.dxf> --furnish              # furnished from the drawing
+  python main.py <input.dxf> --use-ai --images ref1.jpg ref2.jpg
 
 Step 1 needs no API key, no network and no model: it reads the CAD geometry,
 resolves the drawing's units from its own evidence, reconstructs wall systems,
@@ -22,8 +22,12 @@ rooms and openings, and refuses to continue if the result does not validate.
 Everything after it is optional enrichment. "No API key" never means
 "no building".
 
-Supplying reference photographs of the interior runs the vision pipeline,
-which produces data/scene_graph.json — furniture, lighting, finishes and
+Nothing is sent to Google Gemini unless it is asked for in that run: --use-ai
+sends the photographs named with --images, and --ai-styling sends the plan's
+coordinates. A key in the environment is not consent. --offline refuses both.
+
+Supplying reference photographs with --use-ai runs the vision pipeline, which
+produces data/scene_graph.json — furniture, lighting, finishes and
 spatial relationships — and the Blender step rebuilds the room from it.
 Without images the pipeline still produces the architectural shell.
 """
@@ -205,6 +209,12 @@ def _log_scene_graph_summary(path):
                  f"{validation.get('uncorrected', 0)} unresolved")
 
 
+def withhold_ai_key():
+    """Take the key out of the environment that every later step inherits."""
+    for name in ("GEMINI_API_KEY", "GOOGLE_API_KEY"):
+        os.environ.pop(name, None)
+
+
 def engine_statement(*, offline: bool, vision: bool, styling: bool):
     """What this build runs on, stated before it starts.
 
@@ -369,12 +379,27 @@ def main():
         "--images",
         nargs="+",
         default=None,
-        help="Reference interior photographs (files or a directory) to rebuild from"
+        help="Reference interior photographs (files or a directory). They are "
+             "analysed only with --use-ai, and otherwise stay on this computer"
+    )
+    parser.add_argument(
+        "--use-ai",
+        action="store_true",
+        help="Agree to send the photographs named with --images to Google "
+             "Gemini, which reads furniture, materials and lighting from them. "
+             "Needs GEMINI_API_KEY. Without this option nothing is sent"
+    )
+    parser.add_argument(
+        "--ai-styling",
+        action="store_true",
+        help="Agree to send the plan's wall, room and opening coordinates to "
+             "Google Gemini for wall colours and floor materials (legacy; used "
+             "only when no photographs are analysed)"
     )
     parser.add_argument(
         "--skip-vision",
         action="store_true",
-        help="Skip scene analysis; generate the unfurnished architectural shell"
+        help="Do not analyse photographs, even with --use-ai"
     )
     parser.add_argument(
         "--use-scene-graph",
@@ -400,7 +425,7 @@ def main():
     parser.add_argument(
         "--skip-styling",
         action="store_true",
-        help="Skip the legacy Gemini text styling step"
+        help="Do not run the legacy text styling, even with --ai-styling"
     )
     parser.add_argument(
         "--skip-render",
@@ -480,23 +505,24 @@ def main():
     parser.add_argument(
         "--offline",
         action="store_true",
-        help="Deterministic CPU-only build: no vision, no styling, no network. "
-             "Equivalent to --skip-vision --skip-styling, and stated as such "
-             "in the log so a build is never silently AI-assisted"
+        help="Guarantee that nothing is sent to any AI service: refuses "
+             "--use-ai and --ai-styling, and withholds the API key from every "
+             "step. Setting ARCHX3D_OFFLINE=1 does the same for every run"
     )
 
     args = parser.parse_args()
     config = load_config()
 
+    if os.environ.get("ARCHX3D_OFFLINE", "") not in ("", "0"):
+        args.offline = True
     if args.offline:
-        # Explicit offline mode. The geometry engine never needed a key; this
-        # switch is about being able to say so, and about not having a build
-        # quietly reach for the network because a key happened to be present.
-        # The key is taken out of the environment every later step inherits,
-        # so nothing downstream can use it either.
-        args.skip_vision = True
-        args.skip_styling = True
-        os.environ.pop("GEMINI_API_KEY", None)
+        # A contradiction is refused rather than resolved: either reading of
+        # it would surprise somebody, and one of them uploads.
+        if args.use_ai or args.ai_styling:
+            parser.error("--offline (or ARCHX3D_OFFLINE) cannot be combined with "
+                         "--use-ai or --ai-styling")
+        # The steps that talk to Gemini check this themselves as well.
+        withhold_ai_key()
         os.environ["ARCHX3D_OFFLINE"] = "1"
 
     if args.wall_height is not None:
@@ -548,8 +574,12 @@ def main():
     scene_graph_json = os.path.join(DATA_DIR, "scene_graph.json")
 
     vision_cfg = config.get("vision", {})
+    # May fall back to the configured folder. That is for --evaluate, which
+    # compares on this computer; only photographs named in this run are sent.
     reference_images = resolve_reference_images(args.images, vision_cfg)
-    run_vision = bool(reference_images) and not args.skip_vision and vision_cfg.get("enabled", True)
+    run_vision = (args.use_ai and bool(args.images) and bool(reference_images)
+                  and not args.skip_vision and not args.use_scene_graph
+                  and vision_cfg.get("enabled", True))
     # Decided up front (not inside Step 2) so the stale-scene-graph cleanup
     # below sees the same "will vision actually run" answer that Step 2 acts
     # on. Otherwise a missing key left run_vision True, the cleanup branch
@@ -570,8 +600,11 @@ def main():
                     "Restricting to %r is no longer necessary.", args.layers)
 
     skip_styling = args.skip_styling or config.get("skip_styling", False)
-    run_styling = (not run_vision and not args.use_scene_graph and not vision_key_missing
-                   and not skip_styling and bool(os.environ.get("GEMINI_API_KEY")))
+    # Asked for by name or not at all: this used to run whenever vision did not,
+    # so --skip-vision sent the drawing instead of the photographs.
+    run_styling = (args.ai_styling and not run_vision and not args.use_scene_graph
+                   and not args.furnish and not skip_styling
+                   and bool(os.environ.get("GEMINI_API_KEY")))
 
     log.info("=" * 60)
     log.info("  ArchX3D Pipeline")
@@ -584,16 +617,33 @@ def main():
     else:
         log.info("  Scale:    resolved from the drawing's own evidence")
     if run_vision:
+        log.info(f"  Sending {len(reference_images)} photograph(s) to Google Gemini, with the "
+                 "plan's overall size, ceiling height and number of rooms and walls.")
+    elif run_styling:
+        log.info("  Sending wall, room and opening coordinates to Google Gemini, "
+                 "without names, text or file paths.")
+    if run_vision:
         log.info(f"  Vision:   {len(reference_images)} reference image(s), "
                  f"model {args.vision_model or vision_cfg.get('model')}")
     elif vision_key_missing:
         log.info("  Vision:   SKIP (GEMINI_API_KEY not set)")
-    elif not reference_images:
-        log.info("  Vision:   SKIP (no reference images)")
-    elif args.skip_vision:
-        log.info("  Vision:   SKIP (--skip-vision)")
+    elif args.use_scene_graph:
+        log.info("  Vision:   SKIP (using the existing scene graph)")
+    elif args.skip_vision or args.offline:
+        log.info("  Vision:   SKIP (%s)" % ("--offline" if args.offline else "--skip-vision"))
+    elif not args.images or not reference_images:
+        log.info("  Vision:   SKIP (no reference images named with --images)")
+    elif not args.use_ai:
+        log.warning("  Vision:   SKIP (the photographs were not sent anywhere; add --use-ai "
+                    "to send them to Google Gemini)")
     else:
         log.info("  Vision:   SKIP (disabled in config.json)")
+    if args.ai_styling and not run_styling:
+        log.warning("  Styling:  SKIP (%s)" % (
+            "--skip-styling or config.json" if skip_styling
+            else "the scene is furnished another way"
+            if run_vision or args.furnish or args.use_scene_graph
+            else "GEMINI_API_KEY not set"))
     log.info(f"  Render:   {'SKIP' if args.skip_render else 'Enabled'}")
     log.info(f"  Evaluate: {'Enabled' if (args.evaluate or args.refine) else 'SKIP'}")
     log.info(f"  Refine:   {f'{args.refine_iterations} iterations' if args.refine else 'SKIP'}")
@@ -683,6 +733,7 @@ def main():
             [
                 geometry_json,
                 scene_graph_json,
+                "--use-ai",
                 "--images", *reference_images,
                 "--wall-height", str(config.get("wall_height", 3.0)),
                 "--model", args.vision_model or vision_cfg.get("model", "gemini-flash-latest"),
@@ -709,14 +760,16 @@ def main():
         pass  # Handled below, for every path that produced no scene graph.
     else:
         if not run_styling:
-            log.info("Step 2: SKIPPED — no reference images and styling disabled")
+            log.info("Step 2: SKIPPED — no AI step was asked for")
         else:
-            log.info("Step 2: No reference images; falling back to legacy text styling")
+            log.info("Step 2: Legacy text styling (--ai-styling)")
             cmd_style = child_command(
                 os.path.join(MODULES_DIR, "style_generator.py"),
-                [geometry_json, styling_json],
+                [geometry_json, styling_json, "--use-ai"],
             )
             run_step(cmd_style, "Step 2: AI Style Generation (legacy)", critical=False)
+
+    withhold_ai_key()  # No step after this one talks to an AI service.
 
     # --furnish: the wizard's DXF-only furnishing, for the CLI. Deterministic
     # and in-process — rooms are furnished from their drawn types, with no

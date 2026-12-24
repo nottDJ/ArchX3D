@@ -1,12 +1,45 @@
+"""
+ArchX3D — legacy text styling
+=============================
+Asks Gemini for wall colours and floor materials from the plan's geometry.
+
+This sends part of the drawing to Google, so it runs only when the user asked
+for it by name (``main.py --ai-styling``), never as a fallback, and never while
+ARCHX3D_OFFLINE is set. What is sent is `drawing_summary` and nothing else.
+"""
+
 import os
 import json
-import google.generativeai as genai
 import sys
+
+
+def drawing_summary(geometry):
+    """The part of ``geometry.json`` that is sent: coordinates, sizes and types.
+
+    Named field by field, because the document also holds the drawing's path on
+    this computer, its layer names, the text written on it and the evidence for
+    every decision, and more may be added to it.
+    """
+    def pick(items, *names):
+        return [{name: item[name] for name in names if name in item}
+                for item in items or []]
+
+    return {
+        "units": "meters",
+        "walls": pick(geometry.get("walls"), "start", "end", "thickness"),
+        "rooms": pick(geometry.get("rooms"), "room_type", "area", "polygon"),
+        "openings": pick(geometry.get("openings"), "kind", "position", "width"),
+    }
+
 
 def generate_styling(geometry_path, output_path):
     """
     Generates interior design styling using Gemini API based on geometry data.
     """
+    if os.environ.get("ARCHX3D_OFFLINE", "") not in ("", "0"):
+        print("Error: offline mode is on (ARCHX3D_OFFLINE), so nothing is sent to Gemini.")
+        sys.exit(1)
+
     api_key = os.environ.get('GEMINI_API_KEY')
     if not api_key:
         print("Error: GEMINI_API_KEY environment variable not found.")
@@ -22,19 +55,15 @@ def generate_styling(geometry_path, output_path):
         print(f"Error: Invalid JSON in {geometry_path}")
         sys.exit(1)
 
+    import google.generativeai as genai
+
     genai.configure(api_key=api_key)
 
-    # Calculate basic dimensions/area to give context to the model
-    # This is a simple heuristic or we just pass the raw walls
-    # Passing raw walls might be too much token usage if complex, but for this MVP it's fine.
-    # Let's verify the "walls" structure in geometry.json from previous turn.
-    # It has "start" and "end" points.
-    
     prompt = f"""
     You are an expert interior designer. Analyze the following 2D floor plan geometry data (walls defined by start/end coordinates in meters) and generate a cohesive interior design style.
 
     Geometry Data:
-    {json.dumps(geometry_data, indent=2)}
+    {json.dumps(drawing_summary(geometry_data))}
 
     Based on the dimensions and layout, infer probable room types (e.g., Living Room, Bedroom, Kitchen). 
     The layout seems to be a 10x6m area divided into two 5x6m rooms by a wall at x=5.
@@ -81,12 +110,10 @@ def generate_styling(geometry_path, output_path):
         sys.exit(1)
 
 if __name__ == "__main__":
-    if len(sys.argv) < 3:
-        print("Usage: python style_generator.py <geometry_json> <output_json>")
-        # Default for local testing if arguments not provided
-        geometry = "data/geometry.json"
-        output = "data/styling.json"
-        print(f"Using default paths: {geometry} -> {output}")
-        generate_styling(geometry, output)
-    else:
-        generate_styling(sys.argv[1], sys.argv[2])
+    arguments = [a for a in sys.argv[1:] if a != "--use-ai"]
+    if len(arguments) != 2 or "--use-ai" not in sys.argv:
+        print("Usage: python style_generator.py <geometry_json> <output_json> --use-ai")
+        print("--use-ai agrees to send the plan's coordinates to Google Gemini. "
+              "Nothing was sent.")
+        sys.exit(2)
+    generate_styling(*arguments)

@@ -38,6 +38,10 @@ from .cache import ResponseCache
 #: Resizing also makes the cache key stable across source resolutions.
 MAX_IMAGE_EDGE = 1536
 
+#: Set by ``main.py --offline``, or by a user for good. Nothing is sent while
+#: it is on, whoever asked and whatever they agreed to.
+OFFLINE_VAR = "ARCHX3D_OFFLINE"
+
 DEFAULT_MODEL = "gemini-flash-latest"
 FALLBACK_MODEL = "gemini-flash-lite-latest"
 
@@ -77,20 +81,32 @@ class VLMResult:
 
 
 class GeminiBackend:
-    """Gemini implementation, preferring the modern ``google-genai`` SDK."""
+    """Gemini implementation, preferring the modern ``google-genai`` SDK.
 
-    def __init__(self, model: str, api_key: Optional[str] = None, temperature: float = 0.1):
+    ``consent`` says the user agreed, for this run, to their photographs being
+    sent. It defaults to no: a key in the environment is a means, not a yes,
+    and a caller that forgets to ask must not upload anything.
+    """
+
+    def __init__(self, model: str, api_key: Optional[str] = None, temperature: float = 0.1,
+                 *, consent: bool = False):
         self.model = model
         self.name = f"gemini:{model}"
         # Low but non-zero temperature: fully greedy decoding makes the model
         # more prone to repeating a malformed structure on retry.
         self.temperature = temperature
 
+        if os.environ.get(OFFLINE_VAR, "") not in ("", "0"):
+            raise VLMError("Offline mode is on (%s), so nothing is sent to Gemini." % OFFLINE_VAR)
+        if not consent:
+            raise VLMError("Nobody agreed to send photographs to Gemini in this run "
+                           "(--use-ai on the command line).")
+
         key = api_key or os.environ.get("GEMINI_API_KEY")
         if not key:
             raise VLMError(
-                "GEMINI_API_KEY is not set. Export it, or run the pipeline with "
-                "--skip-vision to build an unfurnished scene."
+                "GEMINI_API_KEY is not set. Export it, or run the pipeline without "
+                "--use-ai to build an unfurnished scene."
             )
 
         self._mode, self._client = self._connect(key)
@@ -289,6 +305,9 @@ def prepare_image(path: str) -> tuple[bytes, str]:
             ratio = MAX_IMAGE_EDGE / float(long_edge)
             new_size = (max(1, int(img.width * ratio)), max(1, int(img.height * ratio)))
             img = img.resize(new_size, Image.LANCZOS)
+        # Pillow copies a JPEG's comment into the new file, and what programs
+        # write there can include names and paths. Only the picture is sent.
+        img.info = {}
         buffer = io.BytesIO()
         img.save(buffer, format="JPEG", quality=92)
         return buffer.getvalue(), "image/jpeg"

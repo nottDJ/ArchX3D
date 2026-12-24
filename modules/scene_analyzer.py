@@ -4,12 +4,16 @@ ArchX3D — Scene Analyzer (pipeline step 2)
 CLI wrapper around the vision pipeline.
 
     python modules/scene_analyzer.py <geometry.json> <scene_graph.json> \
-        --images ref1.jpg ref2.jpg [--model gemini-2.5-pro] [--no-cache]
+        --images ref1.jpg ref2.jpg --use-ai [--model gemini-2.5-pro] [--no-cache]
 
 Replaces the old ``style_generator.py`` step, which sent DXF *coordinates* as
 text to Gemini and produced furniture names that nothing consumed. This step
 sends the actual reference photographs and produces a scene graph the Blender
 generator builds from.
+
+The photographs go to Google's Gemini API, so ``--use-ai`` is required: it is
+how whoever starts this step says that the user agreed. Without it nothing is
+sent.
 
 Exit codes: 0 on success (including a partial scene), 2 when no usable
 observations were produced. `main.py` treats step 2 as non-critical, so a
@@ -51,6 +55,11 @@ def main() -> int:
         required=True,
         help="Reference image files, or a directory of them",
     )
+    parser.add_argument(
+        "--use-ai",
+        action="store_true",
+        help="Agree to send the images to Google Gemini. Required to analyse them",
+    )
     parser.add_argument("--model", default=None, help="Vision model id")
     parser.add_argument("--fallback-model", default=None, help="Model used if the primary fails")
     parser.add_argument("--no-cache", action="store_true", help="Bypass the response cache")
@@ -90,6 +99,11 @@ def main() -> int:
     if args.apply_edits:
         return _apply_edits(args)
 
+    if not args.use_ai:
+        print("[ERROR] nothing was sent: analysing images means sending them to "
+              "Google Gemini, which needs --use-ai")
+        return 2
+
     if not os.path.exists(args.geometry_json):
         print(f"[ERROR] geometry file not found: {args.geometry_json}")
         return 2
@@ -120,6 +134,7 @@ def main() -> int:
         include_uncertain=args.include_uncertain,
         single_room=args.single_room,
         gap_closing_m=args.gap_closing or defaults.gap_closing_m,
+        allow_upload=args.use_ai,
     )
 
     print(f"[VISION] Analysing {len(images)} reference image(s) with {config.model}")

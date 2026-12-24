@@ -949,6 +949,8 @@ def _run_analysis(job: Job, project_id: str, options: Dict[str, Any]) -> None:
                     "--images", images_dir,
                     "--review-out", review_path,
                     "--wall-height", str(options.get("wall_height", 3.0)),
+                    # The user agreed: `use_ai` above is false without it.
+                    "--use-ai",
                 ],
             )
             if options.get("model"):
