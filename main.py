@@ -618,7 +618,8 @@ def main():
         log.info("  Scale:    resolved from the drawing's own evidence")
     if run_vision:
         log.info(f"  Sending {len(reference_images)} photograph(s) to Google Gemini, with the "
-                 "plan's overall size, ceiling height and number of rooms and walls.")
+                 "plan's overall dimensions and floor area, ceiling height, room count and "
+                 "wall count.")
     elif run_styling:
         log.info("  Sending wall, room and opening coordinates to Google Gemini, "
                  "without names, text or file paths.")

@@ -152,8 +152,8 @@ is the owner's decision and was not considered here.
 - **This build has not been installed** (above). The installer is unsigned;
   there is no auto-update.
 - With `--use-ai`, or when the app says it will analyse photographs, they go to
-  Google with the plan's overall size, ceiling height and number of rooms and
-  walls. The consent fix was tested with stand-ins, not the real Gemini service.
+  Google with the plan's overall dimensions and floor area, ceiling height, room
+  count and wall count. The consent fix was tested with stand-ins, not the real Gemini service.
 - **Blender must be installed separately.** Without it, upload and review work
   and generation explains what is missing.
 - Where a VPN or virtual networking reserves local ports, a request can be

@@ -941,7 +941,9 @@ def _run_analysis(job: Job, project_id: str, options: Dict[str, Any]) -> None:
         else:
             job.emit("ANALYSING",
                      f"Sending {len(manifest['images'])} reference image(s) to Google "
-                     "Gemini for analysis (the drawing itself is not uploaded)...")
+                     "Gemini for analysis, with the plan's overall dimensions and floor area, "
+                     "ceiling height, room count and wall count (the drawing itself is not "
+                     "uploaded)...")
             command = child_command(
                 os.path.join(MODULES_DIR, "scene_analyzer.py"),
                 [

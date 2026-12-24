@@ -218,6 +218,42 @@ def test_consent_to_photographs_sends_those_photographs_only(outside):
     assert "Sending 1 photograph(s) to Google Gemini" in done.log
 
 
+def test_every_notice_names_everything_sent_with_a_photograph(outside):
+    """The user can only agree to what the notice says."""
+    done = outside.build("--use-ai", "--images", "PHOTO")
+    prompt = outside.sent[0][1]
+    facts = [line[2:] for line in prompt.split("KNOWN FACTS")[1].splitlines()
+             if line.startswith("- ")]
+    # Each fact in the request, and the words a notice needs for it. A new kind
+    # of fact fails here until it has been given some.
+    disclosed_as = {
+        "Floor plan footprint: ": ["overall dimensions"],
+        "Ceiling height: ": ["ceiling height"],
+        "The plan has ": ["wall count"],
+        "The floor plan labels this space as: ": ["room count", "floor area"],
+    }
+    assert len(facts) == len(disclosed_as)
+    words = []
+    for fact in facts:
+        kinds = [kind for kind in disclosed_as if fact.startswith(kind)]
+        assert kinds, "nothing tells the user about %r" % fact
+        words += disclosed_as[kinds[0]]
+
+    def read(*path):
+        with open(os.path.join(ROOT, *path), encoding="utf-8") as fh:
+            return fh.read()
+
+    wizard = read("web", "lib", "wizard.ts").split("PHOTO_UPLOAD_NOTICE =")[1].split(";\n")[0]
+    assert "PHOTO_UPLOAD_NOTICE" in read("web", "components", "wizard", "Wizard.tsx")
+    guide = read("docs", "USER_GUIDE.md").split("## 6. Using AI")[1].split("## 7.")[0]
+    progress = read("modules", "project_api.py").split("reference image(s) to Google")[1][:400]
+    for name, notice in {"the wizard": wizard, "the guide": guide, "the command line": done.log,
+                         "the progress log": progress}.items():
+        text = " ".join(notice.replace('"', " ").split())
+        for word in words:
+            assert word in text, "%s does not mention the %s" % (name, word)
+
+
 def test_consent_to_styling_sends_coordinates_and_nothing_that_names_anyone(outside):
     done = outside.build("--ai-styling")
 

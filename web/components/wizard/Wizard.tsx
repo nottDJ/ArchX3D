@@ -86,6 +86,7 @@ import {
   jobStages,
   MAX_WALL_HEIGHT,
   MIN_WALL_HEIGHT,
+  PHOTO_UPLOAD_NOTICE,
   resumeStep,
   wizardApi,
   WizardApiError,
@@ -1040,7 +1041,7 @@ function ImagesStep({
         >
           <p>
             {willUpload
-              ? "The photographs are uploaded to Google's Gemini API, using your API key, to read furniture, materials and lighting from them. Your drawing is not uploaded, and the walls never come from a photograph."
+              ? PHOTO_UPLOAD_NOTICE
               : aiKeyConfigured === false && useAi
                 ? "No Gemini API key is saved, so nothing can be uploaded. Rooms will be furnished from the drawing instead. Add a key in Settings if you want the photographs analysed."
                 : "AI analysis is off for this run. Rooms will be furnished from the drawing, with no network use."}

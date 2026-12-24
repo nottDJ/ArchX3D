@@ -137,8 +137,8 @@ python main.py path/to/your_file.dxf
 **Options:**
 - `--use-ai`: Agree to send the photographs named with `--images` to Google
   Gemini, which reads furniture, materials and lighting from them. The plan's
-  overall size, ceiling height and number of rooms and walls go with them; the
-  drawing does not. **Without this option nothing is sent, even with a key set.**
+  overall dimensions and floor area, ceiling height, room count and wall count
+  go with them; the drawing does not. **Without this option nothing is sent, even with a key set.**
 - `--images PATH...`: Interior photographs, or a folder of them. Without
   `--use-ai` they stay on this computer.
 - `--ai-styling`: Agree to send the plan's wall, room and opening coordinates to

@@ -155,9 +155,9 @@ from them.
 
 - The step says, before you continue, whether anything will be uploaded.
 - The photographs are sent to Google's Gemini API, using your key, with a few
-  figures from the plan: its overall size, the ceiling height, and how many
-  rooms and walls it has. The drawing itself is never uploaded, and walls never
-  come from a photograph.
+  figures from the plan: its overall dimensions and floor area, the ceiling
+  height, the room count and the wall count. The drawing itself is never
+  uploaded, and walls never come from a photograph.
 - Untick **Use AI to analyse these photographs** to keep everything local for
   that run.
 - With no key saved, nothing can be sent: the rooms are furnished from the

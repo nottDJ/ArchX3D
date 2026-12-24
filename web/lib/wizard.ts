@@ -125,6 +125,15 @@ export const DRAWING_UNITS = [
 ] as const;
 
 /** Storey heights the server accepts, in metres. */
+/**
+ * What the user agrees to by leaving "Use AI" ticked. It has to name everything
+ * that goes to Google: `tests/test_ai_consent.py` compares it with the request.
+ */
+export const PHOTO_UPLOAD_NOTICE =
+  "The photographs are uploaded to Google's Gemini API, using your API key, to read furniture, materials and lighting from them. " +
+  "A few figures from your floor plan are sent with them: its overall dimensions and floor area, the ceiling height, the room count and the wall count. " +
+  "The drawing file is not uploaded, and the walls never come from a photograph.";
+
 export const MIN_WALL_HEIGHT = 1.5;
 export const MAX_WALL_HEIGHT = 20;
 

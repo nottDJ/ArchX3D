@@ -24,6 +24,8 @@ a downgrade to the installer.
   can contact Gemini check it themselves.
 - The styling request holds coordinates, sizes and types only. Text comments
   inside photographs are removed before upload; location data already was.
+- The notice shown before photographs are analysed names the figures from the
+  plan that go with them. It used to mention only the photographs.
 - **Scripts that relied on `--images` alone must add `--use-ai`.** The wizard
   and the API behave as before.
 
