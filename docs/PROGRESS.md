@@ -13,7 +13,7 @@ which is never modified. Nothing is pushed.
 | M2 No dead ends | Done | 35 interface findings worked through; two browser journeys with failures injected |
 | M3 Geometry | Done | Door recall 0.900 → 0.943, window recall 0.880 → 0.923, precision up; `tests/test_recon_recall.py` |
 | M4 3D quality | Done | 29 plans audited; rooms inspected by eye; viewer 18 → 45 fps on integrated graphics |
-| M5 Desktop release | Waiting for a person | Installer rebuilt; packaged app passes the journey; **never installed** |
+| M5 Desktop release | Waiting for a person | Installer rebuilt; packaged app passes the journey; **this build not yet installed** (an earlier 2.1.0 build passed every install check on 2026-11-15) |
 
 Current results and limitations are in `RELEASE_STATUS.md`.
 
@@ -33,6 +33,12 @@ Current results and limitations are in `RELEASE_STATUS.md`.
 - Testing the shell without touching the installed app's data needs both `LOCALAPPDATA` and
   `WEBVIEW2_USER_DATA_FOLDER` (see `docs/RELEASING.md` §4).
 
+- The viewer remembers Walk or Orbit. Give each automated run its own
+  `WEBVIEW2_USER_DATA_FOLDER`, or it inherits what the last one clicked.
+- Only `modules/vision/vlm.py` and `modules/style_generator.py` can contact an
+  AI service, and both need consent passed to them. `tests/test_ai_consent.py`
+  fails if a third appears.
+
 ## Left for later
 
 - Compare: the two viewers share their settings.
@@ -40,13 +46,8 @@ Current results and limitations are in `RELEASE_STATUS.md`.
 - Doors and windows cannot be added or corrected in the review step.
 - Image textures in the GLB.
 
-## Deferred by the owner
-
-- Command-line builds can send sample photographs or drawing data to Gemini
-  when an API key is set. Until that is fixed, build client drawings from the
-  command line with `--offline`. The wizard and the installed app ask first.
-
 ## Needs a person
 
-- `desktop/verify-install.ps1` run as administrator, and a clean Windows PC.
+- `desktop/verify-install.ps1` run as administrator on this build, and a clean
+  Windows PC.
 - Real client-style DXF drawings, and a real DWG with a converter installed.

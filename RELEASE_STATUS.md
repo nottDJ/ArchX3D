@@ -4,9 +4,9 @@
 
 **Classification: RELEASE CANDIDATE.**
 The whole journey passes in the packaged app on the development machine. It is
-**not RELEASE READY** until a person has run the installer: installing needs
-administrator approval, and no clean Windows machine was available. See "Needs
-the owner".
+**not RELEASE READY** until this build has been installed and tried: installing
+needs administrator approval, and no clean Windows machine was available. An
+earlier 2.1.0 build did pass every install check. See "Needs the owner".
 
 Labels: NOT READY · DEMO READY · RELEASE CANDIDATE · RELEASE READY.
 Everything below was measured on 2026-12-24 unless it says otherwise.
@@ -20,24 +20,28 @@ checkpoint `dcc978c` (`checkpoint/2.1.0`). Nothing has been pushed.
 | | |
 |---|---|
 | Installer | `desktop\src-tauri\target\release\bundle\nsis\ArchX3D_2.1.0_x64-setup.exe` |
-| Size | 108,659,152 bytes |
-| SHA-256 | `8425a06694fdad2e3fed802e25f7c9cacb0a83ce9e206baded7507f967991373` |
-| Built | 2026-12-24, by `desktop\build.ps1`, from commit `ff610c2` |
+| Size | 108,654,749 bytes |
+| SHA-256 | `1fee2d5cb8f301b4f1a2a4864ae27eb0ce4ee8e8a5e37c7ff8aad2f45d145c58` |
+| Built | 2026-12-24 12:30, by `desktop\build.ps1` (exit code 0), from commit `584fcc8` |
 | Signed | No — SmartScreen will warn on first run |
 
-An installer dated 16 November or earlier predates this work. Do not ship it.
+Do not ship any other build. The one from earlier the same day (`ff610c2`,
+SHA-256 `8425a066…`) lacks the Gemini fix, and those from November predate this
+work.
 
 ## Test results
 
 | Check | Result |
 |---|---|
-| Python suite (without real Blender) | 1,859 passed, 5 skipped |
+| Python suite (without real Blender) | 1,885 passed, 5 skipped |
 | Real-Blender integration | 9 passed (Blender 5.3) |
+| Gemini consent, command line | 26 of those tests; also 7 runs of the packaged backend with web traffic recorded and refused: no contact in the 6 without consent |
 | Web tests, type check | 232 passed, clean |
 | Reconstruction corpus | 79 drawings, table below |
 | Furniture layout, 29 sample plans | 0 blocked doors, 0 pieces in walls, 0 wall items on the floor |
-| Packaged app, driven through its own window | 16 of 16 checks, with a small and a two-storey drawing |
-| Packaged app, repeated launches | 5 of 5, each started inside a block of reserved ports; a project reopened 16 of 16 times while forced into the block 134 times in a minute |
+| Packaged app, driven through its own window | 14 of 14 checks, with each of a small and a two-storey drawing |
+| Packaged app, repeated launches | 5 of 5, each started inside a block of reserved ports; a project reopened 17 of 17 times while forced into the block 153 times in a minute |
+| Installing, upgrading, uninstalling, reinstalling | Every check passed on 2026-11-15 with an **earlier 2.1.0 build** (SHA-256 `3fe96044…`), upgrading 2.0.0 on the development machine with its 9 projects kept. **Not run with this build** |
 
 **The packaged app** was run in place with its data and browser profile
 redirected: dashboard → new project → DXF → review → an edit → real Blender
@@ -101,15 +105,13 @@ One drawing scores worse and its truth file is probably wrong; see
 
    It installs over the installed version, starts the app, uninstalls, checks
    your projects are still on disk, installs again and writes
-   `desktop\verify-install-report.txt`. The script itself has never been run
-   elevated. Then do steps 4, 5 and 10 of `docs/RELEASING.md` §5 by hand.
+   `desktop\verify-install-report.txt`, replacing the November report. That
+   run covered an older build, so it has to be repeated with this one.
+   Then do steps 4, 5 and 10 of `docs/RELEASING.md` §5 by hand.
 2. **Try it on a clean Windows PC** (or Windows Sandbox) with Blender installed.
 3. **Drag a DXF from Explorer onto the app.** The setting that blocked it is
    fixed, but a real Explorer drag was not exercised.
 4. **Try real client drawings**, and a DWG with a converter installed.
-5. **Decide on the Gemini fix.** Command-line builds can send sample
-   photographs or drawing data to Gemini when an API key is set. Use
-   `--offline` for client drawings until it is fixed. The app asks first.
 
 ### Something my testing did that you should know about
 
@@ -147,13 +149,16 @@ is the owner's decision and was not considered here.
 
 ## Known bugs and limitations
 
-- **Installing, upgrading and uninstalling are unverified** (above). The
-  installer is unsigned; there is no auto-update.
+- **This build has not been installed** (above). The installer is unsigned;
+  there is no auto-update.
+- With `--use-ai`, or when the app says it will analyse photographs, they go to
+  Google with the plan's overall size, ceiling height and number of rooms and
+  walls. The consent fix was tested with stand-ins, not the real Gemini service.
 - **Blender must be installed separately.** Without it, upload and review work
   and generation explains what is missing.
-- Where a VPN or virtual networking reserves local ports, one request can fail
-  in the second before the app steps over them. Failed requests can be
-  repeated; unapplied edits are kept.
+- Where a VPN or virtual networking reserves local ports, a request can be
+  refused before the app steps over them. Reads are repeated by themselves; a
+  save or an upload may have to be repeated. Unapplied edits are kept.
 - The GLB carries flat colours, not image textures. Wood grain and weave are
   procedural and appear only in the Blender scene and video.
 - The viewer draws glass as plain transparency, without refraction.
