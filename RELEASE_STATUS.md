@@ -20,27 +20,28 @@ checkpoint `dcc978c` (`checkpoint/2.1.0`). Nothing has been pushed.
 | | |
 |---|---|
 | Installer | `desktop\src-tauri\target\release\bundle\nsis\ArchX3D_2.1.0_x64-setup.exe` |
-| Size | 108,654,749 bytes |
-| SHA-256 | `1fee2d5cb8f301b4f1a2a4864ae27eb0ce4ee8e8a5e37c7ff8aad2f45d145c58` |
-| Built | 2026-12-24 12:30, by `desktop\build.ps1` (exit code 0), from commit `584fcc8` |
+| Size | 108,656,297 bytes |
+| SHA-256 | `6cb808f35c1ca672a68ec363721b7e86bd304937de1f5cb18f9337ed9cb07236` |
+| Built | 2026-12-24 12:51, by `desktop\build.ps1` (exit code 0), from commit `b726888` |
 | Signed | No — SmartScreen will warn on first run |
 
-Do not ship any other build. The one from earlier the same day (`ff610c2`,
-SHA-256 `8425a066…`) lacks the Gemini fix, and those from November predate this
-work.
+Do not ship any other build. Of the two from earlier the same day, `ff610c2`
+(SHA-256 `8425a066…`) lacks the Gemini fix and `584fcc8` (`1fee2d5c…`) has the
+incomplete photo notice. Those from November predate this work.
 
 ## Test results
 
 | Check | Result |
 |---|---|
-| Python suite (without real Blender) | 1,885 passed, 5 skipped |
+| Python suite (without real Blender) | 1,886 passed, 5 skipped |
 | Real-Blender integration | 9 passed (Blender 5.3) |
-| Gemini consent, command line | 26 of those tests; also 7 runs of the packaged backend with web traffic recorded and refused: no contact in the 6 without consent |
+| Gemini consent, command line | 27 of those tests, one of which holds every notice to the request really made; also 7 runs of the packaged backend with web traffic recorded and refused: no contact in the 6 without consent |
+| Photo analysis notice, packaged app | Names all five plan figures; unticking AI says the photographs stay on the computer |
 | Web tests, type check | 232 passed, clean |
 | Reconstruction corpus | 79 drawings, table below |
 | Furniture layout, 29 sample plans | 0 blocked doors, 0 pieces in walls, 0 wall items on the floor |
 | Packaged app, driven through its own window | 14 of 14 checks, with each of a small and a two-storey drawing |
-| Packaged app, repeated launches | 5 of 5, each started inside a block of reserved ports; a project reopened 17 of 17 times while forced into the block 153 times in a minute |
+| Packaged app, repeated launches | 5 of 5, each started inside a block of reserved ports; a project reopened 19 of 19 times while forced into the block 152 times in a minute |
 | Installing, upgrading, uninstalling, reinstalling | Every check passed on 2026-11-15 with an **earlier 2.1.0 build** (SHA-256 `3fe96044…`), upgrading 2.0.0 on the development machine with its 9 projects kept. **Not run with this build** |
 
 **The packaged app** was run in place with its data and browser profile
@@ -151,6 +152,11 @@ is the owner's decision and was not considered here.
 
 - **This build has not been installed** (above). The installer is unsigned;
   there is no auto-update.
+- For about four seconds after photographs are added, the lower half of the
+  Continue button does not respond: the message in the corner covers it.
+- The figure sent to Gemini as the plan's footprint is the widest and the
+  deepest room, not the whole plan, so it can be too small. It only guides how
+  the photographs are read.
 - With `--use-ai`, or when the app says it will analyse photographs, they go to
   Google with the plan's overall dimensions and floor area, ceiling height, room
   count and wall count. The consent fix was tested with stand-ins, not the real Gemini service.
