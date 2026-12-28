@@ -452,6 +452,17 @@ export function LayersIcon(props: IconProps) {
   );
 }
 
+export function DoorIcon(props: IconProps) {
+  return (
+    <Icon {...props}>
+      <path d="M5 21V4.5A1.5 1.5 0 016.5 3H13" />
+      <path d="M3 21h18" />
+      <path d="M13 3l5 2.5V21h-5z" />
+      <path d="M15 12.5v1" />
+    </Icon>
+  );
+}
+
 export function RoomsIcon(props: IconProps) {
   return (
     <Icon {...props}>

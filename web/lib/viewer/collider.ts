@@ -40,6 +40,22 @@ export interface ResolveOptions {
   readonly gravity: boolean;
 }
 
+/**
+ * Solid things that come and go: closed doors and windows. `Openings` is the
+ * one implementation.
+ *
+ * Apart from the merged mesh because rebuilding that for a door takes tens of
+ * milliseconds on a large building, on every toggle.
+ */
+export interface MovingSolids {
+  /** Push a body out of whatever is shut; returns how many things did. */
+  pushOut(segment: THREE.Line3, radius: number): number;
+  /** The radius a body may have here, at most `radius`. */
+  radiusAt(eye: THREE.Vector3, radius: number): number;
+  /** Distance to the first shut thing along a ray, or `null` within `reach`. */
+  raycastSolid(ray: THREE.Ray, reach: number): number | null;
+}
+
 export interface ResolveResult {
   readonly grounded: boolean;
   /** True when the solver actually pushed the camera out of something. */
@@ -71,7 +87,10 @@ export class Collider {
   private readonly direction = new THREE.Vector3();
   private readonly delta = new THREE.Vector3();
 
-  constructor(geometry: THREE.BufferGeometry) {
+  constructor(
+    geometry: THREE.BufferGeometry,
+    private readonly moving: MovingSolids | null = null,
+  ) {
     this.geometry = geometry;
     this.bvh = new MeshBVH(geometry);
     const position = geometry.getAttribute("position");
@@ -119,7 +138,7 @@ export class Collider {
     dt: number,
     options: ResolveOptions,
   ): ResolveResult {
-    const radius = CAPSULE.radius;
+    const radius = this.moving?.radiusAt(eye, CAPSULE.radius) ?? CAPSULE.radius;
     const height = Math.max(options.height, radius * 2 + 0.05);
 
     eye.addScaledVector(velocity, dt);
@@ -163,6 +182,8 @@ export class Collider {
         }
       },
     });
+
+    hits += this.moving?.pushOut(this.segment, radius) ?? 0;
 
     this.delta.subVectors(this.segment.start, this.startBefore);
 
@@ -217,7 +238,13 @@ export class Collider {
     if (direction.lengthSq() < 1e-12 || !(reach > 0)) return 0;
     const ray = new THREE.Ray(new THREE.Vector3(x, y, z), direction.normalize());
     const hit = this.bvh.raycastFirst(ray, THREE.DoubleSide, 0, reach);
-    return hit ? hit.distance : reach;
+    const open = hit ? hit.distance : reach;
+    return this.moving?.raycastSolid(ray, open) ?? open;
+  }
+
+  /** Whether the fixed building is in the way before `distance` along a ray. */
+  blocks(ray: THREE.Ray, distance: number): boolean {
+    return distance > 0 && this.bvh.raycastFirst(ray, THREE.DoubleSide, 0, distance) !== null;
   }
 }
 
@@ -277,6 +304,7 @@ export function terrainFor(bounds: {
 export function buildCollider(
   meshes: readonly THREE.Mesh[],
   terrain: Terrain | null = null,
+  moving: MovingSolids | null = null,
 ): Collider | null {
   const usable = meshes.filter(
     (mesh) => mesh.geometry && mesh.geometry.getAttribute("position"),
@@ -303,7 +331,7 @@ export function buildCollider(
     ground?.dispose();
     if (!merged.getAttribute("position")) return null;
 
-    return new Collider(merged);
+    return new Collider(merged, moving);
   } catch {
     // A malformed mesh — mismatched attributes, a zero-length index — must not
     // cost the user the whole viewer. Walk mode falls back to no collision.

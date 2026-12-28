@@ -156,8 +156,8 @@ Shortcuts never fire while focus is in an `input`, `select`, `textarea` or
 `contenteditable`.
 
 **Viewer shortcuts** are listed in [`VIEWER.md`](VIEWER.md#3-controls). While
-pointer lock is active, `W` and `S` move rather than switching mode or opening
-settings — they are movement keys first, and a viewer where walking backwards
+pointer lock is active, `W`, `S` and `D` move rather than switching mode or
+opening a panel — they are movement keys first, and a viewer where walking backwards
 opens a panel is unusable.
 
 ---
@@ -187,6 +187,7 @@ landmarks are indistinguishable in a landmark list.
 | --- | --- | --- |
 | Field errors | `polite` | Heard when it appears, not by re-walking the form |
 | Toasts | Radix live region | Announced without stealing focus |
+| Doors and windows in the viewer | `polite` | One opened by pointing at it is named, with its new state |
 | Job log | `polite` | Progress without navigating back to it |
 | `Alert` danger | `role="alert"` (assertive) | A failure should interrupt |
 | `Alert` other | `role="status"` | Announced at the next pause |
@@ -246,6 +247,10 @@ never marked by colour.
 Animations are **removed rather than shortened**, but opacity transitions
 survive — a state change with no feedback at all is worse than a subtle one.
 Nothing that conveys information depends on movement.
+
+**Doors and windows in the viewer** move on a canvas, which the rule above does
+not reach. The viewer reads the same preference itself, and leaves then change
+place at once instead of swinging.
 
 No auto-playing video, no parallax, no content that moves for longer than five
 seconds without a control.
@@ -321,7 +326,11 @@ The hardest surface, and the one with the real limits.
 - Room navigation is a keyboard-operable list; flying to a room needs no
   pointer.
 - Settings and room panels are fully keyboard-operable.
-- All ten viewer shortcuts work without a mouse.
+- Every door and window that can be clicked in the model is also a switch in the
+  *Doors and windows* panel (`D`), grouped by storey, named by the rooms it
+  joins and with its state exposed through `aria-checked`. *Open all* and
+  *Close all* are ordinary buttons. Nothing needs the pointer.
+- Every viewer shortcut works without a mouse.
 - Orbit mode needs no pointer lock.
 - The canvas is `aria-hidden` with a text description of the model — mesh
   count, triangle count, dimensions — in the header, and the room list gives a
@@ -340,7 +349,8 @@ cannot inspect the render, but they can read the model.
 
 **Walk mode requires pointer lock**, which does not exist on iOS Safari and is
 awkward with some assistive technologies. Orbit mode is the default and needs
-none of it.
+none of it. Opening a door with `E` needs walk mode's pointer lock too; the
+*Doors and windows* panel does the same in either mode without it.
 
 ---
 

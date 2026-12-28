@@ -42,6 +42,9 @@ import { simplifyMaterials } from "@/lib/viewer/materials";
 import { API_BASE_URL } from "@/lib/api";
 import { engineReady } from "@/lib/engineFetch";
 import { parseManifest } from "@/lib/viewer/manifest";
+import { batchLeaves } from "@/lib/viewer/openingBatches";
+import { findOpenings } from "@/lib/viewer/openings";
+import type { MovingParts } from "@/hooks/useRoofDetection";
 import type { LoadState, SceneManifest } from "@/types/viewer";
 
 /**
@@ -58,6 +61,8 @@ const KTX2_PATH = `https://unpkg.com/three@0.${THREE_VERSION}.0/examples/jsm/lib
 export interface LoadedModel {
   readonly scene: THREE.Group;
   readonly manifest: SceneManifest;
+  /** Doors and windows that move; none in an older file. */
+  readonly parts: MovingParts;
   /** Transferred bytes, when the server reported a length. */
   readonly bytes: number | null;
 }
@@ -135,6 +140,8 @@ export function disposeScene(root: THREE.Object3D): void {
   root.traverse((object) => {
     const mesh = object as Partial<THREE.Mesh>;
     mesh.geometry?.dispose();
+    // A batch also holds its matrices, in textures of its own.
+    if ((object as THREE.BatchedMesh).isBatchedMesh) (object as THREE.BatchedMesh).dispose();
 
     const material = mesh.material;
     if (Array.isArray(material)) material.forEach(disposeMaterial);
@@ -189,7 +196,10 @@ export function useGLTFModel(url: string | null): UseGLTFModel {
         // Scene-level `extras` land on `userData`; older files simply have none.
         const manifest = parseManifest(gltf.scene.userData);
 
-        setModel({ scene: gltf.scene, manifest, bytes: null });
+        const openings = findOpenings(gltf.scene);
+        const parts = { openings, leaves: batchLeaves(gltf.scene, openings) };
+
+        setModel({ scene: gltf.scene, manifest, parts, bytes: null });
         setState((previous) => ({
           ...previous,
           phase: "ready",

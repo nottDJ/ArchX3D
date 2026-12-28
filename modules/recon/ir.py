@@ -157,6 +157,21 @@ class Node:
                 "degree": self.degree}
 
 
+#: What :attr:`Opening.operation` may hold besides ``None``.
+OPERATIONS = ("swing", "slide", "overhead", "fixed")
+
+#: A leaf's ``hinge`` is the end of the *opening* it is hinged at, ``start``
+#: being the end nearer the host wall's start; for a sliding leaf, the end it
+#: parks at when open.
+LEAF_HINGES = ("start", "end")
+
+#: A leaf's ``side`` is the side of the host wall it opens towards, ``left``
+#: being the wall's normal ``(-uy, ux)``; for a sliding leaf, the face it runs
+#: on. ``width`` is the leaf's own, in metres, and ``angle`` how far it turns,
+#: in degrees (0 for a leaf that slides). ``source`` is ``drawn`` or ``assumed``.
+LEAF_SIDES = ("left", "right")
+
+
 @dataclass
 class Opening:
     """A door, window or cased opening that interrupts a wall.
@@ -192,11 +207,41 @@ class Opening:
     #: Whether the drawing's own wall line work is interrupted where this
     #: opening sits: ``True``, ``False``, or ``None`` when it cannot be told.
     gap_confirmed: Optional[bool] = None
+    #: How the opening works: ``swing`` | ``slide`` | ``overhead`` |
+    #: ``fixed``, or ``None`` when the drawing does not say. Never a guess;
+    #: whoever builds a door the drawing is silent about must assume, and say so.
+    operation: Optional[str] = None
+    #: The leaves the drawing shows, each ``{"hinge", "width", "side",
+    #: "angle", "source"}``; see :data:`LEAF_HINGES`. Empty when the drawing
+    #: does not show them, including when ``operation`` is known by name only.
+    leaves: List[Dict[str, object]] = field(default_factory=list)
 
     def as_dict(self) -> dict:
         d = asdict(self)
         d["position"] = list(self.position)
         return d
+
+    def leaf_line(self, leaf: Dict[str, object], wall: "Wall"
+                  ) -> Tuple[XY, XY, XY]:
+        """A leaf in plan: its hinge, its free edge shut, and its free edge open.
+
+        On the face of the wall the leaf opens from, which is where a door is
+        hung. A sliding leaf's open position is beside the opening.
+        """
+        u, n = wall.direction, wall.normal
+        at_start = leaf["hinge"] == "start"
+        along = 1.0 if at_start else -1.0
+        across = 1.0 if leaf["side"] == "left" else -1.0
+        jamb = wall.point_at(self.offset - along * self.width / 2.0)
+        h = (jamb[0] + n[0] * across * wall.thickness / 2.0,
+             jamb[1] + n[1] * across * wall.thickness / 2.0)
+        w = float(leaf["width"])
+        shut = (h[0] + u[0] * along * w, h[1] + u[1] * along * w)
+        if self.operation == "slide":
+            return h, shut, (h[0] - u[0] * along * w, h[1] - u[1] * along * w)
+        a = math.radians(float(leaf["angle"]))
+        c, s = math.cos(a) * along * w, math.sin(a) * across * w
+        return h, shut, (h[0] + u[0] * c + n[0] * s, h[1] + u[1] * c + n[1] * s)
 
 
 @dataclass
@@ -342,6 +387,38 @@ def _ring_area(pts: Sequence[XY]) -> float:
 # ---------------------------------------------------------------------------
 
 @dataclass
+class Stair:
+    """A stair from one storey to the next. See :mod:`modules.recon.stairs`."""
+
+    id: str
+    kind: str                       # "straight" | "dog-leg"
+    level_id: str
+    to_level_id: str
+    risers: int
+    riser: float
+    going: float
+    width: float
+    rise: float
+    #: Treads and landings in climbing order: ``{"polygon", "top", "landing"}``,
+    #: ``top`` in metres above this storey's floor.
+    steps: List[dict] = field(default_factory=list)
+    #: The opening it needs in the floor above, in this storey's coordinates.
+    void: List[XY] = field(default_factory=list)
+    #: Which way is up: ``"drawn"`` | ``"layout"`` (from the walls) | ``"assumed"``.
+    direction_source: str = "assumed"
+    #: ``"written"`` on the drawing, or the ``"storey height"`` shared out.
+    riser_source: str = "storey height"
+    source_ids: List[str] = field(default_factory=list)
+    evidence: List[str] = field(default_factory=list)
+
+    def as_dict(self) -> dict:
+        d = asdict(self)
+        d["void"] = [list(p) for p in self.void]
+        d["steps"] = [{**s, "polygon": [list(p) for p in s["polygon"]]} for s in self.steps]
+        return d
+
+
+@dataclass
 class Level:
     """One storey: its envelope, walls, rooms and openings.
 
@@ -357,7 +434,8 @@ class Level:
     name: str = "Level 0"
     index: int = 0
     elevation: float = 0.0
-    #: ``"datum"`` or ``"estimated"`` - see ``levels.LevelSpec``. An estimated
+    #: ``"datum"``, ``"measured"``, ``"stairs"`` or ``"estimated"``: see
+    #: ``levels.LevelSpec``. An estimated
     #: elevation must never be presented as a measured one.
     elevation_source: str = "datum"
     height: float = 2.7
@@ -373,6 +451,12 @@ class Level:
     rooms: List[Room] = field(default_factory=list)
     openings: List[Opening] = field(default_factory=list)
     nodes: List[Node] = field(default_factory=list)
+    #: Stairs climbing from this storey to the next.
+    stairs: List[Stair] = field(default_factory=list)
+    #: What stairwells leave of this storey's slabs, by room id or ``part:<n>``;
+    #: a slab that is not named is whole.
+    floor_cuts: Dict[str, List[dict]] = field(default_factory=dict)
+    ceiling_cuts: Dict[str, List[dict]] = field(default_factory=dict)
     footprint: List[XY] = field(default_factory=list)
     footprint_holes: List[List[XY]] = field(default_factory=list)
     #: Every outer ring of this storey's envelope, largest first.
@@ -462,6 +546,7 @@ class Level:
             "name": self.name,
             "index": self.index,
             "elevation": round(self.elevation, 4),
+            "elevation_source": self.elevation_source,
             "height": self.height,
             "placement": [round(self.placement[0], 4), round(self.placement[1], 4)],
             "title": self.title,
@@ -478,6 +563,9 @@ class Level:
             "rooms": [r.as_dict() for r in self.rooms],
             "openings": [o.as_dict() for o in self.openings],
             "nodes": [n.as_dict() for n in self.nodes],
+            "stairs": [s.as_dict() for s in self.stairs],
+            "floor_cuts": dict(self.floor_cuts),
+            "ceiling_cuts": dict(self.ceiling_cuts),
             "warnings": list(self.warnings),
             "stats": dict(self.stats),
             "validation": dict(self.validation),
@@ -798,6 +886,8 @@ def level_from_dict(data: dict, units: Optional[UnitDecision] = None) -> Level:
             level_id=o.get("level_id", ""),
             classification=o.get("classification", "unknown_opening"),
             gap_confirmed=o.get("gap_confirmed"),
+            operation=o.get("operation"),
+            leaves=[dict(leaf) for leaf in o.get("leaves") or []],
         )
         for o in data.get("openings", [])
     ]
@@ -809,6 +899,7 @@ def level_from_dict(data: dict, units: Optional[UnitDecision] = None) -> Level:
         id=data.get("id", "l0"), name=data.get("name", "Level 0"),
         index=int(data.get("index", 0)),
         elevation=float(data.get("elevation", 0.0)),
+        elevation_source=data.get("elevation_source", "datum"),
         height=float(data.get("height", data.get("default_wall_height", 2.7))),
         placement=_xy(data.get("placement", (0.0, 0.0))),
         title=data.get("title"), designation=data.get("designation", "assumed"),
@@ -816,6 +907,9 @@ def level_from_dict(data: dict, units: Optional[UnitDecision] = None) -> Level:
         confidence=float(data.get("confidence", 1.0)),
         building_id=data.get("building_id", ""),
         walls=walls, rooms=rooms, openings=openings, nodes=nodes,
+        stairs=[Stair(**s) for s in data.get("stairs", [])],
+        floor_cuts=dict(data.get("floor_cuts", {})),
+        ceiling_cuts=dict(data.get("ceiling_cuts", {})),
         footprint=[_xy(p) for p in data.get("footprint", [])],
         footprint_parts=[[_xy(p) for p in r] for r in data.get("footprint_parts", [])],
         footprint_holes=[[_xy(p) for p in h] for h in data.get("footprint_holes", [])],

@@ -39,7 +39,8 @@ from __future__ import annotations
 import math
 from typing import Dict, List, Optional, Sequence, Tuple
 
-from .ir import (AMBIGUOUS, INVALID, LEVELS_AMBIGUOUS, VALID,
+from .ir import (AMBIGUOUS, INVALID, LEAF_HINGES, LEAF_SIDES,
+                 LEVELS_AMBIGUOUS, OPERATIONS, VALID,
                  VALID_WITH_WARNINGS, Drawing, Level, Opening,
                  ReconstructionError, Room, Wall)
 from .structure import touching_pairs
@@ -317,6 +318,21 @@ def _check_rooms(b: Level, r: Report) -> None:
                        % (coverage * 100))
 
 
+def _leaves_fit(o: Opening) -> bool:
+    """Whether an opening's leaves are well formed and fit in its width."""
+    if o.operation is not None and o.operation not in OPERATIONS:
+        return False
+    for leaf in o.leaves:
+        if leaf.get("hinge") not in LEAF_HINGES or leaf.get("side") not in LEAF_SIDES \
+                or not float(leaf.get("width") or 0.0) > 0.0 \
+                or not 0.0 <= float(leaf.get("angle", -1.0)) <= 360.0:
+            return False
+    if len(o.leaves) == 2 and o.leaves[0]["hinge"] == o.leaves[1]["hinge"]:
+        return False
+    return len(o.leaves) <= 2 and \
+        sum(float(leaf["width"]) for leaf in o.leaves) <= o.width + 0.01
+
+
 def _check_openings(b: Level, r: Report) -> None:
     counts: Dict[str, int] = {}
     for o in b.openings:
@@ -339,6 +355,14 @@ def _check_openings(b: Level, r: Report) -> None:
     if oversize:
         r.error("%d opening(s) do not fit inside their host wall (%s)"
                 % (len(oversize), ", ".join(oversize[:5])))
+    # A leaf that does not fit its hole is built through the frame, and one
+    # with an unknown end or side is built somewhere by accident. Neither makes
+    # the building wrong, so it is reported and not refused.
+    misfit = [o.id for o in b.openings if not _leaves_fit(o)]
+    r.checks["openings_with_unfit_leaves"] = len(misfit)
+    if misfit:
+        r.warn("%d opening(s) have door leaves that do not fit them (%s)"
+               % (len(misfit), ", ".join(misfit[:5])))
     if b.walls and not b.openings:
         r.warn("no doors or windows were found; the walls will be solid")
 

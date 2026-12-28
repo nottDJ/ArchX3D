@@ -8,6 +8,7 @@ export {
   CameraIcon,
   CloseIcon,
   CubeIcon,
+  DoorIcon,
   DownloadIcon,
   FitIcon,
   FullscreenExitIcon,

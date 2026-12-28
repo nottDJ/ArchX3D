@@ -99,6 +99,8 @@ export interface CameraControllerProps {
   readonly onLockChange?: (locked: boolean) => void;
   /** Reports the room the camera is currently standing in, for the minimap. */
   readonly onRoomChange?: (roomId: string | null) => void;
+  /** Reports whether walk mode is flying: no collision, or no floor found. */
+  readonly onFlyingChange?: (flying: boolean) => void;
 }
 
 /** Seconds a room fly-through takes. Long enough to read as travel. */
@@ -130,6 +132,7 @@ export function CameraController({
   commandsRef,
   onLockChange,
   onRoomChange,
+  onFlyingChange,
 }: CameraControllerProps) {
   const camera = useThree((state) => state.camera);
   const gl = useThree((state) => state.gl);
@@ -164,6 +167,10 @@ export function CameraController({
    * screen; see lib/viewer/spawn.ts.
    */
   const [unsupported, setUnsupported] = useState(false);
+  const flying = unsupported || collider === null;
+  useEffect(() => {
+    onFlyingChange?.(flying);
+  }, [flying, onFlyingChange]);
   /** Fall-outs this model has had; see `afterFallingOut`. */
   const fallOuts = useRef(0);
   /**
@@ -615,7 +622,7 @@ export function CameraController({
   ) : (
     <WalkController
       enabled
-      collider={unsupported ? null : collider}
+      collider={flying ? null : collider}
       bounds={bounds}
       controlsRef={walkRef}
       onLockChange={onLockChange}

@@ -483,6 +483,17 @@ def main():
              "'wall_height' for this build"
     )
     parser.add_argument(
+        "--storeys",
+        type=json.loads,
+        default=None,
+        metavar="JSON",
+        help="Which plans on the sheet are floors of which building, bottom "
+             "floor first, when the drawing does not say: "
+             '[["s3","s1","s2"],["s4"]]. '
+             "Plan ids are in building.json, "
+             "under level_structure"
+    )
+    parser.add_argument(
         "--diagnostics",
         default=None,
         help="Directory for the reconstruction diagnostics bundle "
@@ -671,6 +682,7 @@ def main():
             wall_height=config.get("wall_height", 2.7),
             user_scale=args.scale,
             diagnostics_dir=diagnostics_dir,
+            storeys=args.storeys,
         )
     except ReconstructionError as exc:
         log.error("Reconstruction failed at stage '%s': %s", exc.stage, exc)

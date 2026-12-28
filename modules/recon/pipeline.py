@@ -47,6 +47,7 @@ from . import evidence as EV
 from . import levels as LV
 from . import openings as OP
 from . import read as RD
+from . import stairs as SR
 from . import structure as ST
 from . import topology as TP
 from . import validate as VA
@@ -60,13 +61,18 @@ def reconstruct(path: str, *,
                 wall_height: float = DEFAULT_WALL_HEIGHT,
                 user_scale: Optional[float] = None,
                 diagnostics_dir: Optional[str] = None,
-                strict: bool = True) -> Drawing:
+                strict: bool = True,
+                storeys=None) -> Drawing:
     """Reconstruct a validated :class:`~modules.recon.ir.Drawing` from a DXF.
 
     Raises :class:`ReconstructionError` when the drawing cannot be turned into
     a model that passes validation. ``strict=False`` downgrades that to a
     returned drawing carrying the failures in ``validation`` — for tooling
     that wants to *see* the bad reconstruction, never for the build path.
+
+    ``storeys`` settles by hand which plans are floors of which building: one
+    list of structure ids (``level_structure["structures"]``) per building,
+    bottom floor first, naming every plan once.
     """
     timings: Dict[str, float] = {}
     t_all = time.perf_counter()
@@ -118,6 +124,13 @@ def reconstruct(path: str, *,
         # a plan that marks most doors still leaves some as bare gaps, and
         # building solid wall across those seals the rooms behind them.
         openings += OP.from_gaps(walls, wall_result.faces, openings)
+        OP.explain_gaps(openings, evidence, walls, cad)
+        # A second wall lying over the one an opening is in would stand across
+        # the hole. It is cut back, in the structure it belongs to as well.
+        cut = WL.open_through(walls, openings)
+        for s in part.structures:
+            if any(w.id in cut for w in s.walls):
+                s.walls[:] = [q for w in s.walls for q in cut.get(w.id, [w])]
         timings["openings"] = round(time.perf_counter() - t, 3)
 
         t = time.perf_counter()
@@ -137,10 +150,13 @@ def reconstruct(path: str, *,
         timings["topology"] = round(time.perf_counter() - t, 3)
 
         t = time.perf_counter()
-        plan = LV.infer(part.structures, cad.labels, wall_height=wall_height)
+        runs, odd = SR.find(cad)
+        plan = LV.infer(part.structures, cad.labels, wall_height=wall_height,
+                        storeys=storeys, rises=SR.rises(runs, part.structures))
         timings["levels"] = round(time.perf_counter() - t, 3)
 
         drawing = _assemble(path, cad, part, plan, wall_height=wall_height)
+        SR.settle(drawing.buildings, runs, part.structures, odd, drawing.review)
         t = time.perf_counter()
         drawing.source_evidence = EV.source_evidence(cad, drawing)
         try:
@@ -296,7 +312,7 @@ def _assemble(path, cad, part: ST.Partition, plan: LV.LevelPlan, *,
             level = Level(
                 id=lid, name=ls.name, index=ls.index, elevation=ls.elevation,
                 elevation_source=ls.elevation_source,
-                height=wall_height, placement=ls.placement, title=ls.title,
+                height=ls.height or wall_height, placement=ls.placement, title=ls.title,
                 designation=ls.designation,
                 evidence=list(s.evidence) + list(ls.evidence),
                 confidence=ls.confidence, building_id=bid,
@@ -308,6 +324,8 @@ def _assemble(path, cad, part: ST.Partition, plan: LV.LevelPlan, *,
             )
             for w in level.walls:
                 w.level_id = lid
+                if ls.height:
+                    w.height = ls.height
             for r in level.rooms:
                 r.level_id = lid
             for o in level.openings:

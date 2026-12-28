@@ -61,6 +61,7 @@ const VIEWER_SHORTCUTS = [
   { keys: ["H"], action: "Reset the camera" },
   { keys: ["P"], action: "Screenshot" },
   { keys: ["M"], action: "Room list" },
+  { keys: ["D"], action: "Doors and windows" },
   { keys: ["S"], action: "Settings panel" },
   { keys: ["Enter"], action: "Fullscreen" },
 ] as const;
@@ -69,6 +70,7 @@ const WALK_CONTROLS = [
   { keys: ["W", "A", "S", "D"], action: "Move" },
   { keys: ["Mouse"], action: "Look" },
   { keys: ["Shift"], action: "Run" },
+  { keys: ["E"], action: "Open or close the door or window ahead" },
   { keys: ["Esc"], action: "Release the cursor" },
 ] as const;
 
@@ -119,8 +121,8 @@ export default function DocsPage() {
           </div>
 
           <p className="mt-4 text-xs leading-relaxed text-tertiary">
-            In walk mode, <Kbd>W</Kbd> and <Kbd>S</Kbd>{" "}
-            move rather than switching mode or opening settings — they are movement
+            In walk mode, <Kbd>W</Kbd>, <Kbd>S</Kbd> and <Kbd>D</Kbd>{" "}
+            move rather than switching mode or opening a panel — they are movement
             keys first. Every other shortcut works in both modes.
           </p>
         </Section>

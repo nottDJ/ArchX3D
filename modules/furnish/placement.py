@@ -96,6 +96,8 @@ class RoomSpace:
     #: Walls standing inside the room, as ``(start, end, thickness)``: a stub
     #: or a screen in an open plan, which the outline does not follow.
     partitions: List[Tuple[Point, Point, float]] = field(default_factory=list)
+    #: Floor taken by stairs: nothing may stand on it.
+    keep_clear: List[List[Point]] = field(default_factory=list)
     #: Door centres and widths.
     doors: List[Tuple[Point, float]] = field(default_factory=list)
     #: Window centres and widths.
@@ -181,6 +183,9 @@ class Solver:
                 height=space.ceiling_height,
                 label="wall",
             ))
+        for ring in space.keep_clear:
+            self.obstacles.append(Obstacle(
+                corners=[tuple(p) for p in ring], height=space.ceiling_height, label="stair"))
         for centre, width in space.doors:
             self.obstacles.append(Obstacle(
                 corners=self._opening_zone(centre, max(width, 0.8), DOOR_SWING_CLEARANCE_M),

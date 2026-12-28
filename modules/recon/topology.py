@@ -42,9 +42,10 @@ So after the faces, the space the wall *mass* bounds is found a second way:
 the wall solids are closed over breaks up to ``OPEN_SPAN`` wide, and whatever
 that encloses beyond the rooms already found is a candidate. A candidate is
 kept only if walls run along at least ``MIN_ENCLOSURE`` of its boundary. That
-threshold is measured, not chosen: over the corpus, 53 of the 56 candidates
-at or above it were true rooms the truth lists and the graph had missed, and
-below 0.80 nearly all were notches in the outside of a building. A recovered
+threshold is measured, not chosen: over the corpus every candidate below it is
+a notch in the outside of a building, and the lowest true room scores 0.93.
+(It was 0.87 while walls were left short of their corners and rooms cut 4 mm
+small, which blurred the two together.) A recovered
 room records how much of its boundary is open (``enclosure``,
 ``open_length``) and validation reports it, so nothing is closed silently.
 
@@ -84,11 +85,11 @@ MAX_ROOM_AREA = 400.0
 #: The widest break in the walls around a space that still leaves it a room,
 #: in metres. Wide enough for a folding or sliding door wall, or a hall open to
 #: a stair; beyond it the two sides are different spaces.
-OPEN_SPAN = 3.0
+OPEN_SPAN = 3.25
 
 #: Share of a recovered space's boundary that must be wall for it to be a
 #: room. Measured on the corpus truth — see the module docstring.
-MIN_ENCLOSURE = 0.87
+MIN_ENCLOSURE = 0.90
 
 #: A recovered space smaller than this is a notch or a jamb, in m^2.
 MIN_RECOVERED_AREA = 3.0
@@ -96,6 +97,10 @@ MIN_RECOVERED_AREA = 3.0
 #: A label must be at least this far inside a face to name it, in metres.
 #: Keeps a label sitting on a wall from naming the room on the wrong side.
 LABEL_INSET = 0.02
+
+#: How far an outline may be simplified, in metres: enough to drop repeated
+#: points, too little to move a corner the drawing has.
+OUTLINE_TOL = 0.0005
 
 #: Labels this close together, in metres, are lines of one name
 #: ("MASTER" / "BEDROOM"). Scaled by text height, since a drawing's line
@@ -301,12 +306,83 @@ def build_nodes(walls: Sequence[Wall], tol: float = 0.12) -> List[Node]:
     return nodes
 
 
-def wall_solids(walls: Sequence[Wall], grow: float = 0.0):
-    """Each wall as a rectangle of its own thickness, unioned.
+#: Wall ends this close are the same corner, in metres.
+CORNER_TOL = 0.003
 
-    ``grow`` widens every wall slightly before the union. A tiny amount closes
-    hairline cracks at junctions that would otherwise leak one room into the
-    next when the interiors are cut.
+#: Two walls in line with each other to within this pass through a junction
+#: rather than turning at it, in degrees.
+STRAIGHT_DEG = 10.0
+
+
+def _corner_fillers(walls: Sequence[Wall]) -> List:
+    """The piece of wall outside each corner, between the two outer faces.
+
+    Two centrelines that end at one point leave a notch on the outside of the
+    corner, as deep as each wall is thick. What fills it is bounded by the
+    walls' own outer faces, carried on until they meet. Lengthening each wall
+    by half its *own* thickness instead is right only when both are equally
+    thick: a 300 mm wall meeting a 100 mm one then stood 100 mm proud of it.
+    """
+    from shapely.geometry import Polygon
+    cells: Dict[Tuple[int, int], List[Tuple[Wall, XY, XY]]] = {}
+    corners: List[List[Tuple[Wall, XY, XY]]] = []
+    size = CORNER_TOL * 4.0
+    for w in walls:
+        if w.length < 1e-9:
+            continue
+        d = w.direction
+        for p, u in ((w.start, d), (w.end, (-d[0], -d[1]))):
+            key = (int(math.floor(p[0] / size)), int(math.floor(p[1] / size)))
+            home = None
+            for dx in (-1, 0, 1):
+                for dy in (-1, 0, 1):
+                    for corner in cells.get((key[0] + dx, key[1] + dy), ()):
+                        if math.dist(corner[0][1], p) <= CORNER_TOL:
+                            home = corner
+            if home is None:
+                home = []
+                corners.append(home)
+                cells.setdefault(key, []).append(home)
+            home.append((w, p, u))
+
+    straight = math.cos(math.radians(STRAIGHT_DEG))
+    out = []
+    for corner in corners:
+        # ``u`` points from the corner into each wall. A wall carried on by
+        # another across the corner has no outside there.
+        ends = [(w, p, u) for w, p, u in corner
+                if not any(u[0] * v[0] + u[1] * v[1] < -straight
+                           for _o, _q, v in corner)]
+        for i, (wa, p, ua) in enumerate(ends):
+            for wb, _q, ub in ends[i + 1:]:
+                cross = ua[0] * ub[1] - ua[1] * ub[0]
+                if abs(cross) < math.sin(math.radians(STRAIGHT_DEG)):
+                    continue
+                side = 1.0 if cross > 0 else -1.0
+                ha, hb = wa.thickness / 2.0, wb.thickness / 2.0
+                # Outer faces: on the side of each wall away from the other.
+                a = (p[0] + ua[1] * side * ha, p[1] - ua[0] * side * ha)
+                b = (p[0] - ub[1] * side * hb, p[1] + ub[0] * side * hb)
+                t = ((b[0] - a[0]) * ub[1] - (b[1] - a[1]) * ub[0]) / cross
+                m = (a[0] + ua[0] * t, a[1] + ua[1] * t)
+                # A very sharp corner is cut square, as it is built.
+                ring = [p, a, m, b] if math.dist(p, m) <= 4.0 * max(ha, hb) else [p, a, b]
+                poly = Polygon(ring)
+                out.append(poly if poly.is_valid else poly.buffer(0))
+    return out
+
+
+def wall_solids(walls: Sequence[Wall], grow: float = 0.0):
+    """Every wall as drawn — its own length and thickness — unioned.
+
+    Walls are cut square at their ends and corners are filled to the outer
+    faces, so the result is the plan's cut section to the drawing's own
+    precision.
+
+    ``grow`` closes hairline cracks up to twice as wide at junctions, which
+    would otherwise leak one room into the next when the interiors are cut.
+    Faces do not move: the solid is grown and shrunk back by the same amount.
+    It used to be left grown, and every room came out 4 mm short on each side.
     """
     from shapely.geometry import Polygon
     from shapely.ops import unary_union
@@ -315,12 +391,8 @@ def wall_solids(walls: Sequence[Wall], grow: float = 0.0):
         if w.length < 1e-9:
             continue
         n = w.normal
-        h = w.thickness / 2.0 + grow
-        d = w.direction
-        # Extend by half a thickness at each end so corners are mitred solid.
-        e = w.thickness / 2.0
-        s = (w.start[0] - d[0] * e, w.start[1] - d[1] * e)
-        t = (w.end[0] + d[0] * e, w.end[1] + d[1] * e)
+        h = w.thickness / 2.0
+        s, t = w.start, w.end
         polys.append(Polygon([
             (s[0] + n[0] * h, s[1] + n[1] * h),
             (t[0] + n[0] * h, t[1] + n[1] * h),
@@ -329,7 +401,78 @@ def wall_solids(walls: Sequence[Wall], grow: float = 0.0):
         ]))
     if not polys:
         return None
-    return unary_union(polys)
+    solid = unary_union(polys + _corner_fillers(walls))
+    if grow > 0.0:
+        solid = solid.buffer(grow, join_style=2).buffer(-grow, join_style=2)
+    return solid
+
+
+def _junction_links(nodes: Sequence[Node], walls: Sequence[Wall]) -> List[Tuple[XY, XY]]:
+    """Short links joining wall ends that make one junction but not one point.
+
+    Walls stand where they were drawn, so two that are a few millimetres out
+    of line meet end to end without touching centreline to centreline. The
+    room graph needs them joined; the walls do not need to move for that. A
+    link lies inside the walls' own thickness, so no room is cut by one.
+    """
+    by_id = {w.id: w for w in walls}
+    out: List[Tuple[XY, XY]] = []
+    for node in nodes:
+        points: List[XY] = []
+        for wid in node.wall_ids:
+            w = by_id[wid]
+            points += [p for p, nid in ((w.start, w.node_ids[0]), (w.end, w.node_ids[1]))
+                       if nid == node.id]
+        hub = points[0]
+        out += [(hub, p) for p in points[1:] if math.dist(hub, p) > 1e-7]
+    return out
+
+
+#: The widest slit beside the end of a wall that is still not a way through,
+#: in metres.
+SLIT = 0.25
+
+
+def _slit_links(nodes: Sequence[Node], walls: Sequence[Wall]) -> List[Tuple[XY, XY]]:
+    """Links from a loose wall end to the wall it all but reaches.
+
+    A partition that stops at the lining of a riser, a few centimetres off the
+    wall behind it, divides two rooms as surely as one that touches. Stretching
+    the wall to say so would put it where it is not drawn, so only the room
+    graph is told.
+    """
+    from shapely.geometry import LineString, Point
+    from shapely.strtree import STRtree
+    lines = {w.id: LineString([w.start, w.end]) for w in walls if w.length > 1e-9}
+    ids = list(lines)
+    if len(ids) < 2:
+        return []
+    by_id = {w.id: w for w in walls}
+    tree = STRtree([lines[i] for i in ids])
+    thickest = max(by_id[i].thickness for i in ids)
+    out: List[Tuple[XY, XY]] = []
+    for node in nodes:
+        if len(node.wall_ids) != 1 or node.wall_ids[0] not in lines:
+            continue
+        w = by_id[node.wall_ids[0]]
+        p = w.start if w.node_ids[0] == node.id else w.end
+        at = Point(*p)
+        near = [ids[int(k)] for k in tree.query(at.buffer(thickest / 2.0 + SLIT))]
+        near = [(lines[i].distance(at), i) for i in near if i != w.id]
+        if any(far < 0.005 for far, _i in near):
+            continue                # it stands on a wall already
+        for far, i in sorted(near):
+            if far > by_id[i].thickness / 2.0 + SLIT:
+                continue
+            if lines[i].distance(lines[w.id]) < 0.005:
+                continue            # joined to this wall elsewhere along it
+            line = lines[i]
+            q = line.interpolate(line.project(at))
+            # Run on a hair past the line, so that the two are sure to cross.
+            k = (far + 1e-4) / far
+            out.append((p, (p[0] + (q.x - p[0]) * k, p[1] + (q.y - p[1]) * k)))
+            break
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -405,6 +548,8 @@ def extract(walls: Sequence[Wall], drawing: Optional[CadDrawing] = None, *,
     nodes = build_nodes(walls)
 
     lines = [LineString([w.start, w.end]) for w in walls if w.length > 1e-9]
+    lines += [LineString(link) for link in _junction_links(nodes, walls)]
+    lines += [LineString(link) for link in _slit_links(nodes, walls)]
     if not lines:
         return RoomResult(rooms=[], nodes=nodes, footprint=[], footprint_holes=[],
                           stats={"faces": 0, "seconds": 0.0})
@@ -579,7 +724,7 @@ def _recover_bounded(rooms: Sequence[Room], solids, labels: Sequence[Label], *,
         if not shells:
             return []
         leftover = unary_union(shells).difference(mass)
-        # Wall faces, with a little slack for the 4 mm the solids were grown.
+        # Wall faces, with a little slack for junctions that do not quite meet.
         faces = solids.buffer(0.06)
         buildings = _roomed_groups(rooms, walls, groups)
     except Exception:       # degenerate wall geometry: recover nothing
@@ -592,8 +737,10 @@ def _recover_bounded(rooms: Sequence[Room], solids, labels: Sequence[Label], *,
             continue
         # The difference of two unions leaves hairline spikes and repeated
         # points along shared wall faces; a millimetre in and out removes
-        # them, so the ring is still valid once rounded into the model.
-        cleaned = _as_polygons(raw.buffer(-0.001).buffer(0.001).simplify(0.002))
+        # them, so the ring is still valid once rounded into the model. Square
+        # joins, so the corners stay corners.
+        cleaned = _as_polygons(raw.buffer(-0.001, join_style=2)
+                               .buffer(0.001, join_style=2).simplify(OUTLINE_TOL))
         if not cleaned:
             continue
         part = max(cleaned, key=lambda p: p.area)
@@ -692,10 +839,10 @@ def _rings_of(geom) -> Tuple[List[XY], List[List[XY]], List[List[XY]]]:
     polys = sorted(_as_polygons(geom), key=lambda p: -p.area)
     if not polys:
         return [], [], []
-    parts = [p.simplify(0.012, preserve_topology=True) for p in polys
+    parts = [p.simplify(OUTLINE_TOL, preserve_topology=True) for p in polys
              if p.area > MIN_ROOM_AREA]
     if not parts:
-        parts = [polys[0].simplify(0.012, preserve_topology=True)]
+        parts = [polys[0].simplify(OUTLINE_TOL, preserve_topology=True)]
     best = parts[0]
     holes = [[(round(x, 4), round(y, 4)) for x, y in ring.coords[:-1]]
              for ring in best.interiors if Polygon(ring).area > 0.5]
@@ -828,7 +975,7 @@ def _footprint(rooms: Sequence[Room], solids
         parts.append(solids)
     if not parts:
         return [], [], []
-    union = unary_union(parts).buffer(0.01).buffer(-0.01)
+    union = unary_union(parts).buffer(0.01, join_style=2).buffer(-0.01, join_style=2)
     return _rings_of(union)
 
 

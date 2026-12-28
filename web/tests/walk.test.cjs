@@ -545,3 +545,67 @@ describe("the colour of outside follows the lighting", () => {
     }
   });
 });
+
+describe("stairs", () => {
+  // As the generator builds them: a dog-leg of 2 x 9 treads and a half landing,
+  // each tread a solid carried 150 mm below its riser, up through an opening in
+  // the floor above. 1.2 m flights, 0.3 m going, 3.375 m from floor to floor.
+  const RISERS = 20;
+  const RISE = 3.375;
+  const riser = RISE / RISERS;
+  const block = (x0, x1, y0, y1, bottom, top) => {
+    const mesh = new THREE.Mesh(new THREE.BoxGeometry(x1 - x0, top - bottom, y1 - y0));
+    mesh.position.set((x0 + x1) / 2, (bottom + top) / 2, -(y0 + y1) / 2);
+    mesh.updateMatrixWorld(true);
+    return mesh;
+  };
+  const solids = [
+    slab(-3, 6, -4, 5, 0),
+    slab(-3, 6, -4, 0, RISE),
+    block(-0.2, 0, 0, 3.9, 0, RISE),
+    block(2.7, 2.9, 0, 3.9, 0, RISE),
+    block(-0.2, 2.9, 3.9, 4.1, 0, RISE),
+    block(0, 2.7, 2.7, 3.9, 9 * riser, 10 * riser),
+  ];
+  const path = [[0.6, -1]];
+  const tread = (x, y0, n) => {
+    solids.push(block(x, x + 1.2, y0, y0 + 0.3, Math.max(0, (n - 1) * riser - 0.15), n * riser));
+    path.push([x + 0.6, y0 + 0.15]);
+  };
+  for (let i = 0; i < 9; i += 1) tread(0, i * 0.3, i + 1);
+  path.push([0.6, 3.3], [2.1, 3.3]);
+  for (let i = 0; i < 9; i += 1) tread(1.5, 2.4 - i * 0.3, i + 11);
+  path.push([2.1, -1]);
+
+  const walk = (route, from) => {
+    const collider = buildCollider(solids);
+    const eye = new THREE.Vector3(route[0][0], from + EYE + 0.05, -route[0][1]);
+    const velocity = new THREE.Vector3();
+    let grounded = false;
+    let next = 1;
+    for (let frame = 0; frame < 60 * 40 && next <= route.length; frame += 1) {
+      const [x, y] = route[Math.min(next, route.length - 1)];
+      const to = new THREE.Vector3(x - eye.x, 0, -y - eye.z);
+      if (to.length() < 0.12) next += 1;
+      to.setLength(Math.min(1.4, to.length() * 10));
+      velocity.set(
+        to.x,
+        integrateVertical(velocity.y, 1 / 60, {
+          grounded, jumpRequested: false, jumpEnabled: false, gravityEnabled: true,
+        }),
+        to.z,
+      );
+      grounded = collider.resolve(eye, velocity, 1 / 60, { height: EYE, gravity: true }).grounded;
+    }
+    assert.ok(next > route.length, `stopped on the way to point ${next} of ${route.length}`);
+    return eye.y - EYE;
+  };
+
+  it("can be walked up to the next floor", () => {
+    assert.ok(Math.abs(walk(path, 0) - RISE) < 0.03);
+  });
+
+  it("and back down", () => {
+    assert.ok(Math.abs(walk([...path].reverse(), RISE)) < 0.03);
+  });
+});

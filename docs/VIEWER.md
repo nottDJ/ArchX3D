@@ -1,7 +1,7 @@
 # ArchX3D — Interactive architectural viewer (v1.0)
 
-Explores a generated building in the browser: orbit it, walk through it, take
-the roof off, isolate the structure, and fly to a room — without downloading
+Explores a generated building in the browser: orbit it, walk through it, open
+its doors and windows, take the roof off, isolate the structure, and fly to a room — without downloading
 the GLB.
 
 ```
@@ -54,6 +54,8 @@ web/
 │   ├── bounds.ts                    framing, spawn points, plan ↔ viewer
 │   ├── movement.ts                  walk feel: acceleration, gravity, stepping
 │   ├── manifest.ts                  the room block from the GLB
+│   ├── openings.ts                  doors and windows that move, and what they block
+│   ├── openingBatches.ts            draws every leaf in a few calls
 │   └── settings.ts                  defaults, validation, persistence, store
 ├── hooks/
 │   ├── useGLTFModel.ts              load with progress, errors and disposal
@@ -70,6 +72,8 @@ web/
     ├── WalkController.tsx           WASD, pointer lock, gravity
     ├── CollisionManager.tsx         merged BVH, capsule solver
     ├── RoofManager.tsx              roof fade
+    ├── OpeningManager.tsx           clicks, keys and motion for doors and windows
+    ├── OpeningsPanel.tsx            the list of them, as switches
     ├── VisibilityManager.tsx        view modes, wireframe, room highlight
     ├── Toolbar.tsx  SettingsPanel.tsx  RoomNavigator.tsx
     └── Minimap.tsx  LoadingOverlay.tsx  icons.tsx
@@ -162,6 +166,7 @@ actually moved.
 | Left drag | Rotate |
 | Right drag / two-finger drag | Pan |
 | Scroll / pinch | Zoom |
+| Click a door or window | Open or close it |
 | Click a room in the list or minimap | Fly to it |
 
 ### Walk mode
@@ -172,7 +177,8 @@ actually moved.
 | `W` `A` `S` `D` / arrows | Move |
 | Mouse | Look |
 | `Shift` | Run |
-| `Q` / `E` | Down / up — free flight only, when collision is off |
+| `E` or click | Open or close the door or window you are looking at, within 2 m |
+| `Q` / `E` | Down / up — free flight only, when collision is off. There, click opens doors |
 | `Space` | Jump — disabled by default, see [§6](#6-collision) |
 | `Esc` | Release the pointer |
 
@@ -191,11 +197,12 @@ AZERTY — where `event.key` would report `"z"`.
 | `H` | Reset camera |
 | `P` | Screenshot |
 | `M` | Room list |
+| `D` | Doors and windows list, with *Open all* and *Close all* |
 | `S` | Settings |
 | `Enter` | Fullscreen |
 
-**While the pointer is locked, `W` and `S` move rather than switching mode.**
-They are movement keys first; a viewer where walking backwards opens a settings
+**While the pointer is locked, `W`, `S` and `D` move rather than switching mode or
+opening a panel.** They are movement keys first; a viewer where walking backwards opens a settings
 panel is not usable. Every other shortcut works in both modes.
 
 ---
@@ -369,7 +376,7 @@ costs a moment of movement rather than your position.
 | walls, floors, slabs | furniture |
 | roof, ceilings | decor |
 | columns, beams, stairs | appliances |
-| door and window cuts | |
+| closed doors and windows | open ones, see [§6a](#6a-doors-and-windows) |
 | unclassified meshes | |
 
 Furniture is excluded on purpose: a walkthrough that snags on a rug or cannot
@@ -391,6 +398,66 @@ is not a platformer — and can be enabled in settings. Holding the key mid-air
 does nothing.
 
 Turning collision off enables free flight, with `Q`/`E` for vertical movement.
+
+---
+
+## 6a. Doors and windows
+
+A leaf the generator exports as its own node opens and closes. Everything about
+it is read from the node's `extras`, never its name, because the loader rewrites
+names:
+
+| Extra | Meaning |
+| --- | --- |
+| `archx3d_part` | `door_leaf` or `window_sash`: this node moves |
+| `archx3d_opening` | The opening it belongs to. The leaves of a double door share it and move as one |
+| `archx3d_building`, `archx3d_level` | Part of the identity: ids may repeat between storeys |
+| `archx3d_motion` | `swing`, `slide` or `overhead` |
+| `archx3d_open_angle` | Swing: signed degrees about local +Y |
+| `archx3d_slide_m` | Slide: signed metres along local +X |
+| `archx3d_lift_m` | Overhead: how far the foot of the leaf rises in all, which is its height |
+| `archx3d_tilt_deg` | Overhead: signed degrees about local +X, the sign taking the top edge indoors |
+| `archx3d_motion_source` | `assumed` when the drawing did not show how it opens; the list says so |
+
+The node rests closed, its origin on the hinge line at the foot of the leaf,
+local +X toward the free edge. The motion is composed with that rest transform
+and every pose is computed from it, so a leaf in an angled wall opens from the
+wall's angle and never drifts. An overhead door tips up and over: its foot rises
+as it tilts, by `lift × (1 − cos tilt)`, so its top edge stays at head height
+and it ends lying flat under it, clear of the floor above. Without a tilt it
+goes straight up. A leaf with no usable motion stays shut. **An
+older GLB has none of these and behaves exactly as before**; the toolbar button
+is disabled and says why.
+
+### What a leaf blocks
+
+| State | Walker |
+| --- | --- |
+| Closed, or nearly | Solid, like the wall it is in |
+| Open, or opening | Passes through everything, the leaf included |
+| Closing on someone | Waits, still open, until they have stepped away |
+
+An open leaf is not solid because one standing across a narrow corridor would
+seal it, and a room must not become unreachable by how a door was left. A leaf
+turns solid only when nobody is where it closes, so it can never push the walker
+or shut them inside itself. If the walker is *put* inside a closed leaf — a
+remembered position, a flight to a room — that leaf lets them out first.
+
+A doorway narrower than the walker's 0.56 m body lets the walker through as if
+turned sideways: a 0.6 m bathroom door in its frame leaves 0.5 m.
+
+Leaves are not in the merged BVH. Each is one box, tested directly, so a toggle
+changes a flag and rebuilds nothing.
+
+### Pointing
+
+In orbit, a click on a leaf; a press that wanders more than 5 px is a drag. On
+foot, the middle of the view, marked with a dot. An open door also answers from
+its empty doorway, since a sliding door inside its wall or a garage door
+overhead has no leaf left to point at. Anything solid in between blocks it; in
+orbit, glass does not.
+
+With reduced motion requested by the system, leaves change place at once.
 
 ---
 
@@ -667,6 +734,20 @@ toggle, view modes and room navigation all work by hiding individual objects,
 which a merged mesh cannot do. Losing the product's defining features to gain
 frame rate is the wrong trade; cutting per-frame *passes* is the right one.
 
+### Doors and windows
+
+A leaf must stay its own object to move, and each is a panel, a handle and often
+a pane. `openingBatches.ts` draws them all as one `BatchedMesh` per material, so
+they add a handful of draw calls and do not push a house over the object count at
+which shadows are turned off. Measured on a synthetic five-storey building with
+240 doors and 260 windows (`tests/fixtures/openingsGlb.cjs --large`), walking,
+1400 × 900, AMD integrated graphics, frame rate uncapped:
+
+| | Draw calls per frame | Frame rate |
+| --- | --- | --- |
+| Leaves as separate meshes | 1,322 | 67–77 fps |
+| Batched | 458 | 126–130 fps |
+
 ### Techniques in use
 
 | Technique | Effect |
@@ -679,6 +760,7 @@ frame rate is the wrong trade; cutting per-frame *passes* is the right one.
 | Frustum culling | On for every mesh |
 | Precomputed bounding volumes | No first-frame hitch deriving them lazily |
 | Merged collision geometry | One BVH, positions only |
+| Batched leaves | Every door and window leaf in one draw call per material |
 | Scratch objects in frame loops | No per-frame allocation, so no GC stutter |
 | External settings store | Frame code never triggers a render |
 | Throttled probes | FPS 2 Hz, pose 15 Hz and only on movement |
@@ -720,7 +802,7 @@ panel says so.
 ## 11. Testing
 
 ```bash
-cd web && npm test          # 117 tests, ~180 ms
+cd web && npm test          # 256 tests, ~5 s with the compile
 cd web && npm run typecheck
 cd web && npm run build
 python -m pytest tests/test_blender_metadata.py -q   # 26 tests
@@ -738,6 +820,7 @@ python -m pytest tests/test_blender_metadata.py -q   # 26 tests
 | Sub-stepping | one step at walking pace; more after a stall; capped |
 | Manifest | JSON string and object forms; corrupt input; rooms with no polygon; sorting |
 | Settings | clamping; one bad field does not lose the rest; malformed saved cameras rejected |
+| Doors and windows | positions worked out by hand for each motion, both hands, angled walls and upper storeys; walking through each; closing on a walker from every spot in the doorway |
 | Python | every classification path; manifest shape; JSON-serialisability |
 
 Two tests are worth pointing at specifically:
@@ -770,6 +853,10 @@ velocity integration — are pure and are tested.
 - [ ] Walk: click locks, WASD moves, Shift runs, Esc releases
 - [ ] Cannot walk through walls, doors, columns or the roof
 - [ ] Walking into a wall at an angle slides
+- [ ] Orbit: clicking a door opens it; dragging from a door only orbits
+- [ ] Walk: looking at a door shows the hint; E and click both work; walk through
+- [ ] Press E on an open door from inside its doorway → it waits, then closes
+- [ ] Doors and windows list: Open all, Close all, each switch by keyboard
 - [ ] Alt-tab while holding W → camera stops
 - [ ] Room list flies and highlights; minimap cone points the right way
 - [ ] Reset camera returns to the fitted view

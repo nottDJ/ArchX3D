@@ -39,6 +39,12 @@
  * the capsule ended up. Velocity along the push-out direction is cancelled so
  * that walking into a wall at an angle keeps the sideways component — the
  * sliding that makes movement feel smooth rather than sticky.
+ *
+ * Doors
+ * -----
+ * Leaves that move are not in the merged geometry. The collider asks `Openings`
+ * which are shut and pushes the capsule out of those itself, so opening a door
+ * costs nothing here. See `lib/viewer/openings.ts`.
  */
 
 import { useEffect, useMemo, useState } from "react";
@@ -65,6 +71,7 @@ export function useCollider(index: ModelIndex | null): Collider | null {
 
   const colliders = useMemo(() => index?.colliders ?? [], [index]);
   const bounds = index?.bounds ?? null;
+  const openings = index?.openings ?? null;
 
   useEffect(() => {
     if (colliders.length === 0) {
@@ -74,14 +81,14 @@ export function useCollider(index: ModelIndex | null): Collider | null {
 
     // With ground around the building, so that stepping outside is a step
     // onto something. See `buildCollider`.
-    const built = buildCollider(colliders, bounds ? terrainFor(bounds) : null);
+    const built = buildCollider(colliders, bounds ? terrainFor(bounds) : null, openings);
     setCollider(built);
 
     return () => {
       built?.dispose();
       setCollider(null);
     };
-  }, [colliders, bounds]);
+  }, [colliders, bounds, openings]);
 
   return collider;
 }

@@ -253,14 +253,14 @@ class TestRealTwoStoreyHouse:
 
 
 class TestRealRepeatedFloorPlates:
-    """``sba.dxf``: two congruent floor plates and nothing naming either.
+    """``sba.dxf``: two congruent floor plates, named only beside the sheet.
 
-    Earlier notes described this sheet as two buildings. The drawing does not
-    support that: the plates are the same apartment floor repeated (identical
-    unit names, one with an open terrace), each inside its own copy of the
-    plot outline, and the sheet's area statement lists a first and a second
-    floor. It does not say *which* plate is which, so the honest result is
-    ambiguity — the two plates kept apart, flagged, and not stacked.
+    The plates are one apartment floor repeated, and neither has a title under
+    it. What names them is the form at the side of their sheet, which lists
+    ``FLOOR - FIRST`` and ``FLOOR - SECOND``: two names beside exactly two
+    repeats of one plate. This was once held to be ambiguous because the names
+    do not say which plate is which. The plates do: one draws the clubhouse
+    in double height, and the other labels the same room ``(BELOW)``.
     """
 
     @pytest.fixture(scope="class")
@@ -269,35 +269,149 @@ class TestRealRepeatedFloorPlates:
             pytest.skip("sba.dxf not present")
         return reconstruct(SBA)
 
-    def test_the_repeated_plates_are_flagged_not_merged(self, d):
-        assert d.level_structure["status"] == LEVELS_AMBIGUOUS
-        assert d.validation["status"] == AMBIGUOUS
-        item = next(r for r in d.review if r["code"] == LEVELS_AMBIGUOUS)
-        plates = [b for b in d.buildings
-                  if b.levels[0].stats["structure"] in item["structures"]]
-        assert len(plates) == 2
-        a, b = (p.levels[0] for p in plates)
-        assert a.width == pytest.approx(b.width, abs=1.0)
-        assert a.floor_area == pytest.approx(b.floor_area, rel=0.15)
-        assert a.width > 70 and a.depth > 20
+    def test_the_plates_are_storeys_over_the_stilt_floor(self, d):
+        assert d.level_structure["status"] == LEVELS_RESOLVED
+        tower = max(d.buildings, key=lambda b: len(b.levels))
+        assert [l.name for l in tower.levels] == ["Stilt floor", "First floor", "Second floor"]
+        assert [l.index for l in tower.levels] == [0, 1, 2]
+        first, second = tower.levels[1:]
+        assert first.width == pytest.approx(second.width, abs=1.0)
+        assert first.floor_area == pytest.approx(second.floor_area, rel=0.15)
 
-    def test_the_floor_schedule_names_no_storey(self, d):
-        """``FLOOR - BASEMENT`` / ``FIRST`` / ``SECOND`` sit in the area table."""
-        schedule = [t for t in d.level_structure["titles"]
-                    if t["text"].upper().startswith("FLOOR -")]
-        assert all(t["structure"] is None for t in schedule), schedule
+    def test_the_double_height_room_is_under_the_plan_that_calls_it_below(self, d):
+        tower = max(d.buildings, key=lambda b: len(b.levels))
+        labels = [{r.label for r in l.rooms if r.label and "CLUBHOUSE" in r.label.upper()}
+                  for l in tower.levels[1:]]
+        assert not any("BELOW" in x.upper() for x in labels[0])
+        assert tower.levels[1].bounds_min[1] < tower.levels[2].bounds_min[1], \
+            "the first floor is the lower of the two on the sheet"
+
+    def test_the_lift_shafts_stand_over_one_another(self, d):
+        """The three plans are drawn apart; their cores meet to the millimetre."""
+        tower = max(d.buildings, key=lambda b: len(b.levels))
+        for l in tower.levels[1:]:
+            assert any("to the millimetre" in e for e in l.evidence), l.evidence
+
+    def test_the_other_sheets_floor_name_names_nothing(self, d):
+        """``FLOOR - BASEMENT`` is on the site sheet, whose plan has a title."""
+        basement = [t for t in d.level_structure["titles"] if "BASEMENT" in t["text"].upper()]
+        assert basement and all(t["structure"] is None for t in basement)
 
     def test_the_stilt_plan_is_named_by_its_own_title(self, d):
         stilt = [l for l in d.levels() if l.title == "SITE / STILT FLOOR PLAN"]
         assert len(stilt) == 1
         assert stilt[0].name == "Stilt floor"
-        # The stilt plan is not congruent with the floor plates, so naming it
-        # does not settle the plates either way.
         assert stilt[0].width < 40.0
 
     def test_stray_site_walls_are_reported_not_built(self, d):
         assert d.unassigned
         assert any(r["code"] == "UNASSIGNED_WALLS" for r in d.review)
+
+
+# ---------------------------------------------------------------------------
+# Floors named in a sheet's title block, and floors set by hand
+# ---------------------------------------------------------------------------
+
+def sheet(tmp_path, *, names=("FLOOR - FIRST", "FLOOR - SECOND"), labels=(), at=None):
+    """m07's two untitled twins with a form at the side of the sheet."""
+    import ezdxf
+    path = fixture("m07_repeated_untitled.dxf")
+    plain = reconstruct(path)
+    k = plain.units.scale_to_m
+    ox, oy = plain.origin_offset
+    boxes = {x["id"]: x["bounds"] for x in plain.level_structure["structures"]}
+    x1 = max(b[2] for b in boxes.values())
+    y0 = min(b[1] for b in boxes.values())
+    doc = ezdxf.readfile(path)
+    msp = doc.modelspace()
+
+    def write(text, x, y):
+        msp.add_text(text, height=0.2 / k,
+                     dxfattribs={"layer": "0", "insert": ((x + ox) / k, (y + oy) / k)})
+    for n, name in enumerate(names):
+        write(name, *(at or (x1 + 2.0, y0 + 3.0 - 0.4 * n)))
+    for sid, text in labels:
+        b = boxes[sid]
+        write(text, b[0] + 1.0, b[1] + 1.0)
+    out = str(tmp_path / "sheet.dxf")
+    doc.saveas(out)
+    return out, sorted(boxes, key=lambda i: -boxes[i][1])
+
+
+def order(d):
+    return [[l.stats["structure"] for l in b.levels] for b in d.buildings]
+
+
+class TestTitleBlock:
+    def test_two_names_beside_two_twins_make_two_storeys_to_confirm(self, tmp_path):
+        path, (top, bottom) = sheet(tmp_path)
+        d = reconstruct(path)
+        assert order(d) == [[top, bottom]]
+        assert [l.name for l in d.buildings[0].levels] == ["First floor", "Second floor"]
+        assert d.validation["status"] == AMBIGUOUS, "the order is a guess and says so"
+        assert any(r["code"] == "STOREY_ORDER_ASSUMED" for r in d.review)
+
+    def test_a_room_called_below_settles_the_order(self, tmp_path):
+        path, (top, bottom) = sheet(tmp_path)
+        path, _ = sheet(tmp_path, labels=[(top, "HALL (BELOW)")])
+        d = reconstruct(path)
+        assert order(d) == [[bottom, top]]
+        assert d.level_structure["status"] == LEVELS_RESOLVED
+
+    def test_a_double_height_room_is_on_the_lower_floor(self, tmp_path):
+        _path, (top, bottom) = sheet(tmp_path)
+        path, _ = sheet(tmp_path, labels=[(bottom, "HALL DOUBLE HEIGHT")])
+        assert order(reconstruct(path)) == [[bottom, top]]
+
+    def test_three_names_beside_two_plans_are_a_schedule(self, tmp_path):
+        path, _ = sheet(tmp_path, names=("FLOOR - GROUND", "FLOOR - FIRST", "FLOOR - SECOND"))
+        d = reconstruct(path)
+        assert all(len(b.levels) == 1 for b in d.buildings)
+        assert d.level_structure["status"] == LEVELS_AMBIGUOUS
+
+
+class TestStoreysSetByHand:
+    def test_the_answer_is_used_and_recorded(self):
+        path = fixture("m07_repeated_untitled.dxf")
+        a, b = [x["id"] for x in reconstruct(path).level_structure["structures"]]
+        d = reconstruct(path, storeys=[[b, a]])
+        assert order(d) == [[b, a]]
+        ground, first = d.buildings[0].levels
+        assert (ground.name, first.name) == ("Ground floor", "First floor")
+        assert first.elevation > ground.elevation == 0.0
+        assert {l.designation for l in d.levels()} == {"confirmed"}
+        assert d.level_structure["status"] == LEVELS_RESOLVED
+
+    def test_it_can_also_say_they_are_two_buildings(self):
+        path = fixture("m07_repeated_untitled.dxf")
+        a, b = [x["id"] for x in reconstruct(path).level_structure["structures"]]
+        d = reconstruct(path, storeys=[[a], [b]])
+        assert sorted(order(d)) == [[a], [b]]
+        assert d.validation["status"] != AMBIGUOUS, "a person has said"
+
+    def test_it_outranks_the_titles(self):
+        path = fixture("m05_two_storey_titled.dxf")
+        drawn = order(reconstruct(path))[0]
+        d = reconstruct(path, storeys=[drawn[::-1]])
+        assert order(d) == [drawn[::-1]]
+        assert [l.index for l in d.buildings[0].levels] == [0, 1]
+
+    @pytest.mark.parametrize("storeys", [[["s1"]], [["s1", "s9"]], [["s1", "s1", "s2"]], "s1", [3]])
+    def test_an_answer_for_another_drawing_is_not_half_used(self, storeys):
+        path = fixture("m05_two_storey_titled.dxf")
+        d = reconstruct(path, storeys=storeys)
+        assert order(d) == order(reconstruct(path))
+        assert any(r["code"] == "STOREYS_NOT_APPLIED" for r in d.review)
+
+    def test_assumed_heights_reach_the_model_file_labelled(self, tmp_path):
+        import json
+        from modules.recon.ir import drawing_from_dict
+        d = reconstruct(fixture("m05_two_storey_titled.dxf"))
+        data = json.loads(json.dumps(d.as_dict()))
+        assert [l["elevation_source"] for l in data["buildings"][0]["levels"]] == \
+            ["datum", "estimated"]
+        assert [l.elevation_source for l in drawing_from_dict(data).levels()] == \
+            ["datum", "estimated"]
 
 
 # ---------------------------------------------------------------------------

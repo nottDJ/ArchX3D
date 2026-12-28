@@ -705,6 +705,18 @@ def list_projects() -> Dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 
+def check_storeys(value: Any) -> None:
+    """Refuse a floor order that is not lists of distinct plan ids."""
+    if not isinstance(value, list) or len(value) > 500 or not all(
+            isinstance(g, list) and g and len(g) <= 500
+            and all(isinstance(i, str) and re.fullmatch(r"s\d{1,5}", i) for i in g)
+            for g in value):
+        raise ValueError("option 'storeys' must be a list of buildings, each a list of plan ids")
+    named = [i for g in value for i in g]
+    if len(named) != len(set(named)):
+        raise ValueError("option 'storeys' names a plan more than once")
+
+
 def _check_options(options: Dict[str, Any]) -> Dict[str, Any]:
     """Refuse malformed options up front, as a 400, not as a failed job.
 
@@ -722,6 +734,8 @@ def _check_options(options: Dict[str, Any]) -> Dict[str, Any]:
     for key in ("skip_render", "single_room", "use_ai"):
         if key in options and not isinstance(options[key], bool):
             raise ValueError(f"option {key!r} must be true or false")
+    if options.get("storeys") is not None:
+        check_storeys(options["storeys"])
     if "model" in options and not isinstance(options["model"], str):
         raise ValueError("option 'model' must be a string")
     return options
@@ -877,6 +891,7 @@ def _run_analysis(job: Job, project_id: str, options: Dict[str, Any]) -> None:
                 wall_height=float(options.get("wall_height") or _configured_wall_height()),
                 user_scale=options.get("scale") or None,
                 diagnostics_dir=os.path.join(root, "output", "diagnostics"),
+                storeys=options.get("storeys") or None,
             )
         except ReconstructionError as exc:
             detail = "; ".join(exc.failures[:3]) or str(exc)
@@ -988,7 +1003,7 @@ def _run_analysis(job: Job, project_id: str, options: Dict[str, Any]) -> None:
             # storey height or the furniture the user placed no longer fits
             # the walls.
             manifest["analysis_options"] = {
-                key: options[key] for key in ("wall_height", "scale")
+                key: options[key] for key in ("wall_height", "scale", "storeys")
                 if options.get(key) is not None
             }
             manifest.pop("review_edited_at", None)
@@ -1131,7 +1146,71 @@ def restore_previous_review(project_id: str) -> Dict[str, Any]:
     return get_review(project_id)
 
 
+#: The review items that ask how the plans stack, as the user is asked.
+_FLOOR_QUESTIONS = {
+    "STOREYS_NOT_APPLIED":
+        "The floor order set earlier does not fit this drawing, so it was not used. "
+        "Set it again if the floors below are wrong.",
+    "AMBIGUOUS_LEVEL_STRUCTURE":
+        "Some plans on this sheet look like the same floor repeated, and the drawing does "
+        "not say how they stack. Put the floors of one building together, in order.",
+    "STOREY_ORDER_ASSUMED":
+        "The drawing names these floors but not which plan is which, so they are in the "
+        "order it lists them.",
+    "LOW_LEVEL_REGISTRATION":
+        "Some floors could not be lined up reliably with the floor below. Check that they "
+        "belong to the same building.",
+}
+
+
+def _floors(root: str) -> Optional[Dict[str, Any]]:
+    """How the sheet's plans stack into buildings, for the user to correct.
+
+    ``None`` for a sheet with one plan, which has nothing to stack, and for a
+    model written before plans had ids.
+    """
+    model = _read_json(os.path.join(root, "data", "building.json")) or {}
+    plans: List[Dict[str, Any]] = []
+    stacks: List[List[str]] = []
+    for building in model.get("buildings") or []:
+        stack = []
+        for level in sorted(building.get("levels") or [], key=lambda l: l.get("index", 0)):
+            plan_id = (level.get("stats") or {}).get("structure")
+            if not plan_id:
+                return None
+            low, high = level.get("bounds_min") or (0, 0), level.get("bounds_max") or (0, 0)
+            stack.append(plan_id)
+            plans.append({
+                "id": plan_id, "name": level.get("name", ""), "title": level.get("title"),
+                "designation": level.get("designation", "assumed"),
+                "elevation": level.get("elevation", 0.0),
+                "elevation_source": level.get("elevation_source", "datum"),
+                "rooms": len(level.get("rooms") or []),
+                "size": [round(high[0] - low[0], 2), round(high[1] - low[1], 2)],
+                "outline": [[[round(x, 2), round(y, 2)] for x, y in ring]
+                            for ring in level.get("footprint_parts") or []],
+            })
+        stacks.append(stack)
+    if len(plans) < 2:
+        return None
+    raised = {r.get("code") for r in model.get("review") or []}
+    message = next((text for code, text in _FLOOR_QUESTIONS.items() if code in raised), None)
+    return {"settled": message is None, "message": message, "plans": plans,
+            "buildings": stacks}
+
+
 def get_review(project_id: str) -> Dict[str, Any]:
+    """The review payload, with how the floors stack beside it.
+
+    The floors come from ``building.json`` each time and are not part of the
+    cached review, which is about the scene graph.
+    """
+    payload = dict(_get_review(project_id))
+    payload["floors"] = _floors(project_dir(_safe_project_id(project_id)))
+    return payload
+
+
+def _get_review(project_id: str) -> Dict[str, Any]:
     """Serve the review payload, rebuilding it when it is not the current one.
 
     ``review.json`` is a cache of ``build_review``; the scene graph is the
@@ -1413,6 +1492,10 @@ def _run_generation(job: Job, project_id: str, options: Dict[str, Any]) -> None:
             command += ["--scale", repr(float(analysed_with["scale"]))]
         if analysed_with.get("wall_height"):
             command += ["--wall-height", repr(float(analysed_with["wall_height"]))]
+        if analysed_with.get("storeys"):
+            # The floors the user put in order, or the build would stack them
+            # its own way under the furniture placed on theirs.
+            command += ["--storeys", json.dumps(analysed_with["storeys"])]
 
         environment = dict(os.environ)
         # The build's whole world: main.py and the Blender it starts resolve

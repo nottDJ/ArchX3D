@@ -44,6 +44,7 @@ import { NAMED_PRESETS } from "@/lib/viewer/lighting";
 import { Alert, Button, Select } from "@/components/ui";
 import { clearDraft, loadDraft, saveDraft } from "@/lib/reviewDraft";
 import { EditorToolbar } from "./EditorToolbar";
+import { FloorsPanel } from "./FloorsPanel";
 import { Inspector } from "./Inspector";
 import { PlanMap } from "./PlanMap";
 import { RoomEditor } from "./RoomEditor";
@@ -63,6 +64,8 @@ export interface ReviewStepProps {
   buildProblem?: string | null;
   /** Resolves to the re-check of the edited scene, or `null` if not applied. */
   onApply: (edits: ReviewEdits) => Promise<ValidationReport | null>;
+  /** Re-reads the drawing with the plans stacked this way, bottom floor first. */
+  onStoreys: (stacks: string[][]) => void;
   /** `lighting` is a preset id for the build, or "auto"; see modules/lighting_config.py. */
   onGenerate: (options: { lighting: string; video: boolean }) => void;
 }
@@ -84,6 +87,7 @@ export function ReviewStep({
   initialLighting,
   buildProblem,
   onApply,
+  onStoreys,
   onGenerate,
 }: ReviewStepProps) {
   const [state, dispatch] = useReducer(editorReducer, INITIAL_STATE);
@@ -374,6 +378,8 @@ export function ReviewStep({
           </span>
         </section>
       )}
+
+      {review.floors && <FloorsPanel floors={review.floors} busy={busy} onApply={onStoreys} />}
 
       {/* ---- Summary ------------------------------------------------- */}
       <section className="grid grid-cols-2 gap-3 sm:grid-cols-4">

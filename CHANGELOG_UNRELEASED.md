@@ -11,7 +11,31 @@ The version was set to **2.1.0**, not 1.0: an `ArchX3D_2.0.0` installer already
 exists and is installed on the development machine, so anything lower would be
 a downgrade to the installer.
 
+## Added
+
+### Whole buildings: moving doors, stacked floors, stairs (December 2026)
+
+- **Doors and windows open.** Each leaf is its own part, hinged where the
+  drawing shows it. Click one, or use *Doors and windows* (`D`). Where the
+  drawing does not show a side, the panel says it was assumed.
+- **Floors named only in the title block are stacked**, and the review has a
+  **Floors** panel to confirm, reorder or separate them (`--storeys` on the
+  command line).
+- **Stairs** between storeys, straight or with a half landing, that can be
+  walked. A riser written beside a stair now gives the storey its height.
+- `tools/verify_build.py` measures an exported model against the drawing.
+
 ## Fixed
+
+### Accuracy of the model (December 2026)
+
+- Openings drawn as two frame marks were built narrower than drawn, by the
+  thickness of the frame.
+- A storey's ceiling was laid on top of the floor above, raising every upper
+  floor by 60 mm and burying the foot of its doors.
+- A storey whose height the drawing states kept an assumed ceiling and lamp
+  height.
+- Assumed floor heights are recorded as assumed in the model file.
 
 ### Nothing goes to Gemini without being asked (December 2026)
 

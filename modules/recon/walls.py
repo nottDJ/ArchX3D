@@ -34,12 +34,35 @@ the faces:
    never per-segment, because mixing the two interpretations produces walls
    that are half real and half doubled.
 4. **Cleanup.** Centrelines are extended to their true intersections and their
-   ends snapped together. This is the step that closes rooms: two walls that
+   ends brought together. This is the step that closes rooms: two walls that
    meet at a corner produce overlap spans that stop half a thickness short of
    each other, and without extension every corner of the building has a gap in
    it and no room polygon can ever be found.
 
 Thickness is measured, never assumed. ``CONVENTIONS`` only breaks ties.
+
+Tolerant decisions, exact measurements
+--------------------------------------
+Everything above compares line work loosely, because drafting is loose: lines
+18 mm apart are one face, ends 120 mm apart are one corner. None of those
+tolerances may leak into where a wall *stands*. They used to: a face took the
+average offset of every line grouped into it, and welding two ends moved both
+to their midpoint, which turned each wall a little about its far end. On the
+corpus that put one wall face in nine more than a millimetre off the line it
+was drawn as, and the worst 100 mm off.
+
+So the rule is:
+
+* **which** lines make a wall is decided with the tolerances above;
+* **where** the wall is, and how thick, is then read from those very lines
+  (:func:`_trace_lines`), and a face that genuinely steps by more than
+  :data:`JOG_TOL` makes two walls, not one wall down the middle;
+* after that a wall only ever moves **along its own direction** — lengthened
+  to a corner, shortened to a crossing. No step moves it sideways or turns it.
+
+Where a drawing is not consistent enough for that — a step too short to be a
+wall of its own — the longer line wins and the difference is reported in
+``stats["fit"]``.
 """
 
 from __future__ import annotations
@@ -85,6 +108,10 @@ EXTEND_TOL = 0.75
 #: Endpoints closer than this become one node, in metres.
 SNAP_TOL = 0.12
 
+#: A face that steps sideways by more than this is two faces, in metres. This is
+#: the accuracy the model promises: lines closer than this are taken as one.
+JOG_TOL = 0.001
+
 #: Below this share of wall line work explained by pairing, the drawing is
 #: taken to be drawn in single-line centrelines.
 PAIRED_SHARE_FOR_DOUBLE_LINE = 0.30
@@ -122,6 +149,15 @@ class Face:
     #: plans drawn on one sheet share gridlines, and a wall that cited the
     #: whole line claimed the other plan's layer and entities as its own.
     rows: List[Tuple[float, float, str, str]] = field(default_factory=list)
+    #: ``(t0, offset at t0, t1, offset at t1)`` for the same segments: where
+    #: each was really drawn, which ``offset`` — one figure for the whole
+    #: line, good enough to decide what pairs with what — does not say.
+    traces: List[Tuple[float, float, float, float]] = field(default_factory=list)
+
+    def param(self, p: XY) -> Tuple[float, float]:
+        """``(t, offset)`` of a point in this face's frame."""
+        d, n = self.direction, self.normal
+        return (p[0] * d[0] + p[1] * d[1], p[0] * n[0] + p[1] * n[1])
 
     def provenance(self, a: float, b: float, pad: float = 0.02
                    ) -> Tuple[List[str], List[Tuple[str, float]]]:
@@ -359,6 +395,8 @@ def build_faces(prims: Sequence[Prim], *, join_gap: float = FACE_JOIN_GAP,
     if len(clusters) > 1 and (items[0][0] + 180.0 - items[-1][0]) <= ANGLE_TOL_DEG:
         clusters[0].extend(clusters.pop())
 
+    clusters = [part for cluster in clusters for part in _split_directions(cluster)]
+
     faces: List[Face] = []
     fid = 0
     for cluster in clusters:
@@ -374,13 +412,15 @@ def build_faces(prims: Sequence[Prim], *, join_gap: float = FACE_JOIN_GAP,
         d = (math.cos(r), math.sin(r))
         n = (-math.sin(r), math.cos(r))
 
-        rows: List[Tuple[float, float, float, str, str]] = []
+        rows: List[tuple] = []
         for _ang, x0, y0, x1, y1, pid, lay in cluster:
             o0 = x0 * n[0] + y0 * n[1]
             o1 = x1 * n[0] + y1 * n[1]
             t0 = x0 * d[0] + y0 * d[1]
             t1 = x1 * d[0] + y1 * d[1]
-            rows.append(((o0 + o1) / 2.0, min(t0, t1), max(t0, t1), pid, lay))
+            if t1 < t0:
+                t0, o0, t1, o1 = t1, o1, t0, o0
+            rows.append(((o0 + o1) / 2.0, t0, t1, pid, lay, o0, o1))
         rows.sort()
 
         groups: List[List[tuple]] = [[rows[0]]]
@@ -403,8 +443,58 @@ def build_faces(prims: Sequence[Prim], *, join_gap: float = FACE_JOIN_GAP,
                 source_ids=sorted({g[3] for g in group}),
                 layers=sorted({g[4] for g in group}),
                 rows=[(g[1], g[2], g[3], g[4]) for g in group],
+                traces=[(g[1], g[5], g[2], g[6]) for g in group],
             ))
     return faces
+
+
+#: Line work this close in direction is drawn in one direction, in degrees:
+#: a tenth of a millimetre of rounding over a 0.3 m stub.
+DIRECTION_TOL = 0.02
+
+#: A direction needs this much line work to count as one the drawing uses, in
+#: metres. Less is a stub, and joins the nearest direction that has it.
+DIRECTION_SUPPORT = 4.0
+
+
+def _split_directions(cluster: List[tuple]) -> List[List[tuple]]:
+    """Split near-parallel line work into the directions it is really drawn in.
+
+    A site plan sets out each house along its own street, and two streets can
+    differ by a degree. Taken as one cluster those houses share an average
+    direction neither of them has, and because a face's offset is measured
+    from the drawing's origin, half a degree at forty metres is 350 mm.
+    """
+    items = sorted(((((it[0] - cluster[0][0] + 90.0) % 180.0) - 90.0), n)
+                   for n, it in enumerate(cluster))
+    groups: List[List[int]] = [[items[0][1]]]
+    rel = [items[0][0]]
+    for (prev, _), (ang, n) in zip(items, items[1:]):
+        if ang - prev <= DIRECTION_TOL:
+            groups[-1].append(n)
+        else:
+            groups.append([n])
+            rel.append(ang)
+    if len(groups) == 1:
+        return [cluster]
+
+    def length(n: int) -> float:
+        _a, x0, y0, x1, y1, _p, _l = cluster[n]
+        return math.dist((x0, y0), (x1, y1))
+
+    angle_of = dict((n, a) for a, n in items)
+    stats = []
+    for g in groups:
+        total = sum(length(n) for n in g)
+        stats.append((total, sum(angle_of[n] * length(n) for n in g) / max(total, 1e-12)))
+    major = [i for i, (total, _a) in enumerate(stats) if total >= DIRECTION_SUPPORT]
+    if len(major) < 2:
+        return [cluster]
+    out: Dict[int, List[tuple]] = {i: [] for i in major}
+    for i, g in enumerate(groups):
+        home = i if i in out else min(major, key=lambda j: (abs(stats[j][1] - stats[i][1]), j))
+        out[home].extend(cluster[n] for n in g)
+    return [out[i] for i in major]
 
 
 # ---------------------------------------------------------------------------
@@ -417,8 +507,21 @@ class _Candidate:
     thickness: float
     a: Face
     b: Face
+    #: The span, along ``a``'s direction. ``b`` may be drawn a fraction of a
+    #: degree off ``a``, and its own distances along the line then differ.
     t0: float
     t1: float
+
+    @property
+    def aligned(self) -> bool:
+        return self.a.angle == self.b.angle
+
+    def on_b(self, t: float) -> float:
+        """Where on ``b`` the point ``t`` along ``a`` lies."""
+        return t if self.aligned else self.b.param(self.a.point(t))[0]
+
+    def on_a(self, t: float) -> float:
+        return t if self.aligned else self.a.param(self.b.point(t))[0]
 
 
 def _thickness_plausibility(t: float, modal: Sequence[float]) -> float:
@@ -443,6 +546,25 @@ def _thickness_plausibility(t: float, modal: Sequence[float]) -> float:
     return best
 
 
+def _drawn_opposite(c: _Candidate) -> bool:
+    """Is there any stretch where both faces of the pair are really drawn?
+
+    A face runs on across an opening, so two lines on *either side* of a
+    window — the wall below it on one line, the pier above it on another —
+    come out facing each other along the window alone, where neither is
+    drawn. That is not a wall as thick as the distance between them; see
+    :func:`carry_openings`.
+    """
+    for a0, a1, _pid, _layer in c.a.rows:
+        a0, a1 = max(a0, c.t0), min(a1, c.t1)
+        if a1 - a0 <= SNAP_TOL:
+            continue
+        b0, b1 = sorted((c.on_b(a0), c.on_b(a1)))
+        if any(min(r[1], b1) - max(r[0], b0) > SNAP_TOL for r in c.b.rows):
+            return True
+    return False
+
+
 def pair_faces(faces: Sequence[Face], *, modal: Sequence[float] = (),
                min_length: float = MIN_WALL_LENGTH,
                ) -> Tuple[List[_Candidate], Dict[str, List[Tuple[float, float]]]]:
@@ -452,22 +574,24 @@ def pair_faces(faces: Sequence[Face], *, modal: Sequence[float] = (),
     The leftovers matter as much as the matches: they are what the single-line
     fallback and the diagnostics work from.
     """
-    by_angle: Dict[int, List[Face]] = {}
+    frames: Dict[float, List[Face]] = {}
     for f in faces:
-        by_angle.setdefault(int(round(f.angle / ANGLE_TOL_DEG)), []).append(f)
+        frames.setdefault(f.angle, []).append(f)
 
     lo, hi = THICKNESS_BAND
     cands: List[_Candidate] = []
-    keys = sorted(by_angle)
-    for k in keys:
-        # Neighbouring buckets too: a pair may straddle a bucket boundary.
-        group: List[Face] = []
-        for kk in (k - 1, k, k + 1):
-            group.extend(by_angle.get(kk, []))
-        group = [f for f in group if abs(((f.angle - by_angle[k][0].angle + 90) % 180) - 90)
-                 <= ANGLE_TOL_DEG]
+
+    def consider(fa: Face, fb: Face, t: float, s: float, e: float) -> None:
+        if e - s < min_length:
+            return
+        plaus = _thickness_plausibility(t, modal)
+        if plaus > 0.0:
+            cands.append(_Candidate(score=(e - s) * plaus, thickness=t,
+                                    a=fa, b=fb, t0=s, t1=e))
+
+    for group in frames.values():
+        # One direction: offsets from the origin are directly comparable.
         group.sort(key=lambda f: f.offset)
-        seen = set()
         for i, fa in enumerate(group):
             for fb in group[i + 1:]:
                 t = fb.offset - fa.offset
@@ -475,21 +599,34 @@ def pair_faces(faces: Sequence[Face], *, modal: Sequence[float] = (),
                     break
                 if t < lo:
                     continue
-                key = (fa.id, fb.id)
-                if key in seen:
-                    continue
-                seen.add(key)
-                plaus = _thickness_plausibility(t, modal)
-                if plaus <= 0.0:
-                    continue
                 for a0, a1 in fa.runs:
                     for b0, b1 in fb.runs:
-                        s, e = max(a0, b0), min(a1, b1)
-                        if e - s < min_length:
+                        consider(fa, fb, t, max(a0, b0), min(a1, b1))
+    angles = sorted(frames)
+    for i, aa in enumerate(angles):
+        for ab in angles[i + 1:]:
+            if abs(((aa - ab + 90.0) % 180.0) - 90.0) > ANGLE_TOL_DEG:
+                continue
+            # Two directions a fraction of a degree apart. Their offsets are
+            # measured from the drawing's origin along different normals, so
+            # the separation has to be taken where the two lines are.
+            for fb in frames[ab]:
+                ends = [(fa_t, fb.point(fa_t)) for run in fb.runs for fa_t in run]
+                for fa in frames[aa]:
+                    for k in range(0, len(ends), 2):
+                        (tb0, ob0), (tb1, ob1) = sorted(
+                            (fa.param(ends[k][1]), fa.param(ends[k + 1][1])))
+                        if min(ob0, ob1) - fa.offset > hi or \
+                                fa.offset - max(ob0, ob1) > hi or tb1 - tb0 < 1e-9:
                             continue
-                        cands.append(_Candidate(
-                            score=(e - s) * plaus, thickness=t,
-                            a=fa, b=fb, t0=s, t1=e))
+                        for a0, a1 in fa.runs:
+                            s, e = max(a0, tb0), min(a1, tb1)
+                            if e - s < min_length:
+                                continue
+                            mid = ((s + e) / 2.0 - tb0) / (tb1 - tb0)
+                            t = abs(ob0 + (ob1 - ob0) * mid - fa.offset)
+                            if lo <= t <= hi:
+                                consider(fa, fb, t, s, e)
 
     cands.sort(key=lambda c: -c.score)
     remaining: Dict[str, List[Tuple[float, float]]] = {
@@ -501,7 +638,9 @@ def pair_faces(faces: Sequence[Face], *, modal: Sequence[float] = (),
         # that a short partition already claimed a metre of.
         free_a = [iv for iv in remaining[c.a.id]
                   if min(iv[1], c.t1) - max(iv[0], c.t0) >= min_length]
-        free_b = [iv for iv in remaining[c.b.id]
+        free_b = [tuple(sorted((c.on_a(iv[0]), c.on_a(iv[1]))))
+                  for iv in remaining[c.b.id]]
+        free_b = [iv for iv in free_b
                   if min(iv[1], c.t1) - max(iv[0], c.t0) >= min_length]
         if not free_a or not free_b:
             continue
@@ -515,8 +654,214 @@ def pair_faces(faces: Sequence[Face], *, modal: Sequence[float] = (),
                                            thickness=c.thickness, a=c.a, b=c.b,
                                            t0=s, t1=e))
                 remaining[c.a.id] = _subtract(remaining[c.a.id], s, e)
-                remaining[c.b.id] = _subtract(remaining[c.b.id], s, e)
+                remaining[c.b.id] = _subtract(remaining[c.b.id],
+                                              *sorted((c.on_b(s), c.on_b(e))))
     return accepted, remaining
+
+
+# ---------------------------------------------------------------------------
+# Where the faces really are
+# ---------------------------------------------------------------------------
+
+#: ``(t, offset, slope)`` — the line ``offset + slope * (x - t)`` in a face's
+#: own frame.
+TraceLine = Tuple[float, float, float]
+
+
+def _line_at(line: TraceLine, t: float) -> float:
+    return line[1] + line[2] * (t - line[0])
+
+
+def _fit_traces(traces: Sequence[Tuple[float, float, float, float]]) -> TraceLine:
+    """The straight line through some drawn segments, longer ones counting more."""
+    w = st = so = 0.0
+    for t0, o0, t1, o1 in traces:
+        k = max(t1 - t0, 1e-9)
+        w += 2 * k
+        st += k * (t0 + t1)
+        so += k * (o0 + o1)
+    tm, om = st / w, so / w
+    lo = min(tr[0] for tr in traces)
+    hi = max(tr[2] for tr in traces)
+    slope = 0.0
+    if hi - lo >= 1.0:
+        # A stub shorter than this says where it is but not which way it
+        # runs: a tenth of a millimetre of rounding would turn it.
+        num = den = 0.0
+        for t0, o0, t1, o1 in traces:
+            k = max(t1 - t0, 1e-9)
+            for t, o in ((t0, o0), (t1, o1)):
+                num += k * (t - tm) * (o - om)
+                den += k * (t - tm) ** 2
+        slope = num / den if den > 1e-12 else 0.0
+    return (tm, om, slope)
+
+
+def _trace_lines(face: Face, lo: float, hi: float, clear: float
+                 ) -> Tuple[List[Tuple[float, float, TraceLine]], float]:
+    """The straight lines the face was drawn as across ``[lo, hi]``.
+
+    Returns ``(from, to, line)`` pieces covering the span, and the worst
+    distance of any drawn segment from the piece standing in for it. Usually
+    one piece and no distance. A face that steps gives one piece either side
+    of the step.
+
+    Where the step is hidden by an opening — one pier 10 mm out of line with
+    the other — the change is put ``clear`` inside a pier rather than at the
+    jamb, so that the opening stays whole in one wall.
+    """
+    traces = [tr for tr in face.traces if min(tr[2], hi) - max(tr[0], lo) > 1e-6]
+    if not traces:
+        if not face.traces:
+            return [(lo, hi, (lo, face.offset, 0.0))], 0.0
+        near = min(face.traces, key=lambda tr: max(tr[0] - hi, lo - tr[2]))
+        return [(lo, hi, _fit_traces([near]))], 0.0
+    whole = _fit_traces(traces)
+    if all(abs(o - _line_at(whole, t)) <= JOG_TOL
+           for t0, o0, t1, o1 in traces for t, o in ((t0, o0), (t1, o1))):
+        return [(lo, hi, whole)], 0.0
+
+    def fits(members) -> Optional[TraceLine]:
+        line = _fit_traces(members)
+        ok = all(abs(o - _line_at(line, t)) <= JOG_TOL
+                 for t0, o0, t1, o1 in members for t, o in ((t0, o0), (t1, o1)))
+        return line if ok else None
+
+    groups: List[List[tuple]] = []
+    lines: List[TraceLine] = []
+    owner: List[Tuple[float, float, int]] = []
+    for tr in sorted(traces, key=lambda tr: (tr[0] - tr[2], tr)):
+        for k, members in enumerate(groups):
+            line = fits(members + [tr])
+            if line is not None:
+                members.append(tr)
+                lines[k] = line
+                break
+        else:
+            k = len(groups)
+            groups.append([tr])
+            lines.append(_fit_traces([tr]))
+        owner.append((max(tr[0], lo), min(tr[2], hi), k))
+    weight = [sum(min(tr[2], hi) - max(tr[0], lo) for tr in g) for g in groups]
+
+    # Which line each stretch of the span is drawn on. Where two lines
+    # overlap the one drawn over more of the span wins.
+    cuts = sorted({t for a, b, _k in owner for t in (a, b)})
+    stretches: List[List[float]] = []       # [from, to, line index]
+    for a, b in zip(cuts, cuts[1:]):
+        if b - a < 1e-9:
+            continue
+        here = [k for t0, t1, k in owner if t0 <= a + 1e-9 and t1 >= b - 1e-9]
+        if not here:
+            continue
+        k = max(here, key=lambda i: (weight[i], -i))
+        if stretches and stretches[-1][2] == k:
+            stretches[-1][1] = b
+        else:
+            stretches.append([a, b, k])
+
+    # A stretch too short to be a wall of its own takes the line beside it.
+    while len(stretches) > 1:
+        i = min(range(len(stretches)), key=lambda j: stretches[j][1] - stretches[j][0])
+        if stretches[i][1] - stretches[i][0] >= MIN_WALL_LENGTH + clear:
+            break
+        beside = [j for j in (i - 1, i + 1) if 0 <= j < len(stretches)]
+        j = max(beside, key=lambda m: weight[int(stretches[m][2])])
+        stretches[j][0] = min(stretches[j][0], stretches[i][0])
+        stretches[j][1] = max(stretches[j][1], stretches[i][1])
+        del stretches[i]
+        merged: List[List[float]] = []
+        for s in stretches:
+            if merged and merged[-1][2] == s[2]:
+                merged[-1][1] = s[1]
+            else:
+                merged.append(s)
+        stretches = merged
+
+    pieces: List[Tuple[float, float, TraceLine]] = []
+    start = lo
+    for left, right in zip(stretches, stretches[1:]):
+        if right[0] - left[1] <= 0.02:
+            at = right[0]
+        elif left[1] - left[0] >= right[1] - right[0]:
+            at = left[1] - clear
+        else:
+            at = right[0] + clear
+        pieces.append((start, at, lines[int(left[2])]))
+        start = at
+    pieces.append((start, hi, lines[int(stretches[-1][2])]))
+    return pieces, _worst_misfit(pieces, traces, lo, hi)
+
+
+def _worst_misfit(pieces, traces, lo: float, hi: float) -> float:
+    worst = 0.0
+    for a, b, line in pieces:
+        for t0, o0, t1, o1 in traces:
+            s, e = max(a, t0, lo), min(b, t1, hi)
+            if e - s <= 0.005:
+                continue
+            k = (o1 - o0) / (t1 - t0) if t1 - t0 > 1e-9 else 0.0
+            for t in (s, e):
+                worst = max(worst, abs(o0 + k * (t - t0) - _line_at(line, t)))
+    return worst
+
+
+def _measured_walls(c: _Candidate) -> Tuple[List[Tuple[XY, XY, float, float, float]], float]:
+    """The walls one accepted pairing really is.
+
+    ``(start, end, thickness, t0, t1)`` for each, read from the line work the
+    two faces were drawn with: the centreline midway between them and the
+    thickness between them, *there* — not the averages the pairing was decided
+    on. More than one when a face steps.
+    """
+    clear = c.thickness / 2.0 + 0.03
+    pieces_a, off_a = _trace_lines(c.a, c.t0, c.t1, clear)
+    b0, b1 = sorted((c.on_b(c.t0), c.on_b(c.t1)))
+    pieces_b, off_b = _trace_lines(c.b, b0, b1, clear)
+    if not c.aligned:
+        def moved(piece):
+            s, e, line = piece
+            p = c.a.param(_on(c.b, s, line))
+            q = c.a.param(_on(c.b, e, line))
+            p, q = sorted((p, q))
+            slope = (q[1] - p[1]) / (q[0] - p[0]) if q[0] - p[0] > 1e-9 else 0.0
+            return (p[0], q[0], (p[0], p[1], slope))
+        pieces_b = sorted(moved(p) for p in pieces_b)
+
+    cuts = [c.t0]
+    for t in sorted([p[1] for p in pieces_a[:-1]] + [p[1] for p in pieces_b[:-1]]):
+        if t - cuts[-1] >= MIN_WALL_LENGTH and c.t1 - t >= MIN_WALL_LENGTH:
+            cuts.append(t)
+    cuts.append(c.t1)
+
+    def line_over(pieces, s: float, e: float) -> TraceLine:
+        return max(pieces, key=lambda p: min(p[1], e) - max(p[0], s))[2]
+
+    out = []
+    worst = max(off_a, off_b)
+    for s, e in zip(cuts, cuts[1:]):
+        la, lb = line_over(pieces_a, s, e), line_over(pieces_b, s, e)
+        a0, a1 = _line_at(la, s), _line_at(la, e)
+        o0, o1 = _line_at(lb, s), _line_at(lb, e)
+        for pieces, own in ((pieces_a, la), (pieces_b, lb)):
+            for p0, p1, line in pieces:
+                lo, hi = max(p0, s), min(p1, e)
+                if hi - lo > 0.005:
+                    worst = max(worst, *(abs(_line_at(line, t) - _line_at(own, t))
+                                         for t in (lo, hi)))
+        # Two faces not quite parallel: thickness is taken halfway along.
+        thickness = abs((o0 + o1) - (a0 + a1)) / 2.0
+        worst = max(worst, abs(abs(o0 - a0) - thickness) / 2.0)
+        out.append((_on(c.a, s, (s, (a0 + o0) / 2.0, 0.0)),
+                    _on(c.a, e, (e, (a1 + o1) / 2.0, 0.0)), thickness, s, e))
+    return out, worst
+
+
+def _on(face: Face, t: float, line: TraceLine) -> XY:
+    """The point ``t`` along a face's direction on one of its drawn lines."""
+    d, n = face.direction, face.normal
+    o = _line_at(line, t)
+    return (d[0] * t + n[0] * o, d[1] * t + n[1] * o)
 
 
 # ---------------------------------------------------------------------------
@@ -573,6 +918,27 @@ def drop_embedded(walls: List[Wall], tol: float = 0.02) -> List[Wall]:
     return out
 
 
+def _continues(a: Wall, b: Wall) -> bool:
+    """Whether ``b`` is drawn on ``a``'s line and is as thick, to the millimetre."""
+    if abs(a.thickness - b.thickness) > JOG_TOL:
+        return False
+    d = a.direction
+    return all(abs((p[1] - a.start[1]) * d[0] - (p[0] - a.start[0]) * d[1]) <= JOG_TOL
+               for p in (b.start, b.end))
+
+
+def _extent_along(a: Wall, b: Wall) -> Tuple[float, float]:
+    """Where ``b`` lies along ``a``, as distances from ``a``'s start."""
+    d = a.direction
+    t = [(p[0] - a.start[0]) * d[0] + (p[1] - a.start[1]) * d[1] for p in (b.start, b.end)]
+    return min(t), max(t)
+
+
+def _span(w: Wall, lo: float, hi: float) -> None:
+    """Set a wall's ends to two points of its own line."""
+    w.start, w.end = w.point_at(lo), w.point_at(hi)
+
+
 def merge_collinear(walls: List[Wall]) -> List[Wall]:
     """Join walls that lie on one line and touch, so a run is one wall.
 
@@ -580,57 +946,37 @@ def merge_collinear(walls: List[Wall]) -> List[Wall]:
     splits one continuous wall into three whenever a partition tees into it.
     Those pieces have the same centreline and thickness and should be one wall
     with one set of openings.
-    """
-    if not walls:
-        return walls
-    buckets: Dict[Tuple[int, int, int], List[Wall]] = {}
-    for w in walls:
-        ang = w.angle_deg % 180.0
-        r = math.radians(ang)
-        n = (-math.sin(r), math.cos(r))
-        off = w.start[0] * n[0] + w.start[1] * n[1]
-        key = (int(round(ang / ANGLE_TOL_DEG)),
-               int(round(off / (OFFSET_TOL * 2))),
-               int(round(w.thickness / 0.02)))
-        buckets.setdefault(key, []).append(w)
 
-    out: List[Wall] = []
-    for group in buckets.values():
-        if len(group) == 1:
-            out.append(group[0])
+    "The same" is to the millimetre. Pieces that merely nearly agree used to
+    be joined along their average, which moved both; they are two walls, and
+    they meet end to end.
+    """
+    if len(walls) < 2:
+        return walls
+    order = {id(w): n for n, w in enumerate(walls)}
+    grid = _WallGrid(walls, lambda w: SNAP_TOL + 0.01)
+    gone: set = set()
+    # Longest first, and each keeps its own line, so joining never drifts.
+    for w in sorted(walls, key=lambda w: -w.length):
+        if id(w) in gone or w.length < 1e-9:
             continue
-        ref = group[0]
-        r = math.radians(ref.angle_deg % 180.0)
-        d = (math.cos(r), math.sin(r))
-        spans: List[Tuple[float, float, Wall]] = []
-        for w in group:
-            t0 = w.start[0] * d[0] + w.start[1] * d[1]
-            t1 = w.end[0] * d[0] + w.end[1] * d[1]
-            spans.append((min(t0, t1), max(t0, t1), w))
-        spans.sort()
-        cur = [spans[0][0], spans[0][1], [spans[0][2]]]
-        merged: List[list] = [cur]
-        for s, e, w in spans[1:]:
-            if s <= cur[1] + SNAP_TOL:
-                cur[1] = max(cur[1], e)
-                cur[2].append(w)
-            else:
-                cur = [s, e, [w]]
-                merged.append(cur)
-        for s, e, members in merged:
-            base = max(members, key=lambda w: w.length)
-            n = (-math.sin(r), math.cos(r))
-            off = sum(m.start[0] * n[0] + m.start[1] * n[1] for m in members) / len(members)
-            base.start = (d[0] * s + n[0] * off, d[1] * s + n[1] * off)
-            base.end = (d[0] * e + n[0] * off, d[1] * e + n[1] * off)
-            base.thickness = sum(m.thickness * m.length for m in members) / max(
-                sum(m.length for m in members), 1e-9)
-            for m in members:
-                if m is not base:
-                    base.source_ids.extend(m.source_ids)
-            base.source_ids = sorted(set(base.source_ids))
-            out.append(base)
-    return out
+        grew = True
+        while grew:
+            grew = False
+            x0, x1 = sorted((w.start[0], w.end[0]))
+            y0, y1 = sorted((w.start[1], w.end[1]))
+            for o in grid.near(x0 - SNAP_TOL, y0 - SNAP_TOL, x1 + SNAP_TOL, y1 + SNAP_TOL):
+                if o is w or id(o) in gone or not _continues(w, o):
+                    continue
+                lo, hi = _extent_along(w, o)
+                if lo > w.length + SNAP_TOL or hi < -SNAP_TOL:
+                    continue
+                gone.add(id(o))
+                w.source_ids = sorted(set(w.source_ids) | set(o.source_ids))
+                if lo < 0.0 or hi > w.length:
+                    _span(w, min(lo, 0.0), max(hi, w.length))
+                    grew = True
+    return sorted((w for w in walls if id(w) not in gone), key=lambda w: order[id(w)])
 
 
 #: A gap between two collinear wall centrelines up to this wide is a doorway,
@@ -652,9 +998,11 @@ def close_collinear_gaps(walls: List[Wall], max_gap: float = MAX_DOORWAY_GAP
     and the wall ends up with a hole in it instead of being quietly made
     solid. A drawing whose door layer says nothing still gets its doorways.
     """
-    inferred: List[Tuple[str, float, float]] = []
     if len(walls) < 2:
-        return inferred
+        return []
+    #: The gaps closed, as points on the plan: a wall that closes a second gap
+    #: at its other end has a new start, and offsets from the old one are wrong.
+    spans: List[Tuple[Wall, XY, XY]] = []
 
     ends = _free_ends(walls)
     by_angle: Dict[int, List[Wall]] = {}
@@ -690,9 +1038,7 @@ def close_collinear_gaps(walls: List[Wall], max_gap: float = MAX_DOORWAY_GAP
                 tb = sorted((b.start[0] * d[0] + b.start[1] * d[1],
                              b.end[0] * d[0] + b.end[1] * d[1]))
                 if tb[0] < ta[0]:
-                    ta, tb, a_first = tb, ta, False
-                else:
-                    a_first = True
+                    ta, tb = tb, ta
                 gap = tb[0] - ta[1]
                 if not (0.0 < gap <= max_gap):
                     continue
@@ -704,22 +1050,62 @@ def close_collinear_gaps(walls: List[Wall], max_gap: float = MAX_DOORWAY_GAP
                     continue
 
                 keep, drop = (a, b) if a.length >= b.length else (b, a)
-                off = (oa + ob) / 2.0
-                lo, hi = ta[0], tb[1]
-                keep.start = (d[0] * lo + n[0] * off, d[1] * lo + n[1] * off)
-                keep.end = (d[0] * hi + n[0] * off, d[1] * hi + n[1] * off)
-                keep.thickness = (a.thickness * (ta[1] - ta[0]) +
-                                  b.thickness * (tb[1] - tb[0])) / \
-                                 max((ta[1] - ta[0]) + (tb[1] - tb[0]), 1e-9)
-                keep.source_ids = sorted(set(keep.source_ids) | set(drop.source_ids))
-                absorbed.add(drop.id)
-                inferred.append((keep.id, ta[1] - lo, tb[0] - lo))
-                del a_first
+                lo, hi = _extent_along(keep, drop)
+                before = lo < 0.0       # the gap is ahead of the kept wall's start
+                near = hi if before else lo
+                far = lo if before else hi
+                edge = 0.0 if before else keep.length
+                sign = -1.0 if before else 1.0
+                p_edge, p_near = keep.point_at(edge), keep.point_at(near)
+                clear = max(keep.thickness, drop.thickness) / 2.0 + 0.03
+                p_drop = drop.start if math.dist(drop.start, p_near) < \
+                    math.dist(drop.end, p_near) else drop.end
+                p_keep = keep.start if before else keep.end
+                if _continues(keep, drop) or drop.length < clear + MIN_WALL_LENGTH:
+                    # One wall with a hole in it, along the longer piece's line.
+                    reach = far
+                    absorbed.add(drop.id)
+                    keep.source_ids = sorted(set(keep.source_ids) | set(drop.source_ids))
+                else:
+                    # The far side of the doorway is drawn on another line, or
+                    # another thickness. Both are kept as drawn: the longer
+                    # wall carries the doorway and hands over just past it.
+                    reach = near + sign * clear
+                    dd = drop.direction
+                    if p_drop == drop.start:
+                        moved = (drop.start[0] + dd[0] * clear, drop.start[1] + dd[1] * clear)
+                        drop.start = moved
+                    else:
+                        moved = (drop.end[0] - dd[0] * clear, drop.end[1] - dd[1] * clear)
+                        drop.end = moved
+                    _move_end(ends, p_drop, moved)
+                new = keep.point_at(reach)
+                if before:
+                    keep.start = new
+                else:
+                    keep.end = new
+                _move_end(ends, p_keep, new)
+                # Doorways already closed in a wall that is now part of another.
+                spans = [(keep if w.id in absorbed and w is drop else w, p, q)
+                         for w, p, q in spans]
+                spans.append((keep, p_edge, p_near))
 
     if absorbed:
         walls[:] = [w for w in walls if w.id not in absorbed]
-    inferred.extend(_close_end_doorways(walls, max_gap))
-    return inferred
+    by_id = {w.id: w for w in walls}
+    for wid, lo, hi in _close_end_doorways(walls, max_gap):
+        w = by_id[wid]
+        spans.append((w, w.point_at(lo), w.point_at(hi)))
+    return [(w.id, *_project_span(w, p, q)) for w, p, q in spans
+            if w.id not in absorbed]
+
+
+def _project_span(w: Wall, p: XY, q: XY) -> Tuple[float, float]:
+    """Two points of a wall's line as offsets from its start, in order."""
+    d = w.direction
+    a = (p[0] - w.start[0]) * d[0] + (p[1] - w.start[1]) * d[1]
+    b = (q[0] - w.start[0]) * d[0] + (q[1] - w.start[1]) * d[1]
+    return min(a, b), max(a, b)
 
 
 def _close_end_doorways(walls: List[Wall], max_gap: float
@@ -881,6 +1267,226 @@ def _is_free(cells: Dict[Tuple[int, int], List[XY]], p: XY,
     return True
 
 
+#: A wall steps sideways by at least this and at most :data:`STEP_MAX`, in
+#: metres. Less is one face drawn twice; more is two walls and a passage.
+STEP_MIN = 0.018
+STEP_MAX = 0.9
+
+
+def _stands_on(w: Wall, line: Tuple[XY, XY]) -> bool:
+    """Does ``line`` run along ``w``, inside its thickness?"""
+    if w.length < 1e-9:
+        return False
+    d, n = w.direction, w.normal
+    for p in line:
+        v = (p[0] - w.start[0], p[1] - w.start[1])
+        if abs(v[0] * n[0] + v[1] * n[1]) > min(OFFSET_TOL, w.thickness / 4.0):
+            return False
+        if not -w.thickness <= v[0] * d[0] + v[1] * d[1] <= w.length + w.thickness:
+            return False
+    return True
+
+
+def build_steps(walls: List[Wall], faces: Sequence[Face]) -> List[Wall]:
+    """The short return where one wall steps sideways into the next.
+
+    A wall that jogs — round a chimney, a duct, a change of alignment — is
+    drawn with a pair of short cross lines, one in each face, one wall
+    thickness apart. Their overlap is a few centimetres or nothing, so they
+    are never paired, and the two halves of the wall stop a thickness short of
+    each other with nothing between: a hole in the envelope, or, worse, a gap
+    of doorway width in line with both, which was then *cut* as a doorway.
+
+    Built only where the drawing shows it: both cross lines must be drawn, at
+    the two ends, reaching from one half's face to the other's.
+    """
+    if len(walls) < 2:
+        return []
+    lo_t, hi_t = THICKNESS_BAND
+    grid = _WallGrid(walls, lambda w: hi_t + STEP_MAX)
+    order = {id(w): n for n, w in enumerate(walls)}
+    crossing: Dict[int, List[Face]] = {}
+    for f in faces:
+        crossing.setdefault(int(round(f.angle)) % 180, []).append(f)
+
+    def drawn_across(d: XY, p: XY, q: XY) -> List[str]:
+        """Entities drawn along the short line from ``p`` to ``q``."""
+        angle = math.degrees(math.atan2(d[1], d[0])) + 90.0
+        for k in (-1, 0, 1):
+            for f in crossing.get((int(round(angle)) + k) % 180, ()):
+                if abs(((f.angle - angle + 90.0) % 180.0) - 90.0) > ANGLE_TOL_DEG:
+                    continue
+                (t0, o0), (t1, o1) = f.param(p), f.param(q)
+                if max(abs(o0 - f.offset), abs(o1 - f.offset)) > OFFSET_TOL:
+                    continue
+                a, b = min(t0, t1), max(t0, t1)
+                got = [(max(r0, a), min(r1, b), pid) for r0, r1, pid, _l in f.rows
+                       if min(r1, b) - max(r0, a) > 0]
+                if sum(e - s for s, e, _pid in got) >= 0.8 * (b - a):
+                    return [pid for _s, _e, pid in got]
+        return []
+
+    taken: set = set()
+    out: List[Wall] = []
+    for a in walls:
+        if a.length < 1e-9:
+            continue
+        d, n = a.direction, a.normal
+        for which in (0, 1):
+            if (id(a), which) in taken:
+                continue
+            p = a.start if which == 0 else a.end
+            sign = -1.0 if which == 0 else 1.0
+            for b in grid.near(p[0], p[1], p[0], p[1]):
+                if b is a or b.length < 1e-9 or order[id(b)] < order[id(a)]:
+                    continue
+                bd = b.direction
+                along = d[0] * bd[0] + d[1] * bd[1]
+                if abs(along) < math.cos(math.radians(ANGLE_TOL_DEG)):
+                    continue
+                # The end of ``b`` that faces this end of ``a``.
+                other = 0 if along * sign > 0 else 1
+                if (id(b), other) in taken:
+                    continue
+                q = b.start if other == 0 else b.end
+                ahead = ((q[0] - p[0]) * d[0] + (q[1] - p[1]) * d[1]) * sign
+                side = (q[0] - p[0]) * n[0] + (q[1] - p[1]) * n[1]
+                if not (lo_t <= ahead <= hi_t) or not (STEP_MIN <= abs(side) <= STEP_MAX):
+                    continue
+                # On the side it steps to, the wall's face turns where ``a``
+                # stops; on the other it carries on and turns where ``b`` starts.
+                up = 1.0 if side > 0 else -1.0
+                ha, hb = a.thickness / 2.0 * up, b.thickness / 2.0 * up
+                near = drawn_across(d, _shift(p, n, ha), _shift(p, n, side + hb))
+                far = near and drawn_across(d, _shift(q, n, -side - ha), _shift(q, n, -hb))
+                if not (near and far):
+                    continue
+                half = sign * ahead / 2.0
+                across = (_shift(p, d, half), _shift(q, d, -half))
+                if any(o is not a and o is not b and _stands_on(o, across)
+                       for o in grid.near(p[0], p[1], p[0], p[1])):
+                    continue        # the return is long enough to be a wall already
+                taken.update({(id(a), which), (id(b), other)})
+                _slide_end(a, which, ahead / 2.0)
+                _slide_end(b, other, ahead / 2.0)
+                out.append(Wall(
+                    id="step%d" % (len(out) + 1),
+                    start=a.start if which == 0 else a.end,
+                    end=b.start if other == 0 else b.end,
+                    thickness=ahead, source_ids=sorted(set(near) | set(far)),
+                    layer=a.layer, confidence=0.9))
+                break
+    return out
+
+
+#: A scrap of wall thicker than it is long goes when at least this share of it
+#: already lies inside other walls.
+COVERED = 0.95
+
+
+def carry_openings(walls: List[Wall], hollow: Sequence[Wall]) -> int:
+    """Put the strip of wall that only holds an opening on a real wall's line.
+
+    Where a wall steps sideways *at* a window there is no wall drawn along the
+    window at all: only the strip between the last face on one side and the
+    first on the other, a few centimetres thick and on neither wall's line.
+    The room needs something there to close it and the window needs a wall to
+    sit in, so the strip stays, at the thickness and on the line of the
+    longer wall it continues.
+    """
+    ids = {id(w) for w in hollow}
+    real = [w for w in walls if id(w) not in ids and w.length > 1e-9]
+    if not ids or not real:
+        return 0
+    reach = max(w.thickness for w in real) + 0.1
+    grid = _WallGrid(real, lambda w: reach)
+    moved = 0
+    for w in walls:
+        if id(w) not in ids or w.length < 1e-9:
+            continue
+        best = None
+        for p in (w.start, w.end):
+            for o in grid.near(p[0], p[1], p[0], p[1]):
+                if abs(((w.angle_deg - o.angle_deg + 90) % 180) - 90) > ANGLE_TOL_DEG:
+                    continue
+                if o.thickness <= w.thickness:
+                    continue
+                m, on = w.midpoint, o.normal
+                side = abs((m[0] - o.start[0]) * on[0] + (m[1] - o.start[1]) * on[1])
+                if side > (o.thickness + w.thickness) / 2.0 + SNAP_TOL:
+                    continue
+                lo, hi = _extent_along(o, w)
+                if max(lo - o.length, -hi) > reach:
+                    continue
+                if best is None or o.length > best.length:
+                    best = o
+        if best is None:
+            continue
+        lo, hi = _extent_along(best, w)
+        w.start, w.end, w.thickness = best.point_at(lo), best.point_at(hi), best.thickness
+        moved += 1
+    return moved
+
+
+def drop_covered_scraps(walls: List[Wall], keep: Sequence[Wall] = ()
+                        ) -> List[Wall]:
+    """Drop walls thicker than long that other walls already stand on.
+
+    The end of a wall, and the pier between two windows, is a rectangle, and a
+    rectangle can be read as a wall either way round. Read the short way it is
+    a "wall" 30 cm long and 60 cm thick lying across the real one. It adds
+    nothing to the model but an end for other walls to be moved to.
+
+    ``keep`` are walls that are short on purpose (see :func:`build_steps`).
+    """
+    spared = {id(w) for w in keep}
+    scraps = [w for w in walls
+              if 1e-9 < w.length < w.thickness and id(w) not in spared]
+    if not scraps:
+        return walls
+    from shapely.geometry import Polygon
+    from shapely.ops import unary_union
+
+    def solid(w: Wall):
+        n, h = w.normal, w.thickness / 2.0
+        return Polygon([_shift(w.start, n, h), _shift(w.end, n, h),
+                        _shift(w.end, n, -h), _shift(w.start, n, -h)])
+
+    reach = max(w.thickness for w in walls) + 0.1
+    grid = _WallGrid(walls, lambda w: w.thickness / 2.0 + reach)
+    gone: set = set()
+    for s in sorted(scraps, key=lambda w: w.length):
+        m = s.midpoint
+        near = [w for w in grid.near(m[0], m[1], m[0], m[1])
+                if w is not s and id(w) not in gone and w.length > 1e-9]
+        if not near:
+            continue
+        own = solid(s)
+        if own.intersection(unary_union([solid(w) for w in near])).area \
+                >= COVERED * own.area:
+            gone.add(id(s))
+    return [w for w in walls if id(w) not in gone]
+
+
+def _shift(p: XY, n: XY, by: float) -> XY:
+    return (p[0] + n[0] * by, p[1] + n[1] * by)
+
+
+#: Two walls meet at a corner when they differ in direction by at least this,
+#: in degrees. Less, and where their centrelines cross says nothing about
+#: where either of them stops.
+CORNER_DEG = 10.0
+
+
+def _slide_end(w: Wall, which: int, out: float) -> None:
+    """Move one end of a wall along the wall's own line, outward by ``out``."""
+    d = w.direction
+    if which == 0:
+        w.start = (w.start[0] - d[0] * out, w.start[1] - d[1] * out)
+    else:
+        w.end = (w.end[0] + d[0] * out, w.end[1] + d[1] * out)
+
+
 def extend_to_intersections(walls: List[Wall], tol: float = EXTEND_TOL) -> None:
     """Stretch centrelines so walls that should meet actually do.
 
@@ -889,44 +1495,80 @@ def extend_to_intersections(walls: List[Wall], tol: float = EXTEND_TOL) -> None:
     junction is the full thickness short. Left alone, every room polygon has a
     gap at every corner and none of them close. Extension is capped so that
     two walls either side of a doorway are not joined across it.
+
+    An end goes to the **nearest** wall ahead of it and no farther, and an end
+    that already reaches a wall stays. Going on to the farthest wall within
+    ``tol`` drove a partition clean through the wall it stops at and into the
+    duct behind it.
     """
-    lines = [(w, w.start, w.end, w.length) for w in walls]
-    ext: Dict[str, Tuple[float, float]] = {w.id: (0.0, 0.0) for w in walls}
-    for i, (wa, a0, a1, la) in enumerate(lines):
+    # Per end: (distance ahead, how far short the other wall is, other, its end)
+    hits: Dict[Tuple[int, int], List[Tuple[float, float, int, int]]] = {}
+    met: set = set()
+    sin_min = math.sin(math.radians(CORNER_DEG))
+    grid = _WallGrid(walls, lambda w: 2.0 * tol + 0.7)
+    order = {id(w): n for n, w in enumerate(walls)}
+    for i, wa in enumerate(walls):
+        la = wa.length
         if la < 1e-9:
             continue
-        for wb, b0, b1, lb in lines[i + 1:]:
-            if lb < 1e-9:
+        da = wa.direction
+        x0, x1 = sorted((wa.start[0], wa.end[0]))
+        y0, y1 = sorted((wa.start[1], wa.end[1]))
+        for wb in grid.near(x0, y0, x1, y1):
+            j = order[id(wb)]
+            lb = wb.length
+            if j == i or lb < 1e-9:
                 continue
-            hit = _intersect(a0, a1, b0, b1)
+            db = wb.direction
+            sine = abs(da[0] * db[1] - da[1] * db[0])
+            if sine < sin_min:
+                # A wall that carries on from this one's end, on its own line.
+                for which, p in ((0, wa.start), (1, wa.end)):
+                    for q in (wb.start, wb.end):
+                        along = abs((q[0] - p[0]) * da[0] + (q[1] - p[1]) * da[1])
+                        if along <= 0.005 and \
+                                math.dist(p, q) <= (wa.thickness + wb.thickness) / 2.0:
+                            met.add((i, which))
+                continue
+            hit = _intersect(wa.start, wa.end, wb.start, wb.end)
             if hit is None:
                 continue
-            t, u, pt = hit
-            # Distance the intersection sits beyond each wall's own extent.
-            over_a = (-t * la) if t < 0 else ((t - 1.0) * la if t > 1.0 else 0.0)
-            over_b = (-u * lb) if u < 0 else ((u - 1.0) * lb if u > 1.0 else 0.0)
-            if over_a > tol or over_b > tol:
+            t, u, _pt = hit
+            which = 0 if t < 0.5 else 1
+            ahead = -t * la if which == 0 else (t - 1.0) * la
+            other = 0 if u < 0.5 else 1
+            short = max(-u * lb if other == 0 else (u - 1.0) * lb, 0.0)
+            if ahead > tol or short > tol:
                 continue
-            if over_a <= 0 and over_b <= 0:
-                continue    # they already cross
-            ea = ext[wa.id]
-            eb = ext[wb.id]
-            if t < 0:
-                ext[wa.id] = (max(ea[0], over_a), ea[1])
-            elif t > 1.0:
-                ext[wa.id] = (ea[0], max(ea[1], over_a))
-            if u < 0:
-                ext[wb.id] = (max(eb[0], over_b), eb[1])
-            elif u > 1.0:
-                ext[wb.id] = (eb[0], max(eb[1], over_b))
+            body = (wa.thickness / 2.0 + 0.02) / sine
+            if ahead <= 1e-9:
+                if -ahead <= (wb.thickness / 2.0 + 0.02) / sine and short <= body:
+                    met.add((i, which))
+                continue
+            hits.setdefault((i, which), []).append((ahead, short, j, other))
 
-    for w in walls:
-        s, e = ext[w.id]
-        if s <= 0 and e <= 0:
-            continue
-        d = w.direction
-        w.start = (w.start[0] - d[0] * s, w.start[1] - d[1] * s)
-        w.end = (w.end[0] + d[0] * e, w.end[1] + d[1] * e)
+    ext: Dict[Tuple[int, int], float] = {}
+    for key, found in hits.items():
+        i, _which = key
+        w = walls[i]
+        solid = [h for h in found
+                 if h[1] <= w.thickness / 2.0 + walls[h[2]].thickness / 2.0 + 0.02]
+        if key in met:
+            # Already at a wall: only made to reach a crossing it is just shy of.
+            chosen = [h for h in solid if h[0] <= w.thickness / 2.0]
+        else:
+            pool = solid or [h for h in found if h[1] <= 0.0 or (h[2], h[3]) not in met]
+            if not pool:
+                continue
+            nearest = min(h[0] for h in pool)
+            chosen = [h for h in pool if h[0] <= nearest + SNAP_TOL]
+        for ahead, short, j, other in chosen:
+            ext[key] = max(ext.get(key, 0.0), ahead)
+            if short > 0.0:
+                ext[(j, other)] = max(ext.get((j, other), 0.0), short)
+    for (i, which), out in ext.items():
+        if out > 0.0:
+            _slide_end(walls[i], which, out)
 
 
 #: A wall end this close to another wall's body tees into it, in metres (or
@@ -935,8 +1577,8 @@ TEE_TOL = 0.05
 
 #: How far a welded end is carried past the body it meets, in metres, so the
 #: two centrelines genuinely cross and the planar graph nodes them. The dangle
-#: this leaves is a millimetre and polygonisation discards it.
-TEE_OVERSHOOT = 0.002
+#: this leaves is a fifth of a millimetre and polygonisation discards it.
+TEE_OVERSHOOT = 0.0002
 
 
 def weld_tees(walls: List[Wall], tol: float = TEE_TOL) -> int:
@@ -992,7 +1634,9 @@ def weld_tees(walls: List[Wall], tol: float = TEE_TOL) -> int:
                     continue
                 s, _u, pt = hit
                 along = (-s * w.length) if which == 0 else ((s - 1.0) * w.length)
-                if abs(along) > reach * 2.5:
+                # Never most of the wall itself: a step a few centimetres long
+                # would be gone.
+                if abs(along) > min(reach * 2.5, 0.4 * w.length):
                     continue
                 if best is None or dist < best[0]:
                     best = (dist, along)
@@ -1133,7 +1777,16 @@ def _wall_along(walls: Sequence[Wall], centre: XY, d: XY, width: float) -> bool:
 
 
 def snap_endpoints(walls: List[Wall], tol: float = SNAP_TOL) -> None:
-    """Weld wall ends that are within ``tol`` into a single shared point."""
+    """Bring wall ends that are within ``tol`` of each other to one junction.
+
+    Each wall is lengthened or shortened along its own line to where it
+    crosses the others. It is never moved sideways: averaging the ends into
+    one point, as this once did, turned every wall whose neighbours did not
+    meet it exactly, and the turn is what put a wall's faces centimetres off
+    the lines they were drawn as. Two parallel walls a few millimetres out of
+    line therefore end level with each other and *not* at one point; the room
+    graph bridges that step itself (:func:`modules.recon.topology.extract`).
+    """
     pts: List[Tuple[Wall, str, XY]] = []
     for w in walls:
         pts.append((w, "start", w.start))
@@ -1165,18 +1818,128 @@ def snap_endpoints(walls: List[Wall], tol: float = SNAP_TOL) -> None:
     for cluster in clusters:
         if len(cluster) < 2:
             continue
-        cx = sum(p[2][0] for p in cluster) / len(cluster)
-        cy = sum(p[2][1] for p in cluster) / len(cluster)
-        for w, which, _ in cluster:
-            if which == "start":
-                w.start = (cx, cy)
-            else:
-                w.end = (cx, cy)
+        slides: List[Tuple[Wall, int, float]] = []
+        for w, end, p in cluster:
+            if w.length < 1e-9:
+                continue
+            which = 0 if end == "start" else 1
+            d = w.direction
+            sign = -1.0 if which == 0 else 1.0
+            crossing: List[float] = []
+            level: List[float] = []
+            for o, _oend, q in cluster:
+                if o is w or o.length < 1e-9:
+                    continue
+                od = o.direction
+                sine = d[0] * od[1] - d[1] * od[0]
+                if abs(sine) >= math.sin(math.radians(CORNER_DEG)):
+                    along = ((q[0] - p[0]) * od[1] - (q[1] - p[1]) * od[0]) / sine
+                    crossing.append(along * sign)
+                else:
+                    level.append(((q[0] - p[0]) * d[0] + (q[1] - p[1]) * d[1]) * sign)
+            reach = [s for s in crossing if abs(s) <= 2.5 * tol]
+            if reach:
+                slides.append((w, which, max(reach)))
+            elif level and not crossing:
+                slides.append((w, which, sum(level) / (len(level) + 1)))
+        for w, which, out in slides:
+            if -out < w.length - 1e-6:
+                _slide_end(w, which, out)
 
 
 # ---------------------------------------------------------------------------
 # Entry point
 # ---------------------------------------------------------------------------
+
+#: A second wall is taken to stand in an opening when it runs within this many
+#: degrees of the opening's own wall.
+OVERLAY_DEG = 5.0
+
+#: What is left of a wall beside an opening cut through it is kept if it is at
+#: least this long, in metres.
+MIN_REMNANT = 0.05
+
+
+def open_through(walls: List[Wall], openings: Sequence) -> Dict[str, List[Wall]]:
+    """Take every other wall out of the openings of the wall that hosts them.
+
+    Two walls can lie over one another: a stud wall and the lining drawn
+    beside it, or two pieces of one wall a centimetre out of line that were
+    each run on past the doorway between them. The opening is cut in the wall
+    it was assigned to, and the other one stands across it - a door in the plan
+    and a solid wall in the model. A hole in the drawing is a hole through
+    everything, so the other wall is cut back to the opening's two sides.
+
+    ``walls`` is changed in place. Returns, for each wall that was cut, by id,
+    the pieces that now stand for it; the first keeps the id.
+    """
+    by_id = {w.id: w for w in walls}
+    hosted: Dict[str, List] = {}
+    for o in openings:
+        hosted.setdefault(o.wall_id, []).append(o)
+    grid = _WallGrid(walls, lambda w: w.thickness)
+    limit = math.cos(math.radians(OVERLAY_DEG))
+    cuts: Dict[str, List[Tuple[float, float]]] = {}
+    for o in openings:
+        w = by_id.get(o.wall_id)
+        if w is None or w.length < 1e-9:
+            continue
+        a, b = w.point_at(o.offset - o.width / 2.0), w.point_at(o.offset + o.width / 2.0)
+        m = w.point_at(o.offset)
+        for v in grid.near(m[0], m[1], m[0], m[1]):
+            if v is w or v.length < 1e-9:
+                continue
+            d, n = v.direction, v.normal
+            if abs(d[0] * w.direction[0] + d[1] * w.direction[1]) < limit:
+                continue
+            t = (m[0] - v.start[0]) * d[0] + (m[1] - v.start[1]) * d[1]
+            off = (m[0] - v.start[0]) * n[0] + (m[1] - v.start[1]) * n[1]
+            # In the way if it covers the opening's own line, or if most of it
+            # lies inside the thickness of the wall that is cut.
+            shared = min(v.thickness, (v.thickness + w.thickness) / 2.0 - abs(off))
+            if not 0.0 < t < v.length or \
+                    (abs(off) >= v.thickness / 2.0 and shared < v.thickness / 2.0):
+                continue
+            lo, hi = _project_span(v, a, b)
+            own = [(q.offset - q.width / 2.0, q.offset + q.width / 2.0)
+                   for q in hosted.get(v.id, ())]
+            if any(q0 < hi and q1 > lo for q0, q1 in own):
+                continue            # open there already, or partly: leave it be
+            cuts.setdefault(v.id, []).append((lo, hi))
+
+    replaced: Dict[str, List[Wall]] = {}
+    for wid, spans in cuts.items():
+        v = by_id[wid]
+        kept = [(0.0, v.length)]
+        for lo, hi in spans:
+            kept = _subtract(kept, lo, hi)
+        kept = [(lo, hi) for lo, hi in kept if hi - lo >= MIN_REMNANT]
+        start, d = v.start, v.direction
+        pieces: List[Wall] = []
+        for k, (lo, hi) in enumerate(kept):
+            piece = v if k == 0 else Wall(
+                id="%s.%d" % (wid, k + 1), start=v.start, end=v.end,
+                thickness=v.thickness, kind=v.kind, height=v.height,
+                source_ids=list(v.source_ids), layer=v.layer, confidence=v.confidence)
+            pieces.append(piece)
+        for q in hosted.get(wid, ()):
+            for piece, (lo, hi) in zip(pieces, kept):
+                if lo <= q.offset <= hi:
+                    q.offset -= lo
+                    q.wall_id = piece.id
+                    break
+        v.opening_ids = [q.id for q in hosted.get(wid, ()) if q.wall_id == wid]
+        for piece, (lo, hi) in zip(pieces, kept):
+            piece.start = (start[0] + d[0] * lo, start[1] + d[1] * lo)
+            piece.end = (start[0] + d[0] * hi, start[1] + d[1] * hi)
+            if piece is not v:
+                piece.opening_ids = [q.id for q in hosted.get(wid, ())
+                                     if q.wall_id == piece.id]
+        replaced[wid] = pieces
+    if replaced:
+        walls[:] = [p for w in walls for p in replaced.get(w.id, [w])]
+    return replaced
+
 
 @dataclass
 class WallResult:
@@ -1267,19 +2030,27 @@ def reconstruct(drawing: CadDrawing, *,
 
     walls: List[Wall] = []
     n = 0
+    misfits: List[Tuple[float, float]] = []
+    stepped = 0
+    hollow: List[Wall] = []
     for c in accepted:
-        mid_off = (c.a.offset + c.b.offset) / 2.0
-        d, nvec = c.a.direction, c.a.normal
-        s = (d[0] * c.t0 + nvec[0] * mid_off, d[1] * c.t0 + nvec[1] * mid_off)
-        e = (d[0] * c.t1 + nvec[0] * mid_off, d[1] * c.t1 + nvec[1] * mid_off)
-        ids_a, layers_a = c.a.provenance(c.t0, c.t1)
-        ids_b, layers_b = c.b.provenance(c.t0, c.t1)
-        n += 1
-        walls.append(Wall(
-            id="w%d" % n, start=s, end=e, thickness=c.thickness,
-            source_ids=sorted(set(ids_a) | set(ids_b)),
-            layer=_dominant_layer(layers_a + layers_b), confidence=0.95,
-        ))
+        pieces, worst = _measured_walls(c)
+        across_opening = not _drawn_opposite(c)
+        stepped += len(pieces) - 1
+        if worst > JOG_TOL:
+            misfits.append((worst, c.t1 - c.t0))
+        for s, e, thickness, t0_, t1_ in pieces:
+            ids_a, layers_a = c.a.provenance(t0_, t1_)
+            ids_b, layers_b = c.b.provenance(*sorted((c.on_b(t0_), c.on_b(t1_))))
+            n += 1
+            walls.append(Wall(
+                id="w%d" % n, start=s, end=e, thickness=thickness,
+                source_ids=sorted(set(ids_a) | set(ids_b)),
+                layer=_dominant_layer(layers_a + layers_b), confidence=0.95,
+            ))
+            if across_opening:
+                walls[-1].confidence = 0.7
+                hollow.append(walls[-1])
 
     method = "paired"
     if share < PAIRED_SHARE_FOR_DOUBLE_LINE:
@@ -1287,41 +2058,67 @@ def reconstruct(drawing: CadDrawing, *,
         thickness = modal[0] if modal and THICKNESS_BAND[0] <= modal[0] <= THICKNESS_BAND[1] \
             else default_thickness
         walls = []
-        n = 0
+        n = stepped = 0
+        misfits = []
         for f in faces:
             for a, b in f.runs:
                 if b - a < MIN_WALL_LENGTH:
                     continue
-                ids, layers = f.provenance(a, b)
-                n += 1
-                walls.append(Wall(
-                    id="w%d" % n, start=f.point(a), end=f.point(b),
-                    thickness=thickness, source_ids=ids,
-                    layer=_dominant_layer(layers), confidence=0.7,
-                ))
+                pieces, worst = _trace_lines(f, a, b, thickness / 2.0 + 0.03)
+                if worst > JOG_TOL:
+                    misfits.append((worst, b - a))
+                for lo, hi, line in pieces:
+                    ids, layers = f.provenance(lo, hi)
+                    n += 1
+                    walls.append(Wall(
+                        id="w%d" % n, start=_on(f, lo, line), end=_on(f, hi, line),
+                        thickness=thickness, source_ids=ids,
+                        layer=_dominant_layer(layers), confidence=0.7,
+                    ))
         method = "single-line"
 
+    carried = carry_openings(walls, hollow) if method == "paired" else 0
     walls = drop_embedded(merge_collinear(walls))
     for i, w in enumerate(walls, 1):
         w.id = "w%d" % i
+    steps = build_steps(walls, faces) if method == "paired" else []
+    walls = drop_covered_scraps(walls + steps, keep=steps)
     extend_to_intersections(walls)
     snap_endpoints(walls)
-    walls = [w for w in walls if w.length >= MIN_WALL_LENGTH]
+    # Two pieces of one wall may have been run out to the same corner.
+    walls = merge_collinear(walls)
+    # A step in a wall is as short as it is drawn; any other scrap is a jamb.
+    walls = [w for w in walls if w.length >= MIN_WALL_LENGTH
+             or (w.length > STEP_MIN / 2.0 and any(w is s for s in steps))]
     for i, w in enumerate(walls, 1):
         w.id = "w%d" % i
     # Last: doorway-sized gaps between collinear centrelines. Deliberately
     # after extension and snapping, so that a gap which was really a corner
     # has already been closed as one and is not mistaken for a doorway.
-    inferred = close_collinear_gaps(walls)
+    #
+    # Each doorway is held as two points on the plan until the walls have
+    # stopped moving: an offset from a wall's start is wrong as soon as the
+    # start is run out to a corner.
+    by_id = {w.id: w for w in walls}
+    doorways = [(wid, by_id[wid].point_at(lo), by_id[wid].point_at(hi))
+                for wid, lo, hi in close_collinear_gaps(walls)]
     extend_to_intersections(walls)
     snap_endpoints(walls)
-    spanned, inferred = span_openings(walls, spans, inferred)
+    spanned, _none = span_openings(walls, spans)
     weld_tees(walls)
+    inferred = [(wid, *_project_span(by_id[wid], p, q)) for wid, p, q in doorways]
     id_map = {w.id: "w%d" % i for i, w in enumerate(walls, 1)}
     inferred = [(id_map.get(wid, wid), lo, hi) for wid, lo, hi in inferred]
     for w in walls:
         w.id = id_map[w.id]
 
+    if misfits:
+        drawing.warnings.append(
+            "%d wall%s (%.1f m) could not be built exactly on the drawn lines: "
+            "the two faces are not drawn parallel, or one steps within the "
+            "wall. The furthest is %.1f mm from its line."
+            % (len(misfits), "" if len(misfits) == 1 else "s",
+               sum(l for _w, l in misfits), max(w for w, _l in misfits) * 1000))
     thicknesses = sorted({round(w.thickness, 3) for w in walls})
     stats = {
         "selection": selection,
@@ -1336,6 +2133,16 @@ def reconstruct(drawing: CadDrawing, *,
         "walls": len(walls),
         "closed_doorway_gaps": len(inferred),
         "spanning_walls": len(spanned),
+        "wall_steps": len(steps),
+        "carried_openings": carried,
+        #: How far the walls had to depart from the lines they were read from.
+        "fit": {
+            "tolerance_mm": round(JOG_TOL * 1000, 3),
+            "walls_split_at_steps": stepped,
+            "approximated_walls": len(misfits),
+            "approximated_length_m": round(sum(l for _w, l in misfits), 2),
+            "worst_mm": round(max((w for w, _l in misfits), default=0.0) * 1000, 2),
+        },
         "wall_length_m": round(sum(w.length for w in walls), 2),
         "seconds": round(time.perf_counter() - t0, 3),
     }

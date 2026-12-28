@@ -4,7 +4,8 @@ ArchX3D — GLB validation against the architectural model
 Opens an exported ``model.glb`` and checks it against the ``building.json`` it
 was built from: that the file is well-formed glTF 2.0, and that the geometry
 in it is the building — every storey present, at its elevation, over its
-footprint — rather than merely a file that parses.
+footprint, and every door and window that moves standing in its own opening —
+rather than merely a file that parses.
 
 Why this exists
 ---------------
@@ -26,7 +27,7 @@ import json
 import math
 import struct
 import sys
-from typing import Dict, List, Optional, Sequence, Tuple
+from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
 GLB_MAGIC = 0x46546C67
 CHUNK_JSON = 0x4E4F534A
@@ -79,16 +80,10 @@ def _quat_rotate(q: Sequence[float], v: Sequence[float]) -> Tuple[float, float, 
             vz + w * tz + (x * ty - y * tx))
 
 
-def node_bounds(doc: dict) -> List[dict]:
-    """World-space, Y-up bounds of every mesh node, from accessor min/max.
-
-    Accessor bounds are the eight corners of the local box; rotated and
-    scaled corners are transformed individually so a rotated node's world box
-    is still conservative. Parent transforms are applied down the hierarchy.
-    """
+def placer(doc: dict) -> Callable[[int, Tuple[float, float, float]],
+                                  Tuple[float, float, float]]:
+    """A function taking a node's index and a point in it to world space."""
     nodes = doc.get("nodes", [])
-    meshes = doc.get("meshes", [])
-    accessors = doc.get("accessors", [])
     parent: Dict[int, int] = {}
     for i, n in enumerate(nodes):
         for c in n.get("children", []):
@@ -115,6 +110,40 @@ def node_bounds(doc: dict) -> List[dict]:
         t = n.get("translation", [0, 0, 0])
         return (p[0] + t[0], p[1] + t[1], p[2] + t[2])
 
+    def place(i: int, p: Tuple[float, float, float]) -> Tuple[float, float, float]:
+        for n in chain(i):
+            p = apply(n, p)
+        return p
+
+    return place
+
+
+def local_bounds(doc: dict, node: dict) -> Tuple[List[float], List[float]]:
+    """A mesh node's bounds in its own frame, from accessor min/max."""
+    lo = [math.inf] * 3
+    hi = [-math.inf] * 3
+    for prim in doc["meshes"][node["mesh"]].get("primitives", []):
+        acc = doc["accessors"][prim["attributes"]["POSITION"]]
+        if "min" not in acc or "max" not in acc:
+            raise GlbError("POSITION accessor without min/max on %r" % node.get("name"))
+        for k in range(3):
+            lo[k] = min(lo[k], acc["min"][k])
+            hi[k] = max(hi[k], acc["max"][k])
+    return lo, hi
+
+
+def node_bounds(doc: dict) -> List[dict]:
+    """World-space, Y-up bounds of every mesh node, from accessor min/max.
+
+    Accessor bounds are the eight corners of the local box; rotated and
+    scaled corners are transformed individually so a rotated node's world box
+    is still conservative. Parent transforms are applied down the hierarchy.
+    """
+    nodes = doc.get("nodes", [])
+    meshes = doc.get("meshes", [])
+    accessors = doc.get("accessors", [])
+    place = placer(doc)
+
     out = []
     for i, n in enumerate(nodes):
         if "mesh" not in n:
@@ -129,15 +158,84 @@ def node_bounds(doc: dict) -> List[dict]:
             for cx in (amin[0], amax[0]):
                 for cy in (amin[1], amax[1]):
                     for cz in (amin[2], amax[2]):
-                        p = (cx, cy, cz)
-                        for m in chain(i):
-                            p = apply(m, p)
+                        p = place(i, (cx, cy, cz))
                         for k in range(3):
                             lo[k] = min(lo[k], p[k])
                             hi[k] = max(hi[k], p[k])
         out.append({"name": n.get("name", ""), "extras": n.get("extras", {}),
                     "min": lo, "max": hi})
     return out
+
+
+#: How far a shut leaf may stand outside its own opening, in metres. It is built
+#: with 3 mm to spare all round, so any more than rounding is a mistake.
+LEAF_TOLERANCE = 0.002
+
+#: The property that carries each kind of motion's extent.
+MOTIONS = {"swing": "archx3d_open_angle", "slide": "archx3d_slide_m",
+           "overhead": "archx3d_lift_m"}
+
+
+def check_leaves(doc: dict, storeys: Sequence[Tuple[dict, dict]]) -> Tuple[dict, List[str]]:
+    """Every moving door and window against the opening it belongs to.
+
+    Shut, a leaf must lie inside its opening along the wall and in height, on
+    the storey the opening is on; a hinge must be on a face of the wall. Those
+    are measured in the file, through the node's own transform, because that is
+    the transform the viewer turns.
+    """
+    walls: Dict[Tuple[str, str], Tuple[dict, dict, dict]] = {}
+    for _b, level in storeys:
+        by_id = {w.get("id"): w for w in level.get("walls", [])}
+        for o in level.get("openings", []):
+            if o.get("wall_id") in by_id:
+                walls[(level.get("id", ""), str(o.get("id")))] = (
+                    level, by_id[o["wall_id"]], o)
+    place = placer(doc)
+    problems: List[str] = []
+    count, worst = 0, 0.0
+    for i, node in enumerate(doc.get("nodes", [])):
+        extras = node.get("extras") or {}
+        motion = extras.get("archx3d_motion")
+        if motion is None or "mesh" not in node:
+            continue
+        count += 1
+        name = node.get("name", "")
+        if not isinstance(extras.get(MOTIONS.get(motion, "")), (int, float)):
+            problems.append("%s moves by %r but does not say how far" % (name, motion))
+            continue
+        if motion == "overhead" and abs(extras.get("archx3d_tilt_deg") or 0.0) != 90.0:
+            problems.append("%s lifts without tipping, through the floor above" % name)
+            continue
+        found = walls.get((extras.get("archx3d_level", ""), extras.get("archx3d_opening")))
+        if found is None:
+            problems.append("%s belongs to no opening in the model" % name)
+            continue
+        level, wall, o = found
+        px, py = (level.get("placement") or [0.0, 0.0])[:2]
+        base = float(level.get("elevation", 0.0) or 0.0)
+        sx, sy = wall["start"][0] + px, wall["start"][1] + py
+        dx, dy = wall["end"][0] - wall["start"][0], wall["end"][1] - wall["start"][1]
+        length = math.hypot(dx, dy)
+        dx, dy = dx / length, dy / length
+        lo, hi = local_bounds(doc, node)
+        ends = []
+        for x, y in ((0.0, lo[1]), (hi[0], hi[1])):
+            wx, wy, wz = place(i, (x, y, 0.0))
+            # plan (x, y) is glTF (x, -z)
+            ends.append(((wx - sx) * dx + (-wz - sy) * dy,
+                         -(wx - sx) * dy + (-wz - sy) * dx, wy - base))
+        half = float(o["width"]) / 2.0
+        sill = float(o.get("sill_height") or 0.0)
+        out = max(o["offset"] - half - min(e[0] for e in ends),
+                  max(e[0] for e in ends) - (o["offset"] + half),
+                  sill - ends[0][2], ends[1][2] - (sill + float(o["height"])))
+        if motion == "swing":
+            out = max(out, abs(abs(ends[0][1]) - float(wall.get("thickness", 0.15)) / 2.0))
+        worst = max(worst, out)
+        if out > LEAF_TOLERANCE:
+            problems.append("%s stands %.0f mm out of its opening" % (name, out * 1000))
+    return {"moving_leaves": count, "worst_leaf_mm": round(worst * 1000, 3)}, problems
 
 
 def validate(glb_path: str, model: Optional[dict] = None, *,
@@ -235,6 +333,14 @@ def validate(glb_path: str, model: Optional[dict] = None, *,
             errors.append("storey %s walls are only %.2f m tall" % (lid, z1 - z0))
         per_level[lid] = entry
     checks["levels"] = per_level
+    try:
+        found, problems = check_leaves(doc, storeys)
+        checks.update(found)
+        errors += problems[:8]
+        if len(problems) > 8:
+            errors.append("%d more leaves are out of place" % (len(problems) - 8))
+    except (GlbError, KeyError, IndexError, TypeError, ZeroDivisionError) as exc:
+        errors.append("the doors and windows could not be checked: %s" % exc)
     return {"ok": not errors, "errors": errors, "warnings": warnings, "checks": checks}
 
 

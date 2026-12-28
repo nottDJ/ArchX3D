@@ -20,7 +20,7 @@
  *
  * * **How am I moving?** — orbit / walk. A segmented control, because they are
  *   mutually exclusive and the current one must be obvious at a glance.
- * * **What am I looking at?** — view mode, roof, rooms, lighting. State, not
+ * * **What am I looking at?** — view mode, roof, rooms, doors, lighting. State, not
  *   actions: each shows whether it is on.
  * * **Do this** — fit, screenshot, fullscreen, settings. Momentary actions.
  *
@@ -35,6 +35,7 @@ import type { ViewMode, ViewerSettings } from "@/types/viewer";
 import { VIEW_MODES } from "@/types/viewer";
 import {
   CameraIcon,
+  DoorIcon,
   FitIcon,
   FullscreenExitIcon,
   FullscreenIcon,
@@ -57,6 +58,7 @@ export interface ToolbarProps {
   readonly onToggleFullscreen: () => void;
   readonly onToggleSettings: () => void;
   readonly onToggleRooms: () => void;
+  readonly onToggleOpenings: () => void;
   readonly onToggleLighting: () => void;
   readonly lightingOpen: boolean;
   readonly isFullscreen: boolean;
@@ -66,6 +68,9 @@ export interface ToolbarProps {
   readonly hasRoof: boolean;
   /** False when the model carries no room metadata. */
   readonly hasRooms: boolean;
+  /** False when nothing in the model opens: a build from before doors moved. */
+  readonly hasOpenings: boolean;
+  readonly openingsOpen: boolean;
   readonly disabled: boolean;
 }
 
@@ -77,6 +82,7 @@ export function Toolbar({
   onToggleFullscreen,
   onToggleSettings,
   onToggleRooms,
+  onToggleOpenings,
   onToggleLighting,
   lightingOpen,
   isFullscreen,
@@ -84,6 +90,8 @@ export function Toolbar({
   roomsOpen,
   hasRoof,
   hasRooms,
+  hasOpenings,
+  openingsOpen,
   disabled,
 }: ToolbarProps) {
   const setViewMode = useCallback(
@@ -193,6 +201,15 @@ export function Toolbar({
           label={hasRooms ? "Rooms" : "No room data in this model"}
           shortcut="M"
           icon={<RoomsIcon className="h-4 w-4" />}
+        />
+
+        <ToolButton
+          active={openingsOpen}
+          disabled={disabled || !hasOpenings}
+          onClick={onToggleOpenings}
+          label={hasOpenings ? "Doors and windows" : "No moving doors or windows in this model"}
+          shortcut="D"
+          icon={<DoorIcon className="h-4 w-4" />}
         />
 
         <ToolButton

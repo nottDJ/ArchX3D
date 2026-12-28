@@ -9,6 +9,7 @@
 
 import { API_BASE_URL } from "./api";
 import { engineFetch } from "./engineFetch";
+import type { FloorsView } from "./storeys";
 
 // ---------------------------------------------------------------------------
 // Wizard steps
@@ -57,7 +58,7 @@ export interface ProjectManifest {
   /** Lighting preset the last build was asked for. */
   lighting?: string;
   /** What the current analysis was measured with. */
-  analysis_options?: { wall_height?: number; scale?: number };
+  analysis_options?: { wall_height?: number; scale?: number; storeys?: string[][] };
   /** Why the last build has no walkthrough video, when one was asked for. */
   video_problem?: string;
   /** The job running for this project now. A summary in the project list. */
@@ -285,6 +286,8 @@ export interface ReviewPayload {
     reference_images: number;
   } | null;
   image_summary: Record<string, unknown>;
+  /** How the sheet's plans stack. Absent when it carries only one. */
+  floors?: FloorsView | null;
   rooms: ReviewRoom[];
   unassigned_objects: ReviewObject[];
   relationships: Array<{

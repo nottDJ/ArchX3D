@@ -300,6 +300,30 @@ def normalise_block_name(name: str) -> str:
 # Public API
 # ---------------------------------------------------------------------------
 
+#: Words in a door or window's block or layer name that say how it operates.
+#: Checked in order: ``GARAGE SLIDING DOOR`` slides, ``FOLDING SLIDER`` folds.
+_OPERATION_WORDS: Tuple[Tuple[str, re.Pattern], ...] = tuple(
+    (operation, re.compile(pattern)) for operation, pattern in (
+        ("bifold", r"\bBI ?FOLD(S|ING)?\b|\bFOLDING\b|\bCONCERTINA\b"),
+        ("slide", r"\bSLID(E|ER|ERS|ING)\b|\bPOCKET\b|\bBARN ?DOORS?\b|\bBY ?PASS\b"),
+        ("overhead", r"\bOVER ?HEAD\b|\bOHD\b|\bROLL(ER|ING)? ?(UP|SHUTTERS?)\b"
+                     r"|\bUP ?(AND|&) ?OVER\b|\bSECTIONAL\b|\bGARAGE\b"),
+        ("swing", r"\bSWING(ING)?\b|\bHINGED\b|\bCASEMENTS?\b"),
+        ("fixed", r"\bFIXED\b"),
+    ))
+
+
+def door_operation(name: str) -> str:
+    """How a door or window block, or its layer, says it opens; ``""`` if silent.
+
+    ``swing``, ``slide``, ``overhead``, ``fixed`` or ``bifold``. Only for names
+    already known to be an opening's: ``SLIDING`` on a wardrobe says nothing
+    about a doorway.
+    """
+    text = normalise_block_name(name)
+    return next((op for op, word in _OPERATION_WORDS if word.search(text)), "")
+
+
 #: Attribute tags that, when present, name the room a block sits in. Checked
 #: before the block name itself, since an explicit attribute is a stronger and
 #: more current statement than the name of a reused library block.

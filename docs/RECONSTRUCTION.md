@@ -377,10 +377,30 @@ is nearly as close. A floor-area schedule lists `FLOOR - FIRST` and
 FIRST FLOOR`; neither names a plan, both are rejected, and the reason is
 recorded.
 
-Storey elevations are measured from the drawing where it states them and are
-otherwise placed at multiples of the storey height — and when they are
-estimated, validation says so in as many words, because an estimated height
-must not read as a measured one.
+The one exception is a list standing beside exactly as many untitled repeats of
+one floor plate as it names floors: that is the sheet's title block, and the
+plates are those storeys. Which is which comes from the plans (`(BELOW)` on a
+room of the upper one, `DOUBLE HEIGHT` on the lower), and failing that from the
+order listed, flagged for a person to check.
+
+A person's own answer outranks all of this: `reconstruct(..., storeys=[["s3",
+"s1", "s2"], ["s4"]])`, `--storeys` on the command line, and **Floors** in the
+review. It is used only if it names every plan once.
+
+Storey elevations are measured from the drawing where it states them. Failing
+that, a storey is as high as its stairs climb, when a riser is written beside
+them. Otherwise it is placed at the storey height asked for, and validation says
+so in as many words, because an estimated height must not read as a measured one.
+
+### Stairs (`stairs.py`)
+
+A stair is a run of evenly spaced parallel risers on a stair layer. Straight
+flights and dog-legs are built, from one storey to the next, with every tread
+where its risers are drawn; the floor above and the ceiling below are opened over
+them. The slabs are cut here, because Blender's Python has no polygon library.
+The landing goes at the end with a wall behind it. Which flight is climbed first
+is `assumed` unless `UP` is written on one. Anything else is left out and
+reported as `STAIR_NOT_BUILT`.
 
 ## Stage 9 — The evidence bridge (`evidence.py`)
 

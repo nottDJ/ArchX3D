@@ -29,7 +29,7 @@ than the last installer shipped, or Windows treats the install as a downgrade.
 python -m pytest tests/ -q
 cd web; npm run typecheck; npm test; npm run build; cd ..
 cargo check --manifest-path desktop/src-tauri/Cargo.toml
-$env:ARCHX3D_RENDER_INTEGRATION = "1"; python -m pytest tests/test_render_blender.py -q
+$env:ARCHX3D_RENDER_INTEGRATION = "1"; python -m pytest tests/test_render_blender.py tests/test_doors_blender.py -q
 python tools/corpus/evaluate.py      # rewrites docs/CORPUS_REPORT.md
 ```
 

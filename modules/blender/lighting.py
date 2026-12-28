@@ -439,7 +439,8 @@ def _build_room_lamps(building: Optional[Dict], lit_rooms, interior: Dict,
     rgb = colour.kelvin_to_rgb(interior["temperature_k"])
     created = 0
     for _b, level in blender_build.iter_levels(building):
-        height = float(ceiling_height or level.get("height") or 2.7)
+        height = float(blender_build.storey_height(level, ceiling_height)
+                       or level.get("height") or 2.7)
         for room in level.get("rooms", []):
             if room.get("is_exterior") or room.get("id") in lit_rooms:
                 continue
@@ -452,10 +453,13 @@ def _build_room_lamps(building: Optional[Dict], lit_rooms, interior: Dict,
             power = room_lamp_power(float(room.get("area", 0.0)), interior["power_scale"])
             if power <= 0.0:
                 continue
-            bpy.ops.object.light_add(
-                type="POINT", location=(float(centroid[0]), float(centroid[1]), max(1.8, height - 0.35)))
-            lamp = bpy.context.object
-            lamp.name = "RoomLight_%s" % room.get("id", created)
+            # Not bpy.ops: an operator re-evaluates the whole scene each time,
+            # and two hundred lamps in a building of six hundred doors spent
+            # longer on that than on everything else put together.
+            name = "RoomLight_%s" % room.get("id", created)
+            lamp = bpy.data.objects.new(name, bpy.data.lights.new(name, "POINT"))
+            lamp.location = (float(centroid[0]), float(centroid[1]), max(1.8, height - 0.35))
+            bpy.context.collection.objects.link(lamp)
             lamp.data.energy = power
             lamp.data.color = rgb
             lamp.data.shadow_soft_size = 0.15

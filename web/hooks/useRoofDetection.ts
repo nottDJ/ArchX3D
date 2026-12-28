@@ -30,6 +30,8 @@ import * as THREE from "three";
 
 import { classifyNode, type SceneExtent } from "@/lib/viewer/classify";
 import type { Box } from "@/lib/viewer/bounds";
+import { drawnTriangles, type LeafMeshes } from "@/lib/viewer/openingBatches";
+import type { Openings } from "@/lib/viewer/openings";
 import type {
   Classification,
   ClassificationSource,
@@ -49,6 +51,10 @@ export interface ModelIndex {
   readonly roofs: ReadonlyArray<THREE.Object3D>;
   /** Solid geometry the walk camera must not pass through. */
   readonly colliders: ReadonlyArray<THREE.Mesh>;
+  /** Doors and windows that move. `null` when the file has none. */
+  readonly openings: Openings | null;
+  /** The meshes of those: drawn, but never part of the fixed building. */
+  readonly moving: ReadonlySet<THREE.Object3D>;
   readonly bounds: Box;
   readonly stats: ModelStats;
 }
@@ -61,8 +67,8 @@ export interface ModelEntry {
 /**
  * Kinds the camera collides with.
  *
- * Walls, floors, closed doors, columns, stairs and the roof — the building's
- * fabric. Furniture is deliberately excluded: an architectural walkthrough that
+ * Walls, floors, doors, columns, stairs and the roof — the building's fabric.
+ * Doors that open answer for themselves; see `lib/viewer/openings.ts`. Furniture is deliberately excluded: an architectural walkthrough that
  * snags on a rug or cannot round a coffee table feels broken, and users
  * consistently expect to walk *through* the contents of a room and *around* its
  * structure. `unknown` is included because an unclassified mesh in a building
@@ -112,13 +118,15 @@ function ancestorNames(object: THREE.Object3D): string[] {
   return names;
 }
 
-function countTriangles(geometry: THREE.BufferGeometry): number {
-  if (geometry.index) return geometry.index.count / 3;
-  const position = geometry.getAttribute("position");
-  return position ? position.count / 3 : 0;
+// ---------------------------------------------------------------------------
+
+/** The model's moving leaves, found and batched when it was loaded. */
+export interface MovingParts {
+  readonly openings: Openings;
+  readonly leaves: LeafMeshes;
 }
 
-// ---------------------------------------------------------------------------
+const NOTHING: ReadonlySet<THREE.Object3D> = new Set();
 
 /**
  * Index a loaded model.
@@ -126,12 +134,18 @@ function countTriangles(geometry: THREE.BufferGeometry): number {
  * Returns a stable object for a given scene, so consumers can depend on it
  * directly without re-running on every render.
  */
-export function useModelIndex(scene: THREE.Group | null): ModelIndex | null {
-  return useMemo(() => (scene ? buildIndex(scene) : null), [scene]);
+export function useModelIndex(
+  scene: THREE.Group | null,
+  parts: MovingParts | null = null,
+): ModelIndex | null {
+  return useMemo(() => (scene ? buildIndex(scene, parts) : null), [scene, parts]);
 }
 
 /** Exported for tests and for callers outside React. */
-export function buildIndex(scene: THREE.Group): ModelIndex {
+export function buildIndex(scene: THREE.Group, parts: MovingParts | null = null): ModelIndex {
+  const moving = parts?.leaves.moving ?? NOTHING;
+  const replaced = parts?.leaves.replaced ?? NOTHING;
+
   // -- Pass 1: how big is the building? ----------------------------------
   const rootBox = new THREE.Box3().setFromObject(scene);
   const bounds: Box = rootBox.isEmpty() ? EMPTY_BOUNDS : toBox(rootBox);
@@ -155,6 +169,8 @@ export function buildIndex(scene: THREE.Group): ModelIndex {
     const isMesh = (object as THREE.Mesh).isMesh === true;
     const isLight = (object as THREE.Light).isLight === true;
     if (!isMesh && !isLight) return;
+    // Drawn by a batch, which is indexed in its place.
+    if (replaced.has(object)) return;
 
     const classification = classifyNode(
       {
@@ -189,7 +205,7 @@ export function buildIndex(scene: THREE.Group): ModelIndex {
 
     const mesh = object as THREE.Mesh;
     meshes += 1;
-    if (mesh.geometry) triangles += countTriangles(mesh.geometry);
+    triangles += drawnTriangles(mesh);
 
     for (const material of Array.isArray(mesh.material) ? mesh.material : [mesh.material]) {
       if (!material) continue;
@@ -199,7 +215,7 @@ export function buildIndex(scene: THREE.Group): ModelIndex {
       }
     }
 
-    if (COLLIDING_KINDS.has(kind)) colliders.push(mesh);
+    if (COLLIDING_KINDS.has(kind) && !moving.has(mesh)) colliders.push(mesh);
   });
 
   const byKindCounts = Object.fromEntries(
@@ -227,6 +243,8 @@ export function buildIndex(scene: THREE.Group): ModelIndex {
     byRoom,
     roofs: byKind.get("roof") ?? [],
     colliders,
+    openings: parts && parts.openings.list.length > 0 ? parts.openings : null,
+    moving,
     bounds,
     stats,
   };

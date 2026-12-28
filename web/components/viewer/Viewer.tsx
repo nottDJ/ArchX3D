@@ -38,6 +38,8 @@ import { LightingPanel } from "./LightingPanel";
 import type { FileSun } from "./LightRig";
 import { LoadingOverlay } from "./LoadingOverlay";
 import { Minimap } from "./Minimap";
+import type { Aim } from "./OpeningManager";
+import { OpeningsPanel } from "./OpeningsPanel";
 import { RoomNavigator } from "./RoomNavigator";
 import { LAMP_BUDGET, LAMP_BUDGET_REDUCED, RendererSettings, Scene } from "./Scene";
 import { SettingsPanel } from "./SettingsPanel";
@@ -48,6 +50,7 @@ import { useGLTFModel } from "@/hooks/useGLTFModel";
 import { detectionQuality, type ModelIndex } from "@/hooks/useRoofDetection";
 import { useViewerSettings } from "@/hooks/useViewerSettings";
 import { modelSettings } from "@/lib/viewer/lighting";
+import { openingName, type Opening } from "@/lib/viewer/openings";
 import { planQuality } from "@/lib/viewer/quality";
 import type { RoomInfo, ViewerSource, ViewMode } from "@/types/viewer";
 import { VIEW_MODES } from "@/types/viewer";
@@ -98,7 +101,11 @@ export function Viewer({
   const [index, setIndex] = useState<ModelIndex | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [roomsOpen, setRoomsOpen] = useState(false);
+  const [openingsOpen, setOpeningsOpen] = useState(false);
   const [lightingOpen, setLightingOpen] = useState(false);
+  const [aim, setAim] = useState<Aim | null>(null);
+  /** Says what a door just did, for those who cannot see it move. */
+  const [announcement, setAnnouncement] = useState("");
   const [lightInventory, setLightInventory] = useState<{
     lamps: number;
     sun: FileSun | null;
@@ -117,6 +124,8 @@ export function Viewer({
   const rooms = model?.manifest.rooms ?? [];
   const ready = state.phase === "ready" && model !== null;
   const hasRoof = (index?.roofs.length ?? 0) > 0;
+  const openings = index?.openings ?? null;
+  const base = index?.bounds.min[1] ?? 0;
   const quality = useMemo(() => detectionQuality(index), [index]);
 
   // What the GPU is actually asked to do, from the model's object count.
@@ -204,10 +213,29 @@ export function Viewer({
     commandsRef.current?.flyToRoom(room);
   }, []);
 
+  const handleToggled = useCallback(
+    (opening: Opening) => {
+      const { type, place } = openingName(opening, model?.manifest.rooms ?? [], base);
+      setAnnouncement(`${type}${place ? `, ${place}` : ""}: ${opening.open ? "open" : "closed"}`);
+    },
+    [model, base],
+  );
+
   const handleClearRoom = useCallback(() => setSelectedRoom(null), []);
 
   const requestLock = useCallback(() => {
     commandsRef.current?.requestPointerLock();
+  }, []);
+
+  const openOpenings = useCallback(() => {
+    setOpeningsOpen((open) => {
+      if (!open) {
+        setRoomsOpen(false);
+        setSettingsOpen(false);
+        setLightingOpen(false);
+      }
+      return !open;
+    });
   }, []);
 
   // -- Keyboard ----------------------------------------------------------
@@ -270,13 +298,18 @@ export function Viewer({
           setSettingsOpen((open) => !open);
           setLightingOpen(false);
           break;
+        case "KeyD":
+          if (openings) openOpenings();
+          break;
         case "KeyL":
           setLightingOpen((open) => !open);
           setSettingsOpen(false);
           setRoomsOpen(false);
+          setOpeningsOpen(false);
           break;
         case "KeyM":
           if (rooms.length > 0) setRoomsOpen((open) => !open);
+          setOpeningsOpen(false);
           break;
         case "Enter":
           toggleFullscreen();
@@ -295,6 +328,8 @@ export function Viewer({
     handleFit,
     handleScreenshot,
     hasRoof,
+    openOpenings,
+    openings,
     pointerLocked,
     rooms.length,
     settings.showRoof,
@@ -308,6 +343,7 @@ export function Viewer({
     setSettingsOpen((open) => {
       if (!open) {
         setRoomsOpen(false);
+        setOpeningsOpen(false);
         setLightingOpen(false);
       }
       return !open;
@@ -317,6 +353,7 @@ export function Viewer({
   const openRooms = useCallback(() => {
     setRoomsOpen((open) => {
       if (!open) {
+        setOpeningsOpen(false);
         setSettingsOpen(false);
         setLightingOpen(false);
       }
@@ -329,6 +366,7 @@ export function Viewer({
       if (!open) {
         setSettingsOpen(false);
         setRoomsOpen(false);
+        setOpeningsOpen(false);
       }
       return !open;
     });
@@ -380,6 +418,7 @@ export function Viewer({
         <Suspense fallback={null}>
           <Scene
             scene={model?.scene ?? null}
+            parts={model?.parts ?? null}
             settings={settings}
             quality={renderQuality}
             rooms={rooms}
@@ -388,8 +427,11 @@ export function Viewer({
             highlightRoom={selectedRoom}
             onIndexed={setIndex}
             onLockChange={setPointerLocked}
+            pointerLocked={pointerLocked}
             onRoomChange={setOccupiedRoom}
             onPose={handlePose}
+            onAim={setAim}
+            onToggled={handleToggled}
             builtLampScale={
               builtLighting?.interior.enabled ? builtLighting.interior.power_scale : undefined
             }
@@ -474,6 +516,12 @@ export function Viewer({
               <dd className="text-tertiary">Look</dd>
               <Key>Shift</Key>
               <dd className="text-tertiary">Run</dd>
+              {openings && (
+                <>
+                  <Key>E</Key>
+                  <dd className="text-tertiary">Open or close a door</dd>
+                </>
+              )}
               <Key>Esc</Key>
               <dd className="text-tertiary">Release the cursor</dd>
             </dl>
@@ -481,7 +529,21 @@ export function Viewer({
         </button>
       )}
 
+      {/* ---- Doors, on foot ---------------------------------------------- */}
+      {openings && settings.cameraMode === "walk" && pointerLocked && <WalkAim aim={aim} />}
+      <p role="status" className="sr-only">
+        {announcement}
+      </p>
+
       {/* ---- Panels ------------------------------------------------------ */}
+      <OpeningsPanel
+        open={openingsOpen}
+        openings={openings}
+        rooms={rooms}
+        base={base}
+        onClose={() => setOpeningsOpen(false)}
+      />
+
       <RoomNavigator
         open={roomsOpen}
         rooms={rooms}
@@ -518,6 +580,9 @@ export function Viewer({
         onToggleFullscreen={toggleFullscreen}
         onToggleSettings={openSettings}
         onToggleRooms={openRooms}
+        onToggleOpenings={openOpenings}
+        openingsOpen={openingsOpen}
+        hasOpenings={openings !== null}
         onToggleLighting={openLighting}
         lightingOpen={lightingOpen}
         isFullscreen={isFullscreen}
@@ -557,6 +622,41 @@ export function Viewer({
           {backLabel}
         </Link>
       </LoadingOverlay>
+    </div>
+  );
+}
+
+/**
+ * The point E and a click act on, and what they would do to what is there.
+ *
+ * Pointer lock hides the cursor, so the middle of the view needs a mark; it is
+ * outlined in both tones to show on a white wall and in a dark doorway alike.
+ */
+function WalkAim({ aim }: { aim: Aim | null }) {
+  const noun = aim?.opening.part === "window_sash" ? "window" : "door";
+  return (
+    <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center">
+      <span
+        aria-hidden
+        className={cn(
+          "h-1.5 w-1.5 rounded-full bg-white ring-1 ring-black/60 transition-opacity",
+          aim ? "opacity-100" : "opacity-50",
+        )}
+      />
+      {aim && (
+        <p className="absolute top-1/2 mt-5 flex items-center gap-2 rounded-lg border border-line bg-raised/95 px-2.5 py-1.5 text-[13px] text-primary shadow-xl backdrop-blur-xl">
+          {aim.waiting ? (
+            `Step away to let the ${noun} close`
+          ) : (
+            <>
+              <kbd className="rounded border border-line bg-surface-hover px-1.5 py-0.5 font-mono text-[11px] text-secondary">
+                {aim.key ? "E" : "Click"}
+              </kbd>
+              {aim.open ? "Close" : "Open"} {noun}
+            </>
+          )}
+        </p>
+      )}
     </div>
   );
 }

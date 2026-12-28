@@ -34,6 +34,10 @@ import os
 from typing import Dict, List
 
 from .ir import Drawing
+from .stairs import in_room
+
+#: What the floor above takes off a storey's height; ``blender_build`` builds it.
+CEILING_DROP = 0.13
 
 
 def to_geometry_json(drawing: Drawing) -> dict:
@@ -45,11 +49,15 @@ def to_geometry_json(drawing: Drawing) -> dict:
     levels_meta: List[dict] = []
 
     for b in drawing.buildings:
-        for l in b.levels:
+        lower, top = None, max(b.levels, key=lambda l: l.index, default=None)
+        for l in sorted(b.levels, key=lambda l: l.index):
+            below, lower = lower, l
             levels_meta.append({
                 "id": l.id, "building_id": b.id, "building": b.name,
                 "name": l.name, "index": l.index,
                 "elevation": round(l.elevation, 4), "height": l.height,
+                "elevation_source": l.elevation_source,
+                "structure": l.stats.get("structure"),
                 "placement": [round(l.placement[0], 4), round(l.placement[1], 4)],
                 "title": l.title, "designation": l.designation,
                 "bounds_min": [round(v, 4) for v in l.bounds_min],
@@ -68,6 +76,7 @@ def to_geometry_json(drawing: Drawing) -> dict:
                     "level_id": l.id,
                 })
             for r in l.rooms:
+                clear, open_above = in_room(r, l, below)
                 rooms.append({
                     "id": r.id,
                     "label": r.label,
@@ -81,6 +90,11 @@ def to_geometry_json(drawing: Drawing) -> dict:
                     "boundary_wall_ids": list(r.boundary_wall_ids),
                     "neighbour_ids": list(r.neighbour_ids),
                     "opening_ids": list(r.opening_ids),
+                    "ceiling_height": round(
+                        l.height - (0.0 if l is top else CEILING_DROP), 4),
+                    # Stairs: floor nothing may stand on, ceiling nothing may hang from.
+                    "keep_clear": clear,
+                    "open_above": open_above,
                     "building_id": b.id,
                     "level_id": l.id,
                 })
@@ -94,6 +108,9 @@ def to_geometry_json(drawing: Drawing) -> dict:
                     "confidence": round(o.confidence, 3),
                     "classification": o.classification,
                     "evidence": o.evidence,
+                    "swing": o.swing,
+                    "operation": o.operation,
+                    "leaves": [dict(leaf) for leaf in o.leaves],
                     "rooms": list(o.rooms),
                     "building_id": b.id,
                     "level_id": l.id,

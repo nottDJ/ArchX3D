@@ -179,6 +179,10 @@ class TestJambsBetweenTwoWalls:
         d = s.read(tmp_path)
         assert sorted(k for k, *_ in d.at) == ["door", "door"]
         assert len(d.rooms) == 3
+        # The frame stands inside the hole, so the hole is as wide as the
+        # marks are apart at their outsides, not at their middles.
+        for _kind, x, _y, o in d.at:
+            assert (x, o.width) == (pytest.approx(4.45, abs=1e-3), pytest.approx(0.9, abs=1e-3))
 
 
 # ---------------------------------------------------------------------------
@@ -361,12 +365,200 @@ class TestWindowFrames:
             line((0, y), (0.5, y), pid="g%d" % i) for i, y in enumerate((0.31, 0.35))]
         box_ = O._oriented_box([q for p in prims for q in p.points])
         assert box_[1] == pytest.approx(90.0)
-        assert O._pane_runs_across(prims, box_)
+        assert O._pane_axis(prims, box_) == "across"
 
     def test_a_single_mullion_does_not_turn_a_window(self):
         prims = frame(0, 0, 0.5, 0.65, "s") + [line((0, 0.33), (0.5, 0.33), pid="m")]
-        assert not O._pane_runs_across(
-            prims, O._oriented_box([q for p in prims for q in p.points]))
+        assert O._pane_axis(
+            prims, O._oriented_box([q for p in prims for q in p.points])) is None
+
+
+# ---------------------------------------------------------------------------
+# Frames that say more than their outline
+# ---------------------------------------------------------------------------
+
+class TestDeepAndCornerFrames:
+    windows = TestWindowFrames.windows
+
+    def outline(self, tag):
+        return line(None, None, pid=tag, closed=True,
+                    pts=[(0, 0), (0.9, 0), (0.9, 0.8), (0, 0.8)])
+
+    def pane(self, x0, x1, y, tag):
+        return line((x0, y), (x1, y), pid=tag)
+
+    def test_a_frame_nearly_as_deep_as_wide_is_a_window_when_glazed(self):
+        """0.9 m wide in a wall 0.8 m deep, with its two glass lines."""
+        prims = [self.outline("s"), self.pane(0, 0.9, 0.38, "g0"),
+                 self.pane(0, 0.9, 0.42, "g1")]
+        ev = self.windows(prims)
+        assert [round(e.width, 2) for e in ev] == [0.9]
+        assert ev[0].angle % 180 == pytest.approx(0.0, abs=1e-6)
+
+    def test_the_same_square_without_glass_is_a_symbol(self):
+        assert self.windows([self.outline("s")]) == []
+
+    def test_the_two_windows_of_a_corner(self):
+        """Frames on the two walls of a corner, touching at it."""
+        def closed(pts, tag):
+            return line(None, None, pid=tag, closed=True, pts=pts)
+        prims = [closed([(0, 0), (1.2, 0), (1.2, 0.2), (0, 0.2)], "a"),
+                 closed([(0, 0.2), (0.2, 0.2), (0.2, 1.1), (0, 1.1)], "b"),
+                 self.pane(0, 1.2, 0.1, "ga"), line((0.1, 0.2), (0.1, 1.1), pid="gb")]
+        got = sorted((round(e.angle % 180), round(e.width, 2)) for e in self.windows(prims))
+        assert got == [(0, 1.2), (90, 0.9)]
+
+
+class TestOutlinesThatCollide:
+    def band(self, centre, width, kind, y=0.0):
+        return O.Evidence(id="e%s%s" % (kind, centre), centre=(centre, y), angle=0.0,
+                          width=width, band=0.2, kind=kind, confidence=0.8,
+                          source="band:%s" % kind)
+
+    def test_a_door_and_a_window_that_each_reach_past_the_other_are_two(self):
+        assert not O._same_opening(self.band(0.5, 1.0, "door"), self.band(1.05, 1.0, "window"))
+
+    def test_a_door_drawn_twice_or_glazed_within_its_frame_is_one(self):
+        assert O._same_opening(self.band(0.5, 1.0, "door"), self.band(1.05, 1.0, "door"))
+        assert O._same_opening(self.band(0.5, 1.0, "door"), self.band(0.55, 0.9, "window"))
+
+
+# ---------------------------------------------------------------------------
+# Glazed fronts
+# ---------------------------------------------------------------------------
+
+class TestCoupledRuns:
+    def span(self, x, width, y=0.0, angle=0.0, tag="a"):
+        return ((x, y), angle, width, 0.2, [tag])
+
+    def test_openings_end_to_end_are_offered_as_one_span(self):
+        run = O._coupled_runs([self.span(0.5, 1.0, tag="a"), self.span(1.53, 1.0, tag="b")])
+        assert len(run) == 1
+        (centre, _angle, width, _t, ids) = run[0]
+        assert centre[0] == pytest.approx(1.015) and width == pytest.approx(2.03)
+        assert ids == ["a", "b"]
+
+    @pytest.mark.parametrize("other", [
+        dict(x=1.8, width=1.0), dict(x=1.5, width=1.0, y=0.6),
+        dict(x=1.5, width=1.0, angle=90.0)])
+    def test_openings_a_pier_apart_or_out_of_line_are_not(self, other):
+        assert O._coupled_runs([self.span(0.5, 1.0), self.span(tag="b", **other)]) == []
+
+    def test_a_front_of_door_and_window_across_a_passage(self, tmp_path):
+        s = Sheet(SHELL + [(0, 2.0, 8, 2.2), (0, 4.2, 8, 4.4)])
+        s.rect(4.0, 2.2, 4.2, 3.2, "A-DOOR")
+        s.swing((4.1, 2.2), 90, 180, 1.0, "A-DOOR")
+        s.rect(4.0, 3.2, 4.2, 4.2, "A-GLAZ")
+        s.line((4.1, 3.2), (4.1, 4.2), "A-GLAZ")
+        d = s.read(tmp_path)
+        assert len(found(d, "door", 4.1, 2.7)) == 1
+        assert len(found(d, "window", 4.1, 3.7)) == 1
+
+
+# ---------------------------------------------------------------------------
+# A wall drawn cut, with a line across the cut
+# ---------------------------------------------------------------------------
+
+class TestThresholds:
+    def wall_faces(self, ends=True):
+        rows = [((0, 0.1), (2, 0.1)), ((3, 0.1), (5, 0.1)), ((0, -0.1), (5, -0.1))]
+        if ends:
+            rows += [((2, -0.1), (2, 0.1)), ((3, -0.1), (3, 0.1))]
+        return W.build_faces([line(a, b, C.WALL, "f%d" % i, "A-WALL")
+                              for i, (a, b) in enumerate(rows)])
+
+    def test_a_wall_ended_at_both_jambs_is_open_despite_the_line(self):
+        w = Wall(id="w", start=(0.0, 0.0), end=(5.0, 0.0), thickness=0.2)
+        assert O.wall_gap(w, 2.0, 3.0, self.wall_faces()) is True
+
+    def test_a_recess_in_one_face_is_not_an_opening(self):
+        w = Wall(id="w", start=(0.0, 0.0), end=(5.0, 0.0), thickness=0.2)
+        assert O.wall_gap(w, 2.0, 3.0, self.wall_faces(ends=False)) is False
+
+
+class TestNarrowPairs:
+    def pair(self, gap, role, layer):
+        """A wall cut square through, a frame mark at each side of the cut."""
+        def ln(a, b, tag):
+            return line(a, b, C.WALL, tag, "A-WALL")
+
+        def mark(x, tag):
+            return line(None, None, role, tag, layer, True,
+                        [(x, -0.1), (x + 0.03, -0.1), (x + 0.03, 0.1), (x, 0.1)])
+        prims = [ln((0, y), (2, y), "l%s" % y) for y in (-0.1, 0.1)] + \
+            [ln((2 + gap, y), (4, y), "r%s" % y) for y in (-0.1, 0.1)] + \
+            [ln((x, -0.1), (x, 0.1), "e%s" % x) for x in (2, 2 + gap)] + \
+            [mark(2.0, "m1"), mark(2 + gap - 0.03, "m2")]
+        return O._jamb_evidence(CadDrawing(prims=prims))
+
+    def test_a_cupboard_door_may_be_narrower_than_a_window_may(self):
+        assert len(self.pair(0.48, C.DOOR, "A-DOOR")) == 1
+        assert self.pair(0.48, C.WINDOW, "A-GLAZ") == []      # a mullion
+        assert len(self.pair(0.6, C.WINDOW, "A-GLAZ")) == 1
+
+    def test_nothing_narrower_than_a_door_is_one(self):
+        assert self.pair(0.4, C.DOOR, "A-DOOR") == []
+
+
+# ---------------------------------------------------------------------------
+# Two openings asking for one place
+# ---------------------------------------------------------------------------
+
+class TestSharedPlaces:
+    def symbol(self, x, y, width=0.9, tag="a"):
+        """A door lying along x at ``y``, hinged at its left end."""
+        hinge, shut = (x - width / 2, y), (x + width / 2, y)
+        half = width * math.sqrt(0.5)
+        return O.Evidence(id="e" + tag, centre=(x, y), angle=0.0, width=width, band=0.12,
+                          kind="door", confidence=0.85, source="symbol", source_ids=[tag],
+                          swings=(O.Swing(tag, hinge, shut, (hinge[0] + half, y + half),
+                                          width, 90.0, C.DOOR),))
+
+    def wall(self, name, y):
+        return Wall(id=name, start=(0.0, y), end=(5.0, y), thickness=0.1)
+
+    def test_a_door_through_a_cavity_wall_opens_both_walls(self):
+        ev = [self.symbol(2.0, 0.02, tag="a"), self.symbol(2.0, 0.14, tag="b")]
+        out = O.assign(ev, [self.wall("inner", 0.0), self.wall("outer", 0.24)], CadDrawing())
+        assert sorted(o.wall_id for o in out) == ["inner", "outer"]
+
+    def test_a_door_drawn_twice_in_place_opens_one(self):
+        ev = [self.symbol(2.0, 0.02, tag="a"), self.symbol(2.0, 0.03, tag="b")]
+        out = O.assign(ev, [self.wall("inner", 0.0), self.wall("outer", 0.24)], CadDrawing())
+        assert [o.wall_id for o in out] == ["inner"]
+
+    def test_neighbours_sharing_a_post_are_both_kept(self):
+        ev = [self.symbol(1.0, 0.0, tag="a"), self.symbol(1.82, 0.0, tag="b")]
+        out = O.assign(ev, [self.wall("w", 0.0)], CadDrawing())
+        assert len(out) == 2
+        lo, hi = sorted(out, key=lambda o: o.offset)
+        assert lo.offset + lo.width / 2 <= hi.offset - hi.width / 2 + 1e-6
+
+    def test_one_place_claimed_twice_is_one_door(self):
+        ev = [self.symbol(1.0, 0.0, tag="a"), self.symbol(1.5, 0.0, tag="b")]
+        assert len(O.assign(ev, [self.wall("w", 0.0)], CadDrawing())) == 1
+
+
+class TestDoorsDrawnBesideTheirHole:
+    """The symbol stands off the wall; the hole in the wall is where it goes."""
+
+    def house(self, tmp_path, x0, width=0.9, stand=0.2):
+        s = Sheet(SHELL + [(0, 3.0, 8, 3.2)], holes=[(3.0, 3.0, 3.9, 3.2)])
+        s.swing((x0, 3.2 + stand), 0, 90, width, "A-DOOR")
+        return s.read(tmp_path)
+
+    def test_a_symbol_that_begins_and_ends_with_the_hole_names_it(self, tmp_path):
+        d = self.house(tmp_path, 3.0)
+        doors = found(d, "door", 3.45, 3.1)
+        assert len(doors) == 1 and len(doors[0].leaves) == 1
+        assert doors[0].evidence.startswith("gap") or doors[0].evidence.startswith("wall-gap")
+        assert not found(d, "unknown_opening", 3.45, 3.1)
+
+    @pytest.mark.parametrize("x0,width,stand", [(3.3, 0.9, 0.2), (3.0, 0.7, 0.2), (3.0, 0.9, 1.0)])
+    def test_one_that_does_not_leaves_it_unknown(self, tmp_path, x0, width, stand):
+        d = self.house(tmp_path, x0, width, stand)
+        assert not found(d, "door", 3.45, 3.1, 0.6)
+        assert found(d, "unknown_opening", 3.45, 3.1)
 
 
 # ---------------------------------------------------------------------------

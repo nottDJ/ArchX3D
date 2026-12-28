@@ -383,7 +383,9 @@ def _light_room(
 
         if prior.mounting == "ceiling":
             x, y = positions[min(index, len(positions) - 1)] if positions else centroid
-            z = min(prior.default_height, max(0.5, ceiling - 0.1))
+            x, y = _under_ceiling((x, y), room, space)
+            # Fitting heights are for a 3 m room; a taller one hangs them higher.
+            z = min(prior.default_height + max(0.0, ceiling - 3.0), max(0.5, ceiling - 0.1))
             index += 1
         elif prior.mounting == "wall":
             x, y = _wall_point(space)
@@ -471,9 +473,46 @@ def _space_for(room, graph) -> Optional[place.RoomSpace]:
         ceiling_height=room.ceiling_height or 3.0,
         walls=walls,
         partitions=partitions,
+        keep_clear=[_hull(r) for r in room.keep_clear],
         doors=doors,
         windows=windows,
     )
+
+
+def _hull(ring) -> List[place.Point]:
+    """The box round a stairwell, square to its first side.
+
+    Obstacles are tested as convex shapes, and a stairwell may be stepped.
+    """
+    pts = [(float(p[0]), float(p[1])) for p in ring]
+    d = math.dist(pts[0], pts[1]) or 1.0
+    x, y = (pts[1][0] - pts[0][0]) / d, (pts[1][1] - pts[0][1]) / d
+    us = [p[0] * x + p[1] * y for p in pts]
+    vs = [-p[0] * y + p[1] * x for p in pts]
+    return [(u * x - v * y, u * y + v * x) for u, v in (
+        (min(us), min(vs)), (max(us), min(vs)), (max(us), max(vs)), (min(us), max(vs)))]
+
+
+def _under_ceiling(at: place.Point, room, space: place.RoomSpace) -> place.Point:
+    """``at``, or the nearest place in the room that has a ceiling to hang from."""
+    holes = [_hull(r) for r in room.open_above]
+
+    def free(p: place.Point) -> bool:
+        return not any(place.point_in_polygon(p, h) for h in holes)
+    if free(at):
+        return at
+    x0, y0 = space.bounds_min
+    x1, y1 = space.bounds_max
+    grid = [(x0 + (x1 - x0) * (i + 0.5) / 24, y0 + (y1 - y0) * (j + 0.5) / 24)
+            for i in range(24) for j in range(24)]
+    clear = [p for p in grid if free(p) and place.point_in_polygon(p, space.polygon)]
+    if not clear:
+        return at
+    # Well clear of the edge rather than on it: the middle of what is left.
+    near = min(clear, key=lambda p: math.dist(p, at))
+    around = [p for p in clear if math.dist(p, near) <= 1.5]
+    middle = (sum(p[0] for p in around) / len(around), sum(p[1] for p in around) / len(around))
+    return min(around, key=lambda p: math.dist(p, middle))
 
 
 #: Knee room between a sofa and the table in front of it.

@@ -31,6 +31,13 @@ window. That is exact, it is manifold, and it is fast — a boolean modifier per
 opening on a hundred-wall building is neither reliable nor quick, and it is
 the usual reason a "3D floor plan" ships with doors painted on.
 
+Doors and windows move
+----------------------
+What stands in a hole is worked out in :mod:`blender.openings`: a frame, fixed
+glass, and leaves. Every leaf is an object of its own, shut, with its origin on
+its hinge and custom properties saying which way it goes and how far, so the
+viewer opens a door by turning one node and the .blend by moving one slider.
+
 Buildings and storeys
 ---------------------
 ``building.json`` is a drawing of one or more buildings, each of one or more
@@ -55,6 +62,13 @@ import math
 import os
 from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 
+# In Blender this file is imported with modules/ on the path; from the project
+# it is modules.blender_build. Both of these are free of bpy.
+try:
+    from blender import joints, openings as fills
+except ImportError:  # pragma: no cover - depends on how this was imported
+    from modules.blender import joints, openings as fills
+
 XY = Tuple[float, float]
 
 #: Floors and ceilings are modelled as slabs of this thickness, in metres.
@@ -67,6 +81,11 @@ FLOOR_TOP_Z = 0.0
 #: the piece is a sliver that only adds z-fighting.
 MIN_PIECE = 0.004
 
+#: A wall shorter than this is not built, in metres. The reconstruction leaves
+#: a few 4 mm stubs at corners it had trouble closing, up to 600 mm thick; built,
+#: each is a plate standing out of both faces of the walls it sits between.
+MIN_WALL = 0.02
+
 
 # ---------------------------------------------------------------------------
 # Geometry helpers (no bpy)
@@ -74,42 +93,48 @@ MIN_PIECE = 0.004
 
 def wall_pieces(length: float, height: float,
                 openings: Sequence[Tuple[float, float, float, float]],
+                lo: float = 0.0, hi: Optional[float] = None,
                 ) -> List[Tuple[float, float, float, float]]:
     """Solid parts of one wall elevation, as ``(u0, u1, z0, z1)`` rectangles.
 
-    ``openings`` are ``(u0, u1, sill, head)``. Overlapping openings are merged
-    first, because two overlapping holes are one hole and treating them
-    separately leaves a zero-width pier between them that renders as a crack.
+    ``openings`` are ``(u0, u1, sill, head)``. Where two overlap, the hole is
+    exactly the two together: a door beside a window keeps the wall under the
+    window. A pier between two holes too thin to build is left out, because it
+    renders as a crack.
+
+    ``lo`` and ``hi`` are how far the wall runs, when it goes past its own ends
+    into the junctions there.
     """
-    spans: List[List[float]] = []
-    for u0, u1, sill, head in sorted(openings):
-        u0 = max(0.0, min(length, u0))
-        u1 = max(0.0, min(length, u1))
-        if u1 - u0 < MIN_PIECE:
-            continue
+    hi = length if hi is None else hi
+    holes: List[Tuple[float, float, float, float]] = []
+    for u0, u1, sill, head in openings:
+        u0, u1 = max(lo, min(hi, u0)), max(lo, min(hi, u1))
         sill = max(0.0, sill)
         head = min(height, head if head > sill else height)
-        if head - sill < MIN_PIECE:
-            continue
-        if spans and u0 <= spans[-1][1] + MIN_PIECE:
-            spans[-1][1] = max(spans[-1][1], u1)
-            spans[-1][2] = min(spans[-1][2], sill)
-            spans[-1][3] = max(spans[-1][3], head)
-        else:
-            spans.append([u0, u1, sill, head])
+        if u1 - u0 >= MIN_PIECE and head - sill >= MIN_PIECE:
+            holes.append((u0, u1, sill, head))
 
+    cuts = sorted({lo, hi} | {h[0] for h in holes} | {h[1] for h in holes})
     pieces: List[Tuple[float, float, float, float]] = []
-    cursor = 0.0
-    for u0, u1, sill, head in spans:
-        if u0 - cursor >= MIN_PIECE:
-            pieces.append((cursor, u0, 0.0, height))
-        if sill >= MIN_PIECE:
-            pieces.append((u0, u1, 0.0, sill))          # under a window
-        if height - head >= MIN_PIECE:
-            pieces.append((u0, u1, head, height))       # lintel over the hole
-        cursor = u1
-    if length - cursor >= MIN_PIECE:
-        pieces.append((cursor, length, 0.0, height))
+    open_runs: List[Tuple[float, float, Tuple[Tuple[float, float], ...]]] = []
+    for k, (a, b) in enumerate(zip(cuts, cuts[1:])):
+        here = [h for h in holes if h[0] < b and h[1] > a]
+        if not here and b - a < MIN_PIECE:
+            here = [h for h in holes if h[1] == a or h[0] == b]
+        solid, z = [], 0.0
+        for _u0, _u1, sill, head in sorted(here, key=lambda h: h[2]):
+            if sill - z >= MIN_PIECE:
+                solid.append((z, sill))
+            z = max(z, head)
+        if height - z >= MIN_PIECE:
+            solid.append((z, height))
+        run = (a, b, tuple(solid))
+        if open_runs and open_runs[-1][2] == run[2]:
+            open_runs[-1] = (open_runs[-1][0], b, run[2])
+        else:
+            open_runs.append(run)
+    for a, b, solid in open_runs:
+        pieces += [(a, b, z0, z1) for z0, z1 in solid]
     return pieces
 
 
@@ -135,18 +160,6 @@ def _new_bmesh():
     return bmesh.new()
 
 
-def _add_box(bm, corners: Sequence[Tuple[float, float, float]]) -> None:
-    """Add an axis-consistent box from its eight corners (bottom then top)."""
-    verts = [bm.verts.new(c) for c in corners]
-    faces = ((0, 1, 2, 3), (7, 6, 5, 4), (0, 4, 5, 1),
-             (1, 5, 6, 2), (2, 6, 7, 3), (3, 7, 4, 0))
-    for f in faces:
-        try:
-            bm.faces.new([verts[i] for i in f])
-        except ValueError:
-            pass    # duplicate face where two pieces share a plane
-
-
 def _finish(bm, name: str, material=None, collection=None):
     import bpy
     mesh = bpy.data.meshes.new(name + "Mesh")
@@ -160,8 +173,133 @@ def _finish(bm, name: str, material=None, collection=None):
     return obj
 
 
+def _object(name: str, mesh: "fills.Mesh", materials: Sequence[object],
+            data=None):
+    """An object from plain vertices and faces, or from an existing mesh."""
+    import bpy
+    if data is None:
+        data = _mesh_data(name + "Mesh", mesh, materials)
+    obj = bpy.data.objects.new(name, data)
+    bpy.context.collection.objects.link(obj)
+    return obj
+
+
+def _mesh_data(name: str, mesh: "fills.Mesh", materials: Sequence[object]):
+    import bpy
+    data = bpy.data.meshes.new(name)
+    data.from_pydata(mesh.verts, [], mesh.faces)
+    used = sorted(set(mesh.slots))
+    for slot in used:
+        if slot < len(materials) and materials[slot] is not None:
+            data.materials.append(materials[slot])
+    if len(used) > 1 and len(data.materials) == len(used):
+        data.polygons.foreach_set("material_index", [used.index(s) for s in mesh.slots])
+    data.update()
+    return data
+
+
+class Shell:
+    """One storey's walls worked out in plan: what is solid and what is cut.
+
+    The walls and what stands in their openings are both built from this, so a
+    frame cannot disagree with the hole it is in.
+    """
+
+    def __init__(self, level: dict, height: Optional[float] = None):
+        self.default_height = float(height or level.get("height")
+                                    or level.get("default_wall_height", 2.7))
+        self.walls = [w for w in level.get("walls", []) if _length(w) >= MIN_WALL]
+        self.skipped = len(level.get("walls", [])) - len(self.walls)
+        self.by_id = {w.get("id"): w for w in self.walls}
+        self.openings = [o for o in level.get("openings", [])
+                         if o.get("wall_id") in self.by_id]
+        #: Holes by wall id, exactly as the model gives them.
+        self.holes: Dict[str, List["fills.Hole"]] = {}
+        for o in self.openings:
+            self.holes.setdefault(o["wall_id"], []).append(self.hole(o))
+        self.profiles = joints.end_profiles(
+            self.walls, {k: [(h.u0, h.u1) for h in v] for k, v in self.holes.items()})
+        self.shared = self._shared_holes()
+        self.solids = {w.get("id"): self.place(w, joints.strip(p[0], p[1], -1e9, 1e9))
+                       for w, p in zip(self.walls, self.profiles) if p}
+        self.rooms = level.get("rooms", [])
+
+    def height_of(self, wall: dict) -> float:
+        return float(wall.get("height") or self.default_height)
+
+    def hole(self, opening: dict) -> "fills.Hole":
+        return fills.hole_of(opening, self.height_of(self.by_id[opening["wall_id"]]))
+
+    @staticmethod
+    def place(wall: dict, ring: Sequence[XY]) -> List[XY]:
+        """Points along and across a wall, in plan."""
+        sx, sy = float(wall["start"][0]), float(wall["start"][1])
+        length = _length(wall)
+        dx = (float(wall["end"][0]) - sx) / length
+        dy = (float(wall["end"][1]) - sy) / length
+        return [(sx + dx * u - dy * v, sy + dy * u + dx * v) for u, v in ring]
+
+    def _shared_holes(self) -> Dict[str, List["fills.Hole"]]:
+        """Holes that also have to go through a second wall in the same place.
+
+        A plan with a lining or a cavity can come back as two walls lying over
+        each other, with the opening recorded in one of them. An opening is a
+        way through, so it goes through both; otherwise the other wall bricks
+        up the doorway.
+        """
+        out: Dict[str, List["fills.Hole"]] = {}
+        for wid, holes in self.holes.items():
+            host = self.by_id[wid]
+            hx, hy, hl = float(host["start"][0]), float(host["start"][1]), _length(host)
+            d = ((float(host["end"][0]) - hx) / hl, (float(host["end"][1]) - hy) / hl)
+            half = float(host.get("thickness", 0.15)) / 2.0
+            for w in self.walls:
+                if w is host:
+                    continue
+                sx, sy, length = float(w["start"][0]), float(w["start"][1]), _length(w)
+                e = ((float(w["end"][0]) - sx) / length, (float(w["end"][1]) - sy) / length)
+                if abs(d[0] * e[1] - d[1] * e[0]) > joints.PARALLEL_SIN:
+                    continue
+                reach = half + float(w.get("thickness", 0.15)) / 2.0
+                for h in holes:
+                    ends = []
+                    for u in (h.u0, h.u1):
+                        px, py = hx + d[0] * u - sx, hy + d[1] * u - sy
+                        ends.append((px * e[0] + py * e[1], -px * e[1] + py * e[0]))
+                    if max(abs(v) for _u, v in ends) >= reach - 0.005:
+                        continue
+                    u0, u1 = sorted(u for u, _v in ends)
+                    if min(u1, length) - max(u0, 0.0) > MIN_PIECE:
+                        out.setdefault(w.get("id"), []).append(
+                            fills.Hole(u0, u1, h.z0, h.z1))
+        return out
+
+    def mesh(self) -> "fills.Mesh":
+        """Every wall as solid pieces with its holes left out."""
+        mesh = fills.Mesh()
+        for w, profile in zip(self.walls, self.profiles):
+            if profile is None:
+                continue
+            start, end = profile
+            cut = self.holes.get(w.get("id"), []) + self.shared.get(w.get("id"), [])
+            for u0, u1, z0, z1 in wall_pieces(
+                    _length(w), self.height_of(w), cut,
+                    min(0.0, min(u for _v, u in start)),
+                    max(_length(w), max(u for _v, u in end))):
+                ring = joints.strip(start, end, u0, u1)
+                if ring:
+                    mesh.prism(self.place(w, ring), z0, z1)
+        return mesh
+
+
+def _length(wall: dict) -> float:
+    return math.hypot(float(wall["end"][0]) - float(wall["start"][0]),
+                      float(wall["end"][1]) - float(wall["start"][1]))
+
+
 def build_walls(building: dict, material=None, *,
-                height: Optional[float] = None, name: str = "Walls"):
+                height: Optional[float] = None, name: str = "Walls",
+                shell: Optional[Shell] = None):
     """Build every wall as a solid with its openings cut out.
 
     Walls are welded into one mesh rather than one object each: a residential
@@ -169,83 +307,15 @@ def build_walls(building: dict, material=None, *,
     slots is a heavier glTF and a slower viewer for no benefit. Provenance is
     kept in the IR, which is where a tool should look for it.
     """
-    walls = building.get("walls", [])
-    if not walls:
+    if not building.get("walls"):
         return None
-    default_h = float(height or building.get("height")
-                      or building.get("default_wall_height", 2.7))
-    openings = building.get("openings", [])
-    by_wall: Dict[str, List[dict]] = {}
-    for o in openings:
-        by_wall.setdefault(o.get("wall_id"), []).append(o)
-
-    # Degree of each wall end, so a wall that meets another can be mitred out
-    # to the corner instead of stopping half a thickness short of it.
-    ends: Dict[Tuple[int, int], int] = {}
-
-    def key(p: Sequence[float]) -> Tuple[int, int]:
-        return (int(round(p[0] / 0.02)), int(round(p[1] / 0.02)))
-
-    for w in walls:
-        ends[key(w["start"])] = ends.get(key(w["start"]), 0) + 1
-        ends[key(w["end"])] = ends.get(key(w["end"]), 0) + 1
-
-    bm = _new_bmesh()
-    built = 0
-    holes = 0
-    for w in walls:
-        sx, sy = float(w["start"][0]), float(w["start"][1])
-        ex, ey = float(w["end"][0]), float(w["end"][1])
-        dx, dy = ex - sx, ey - sy
-        length = math.hypot(dx, dy)
-        if length < 1e-6:
-            continue
-        d = (dx / length, dy / length)
-        n = (-d[1], d[0])
-        t = float(w.get("thickness", 0.15))
-        h = float(w.get("height") or default_h)
-
-        spans = []
-        for o in by_wall.get(w["id"], []):
-            half = float(o.get("width", 0.0)) / 2.0
-            off = float(o.get("offset", 0.0))
-            sill = float(o.get("sill_height", 0.0))
-            head = sill + float(o.get("height", 2.0))
-            spans.append((off - half, off + half, sill, min(head, h)))
-        holes += len(spans)
-
-        # Mitre: grow into the junction only where the wall actually meets
-        # something and no opening reaches that end, or the growth would seal
-        # a doorway that sits right at the corner.
-        grow0 = grow1 = 0.0
-        touches_start = any(s[0] <= 0.02 for s in spans)
-        touches_end = any(s[1] >= length - 0.02 for s in spans)
-        if ends.get(key(w["start"]), 0) > 1 and not touches_start:
-            grow0 = t / 2.0
-        if ends.get(key(w["end"]), 0) > 1 and not touches_end:
-            grow1 = t / 2.0
-
-        pieces = wall_pieces(length, h, spans)
-        if not pieces:
-            continue
-        for u0, u1, z0, z1 in pieces:
-            if u0 <= MIN_PIECE:
-                u0 -= grow0
-            if u1 >= length - MIN_PIECE:
-                u1 += grow1
-            corners = []
-            for u, v in ((u0, -t / 2), (u1, -t / 2), (u1, t / 2), (u0, t / 2)):
-                corners.append((sx + d[0] * u + n[0] * v,
-                                sy + d[1] * u + n[1] * v, z0))
-            for u, v in ((u0, -t / 2), (u1, -t / 2), (u1, t / 2), (u0, t / 2)):
-                corners.append((sx + d[0] * u + n[0] * v,
-                                sy + d[1] * u + n[1] * v, z1))
-            _add_box(bm, corners)
-        built += 1
-
-    obj = _finish(bm, name, material)
+    shell = shell or Shell(building, height)
+    obj = _object(name, shell.mesh(), [material])
     print("[OK] Walls: %d built, %d openings cut, %d faces"
-          % (built, holes, len(obj.data.polygons)))
+          % (len(shell.walls), len(shell.openings), len(obj.data.polygons)))
+    if shell.skipped:
+        print("[OK] Walls: %d stub(s) under %d mm long left out"
+              % (shell.skipped, MIN_WALL * 1000))
     return obj
 
 
@@ -300,6 +370,37 @@ def _slab(bm, outer: Sequence[XY], holes: Sequence[Sequence[XY]],
     return True
 
 
+def _pieces(level: dict, cuts: str, room: dict) -> List[tuple]:
+    """A room's slab as (outline, holes) pieces, less any stairwell through it."""
+    left = (level.get(cuts) or {}).get(room.get("id"))
+    if left is None:
+        return [(room.get("polygon") or [], room.get("holes", []))]
+    return [(p["outer"], p["holes"]) for p in left]
+
+
+#: How far a tread is carried down behind the riser below it.
+WAIST = 0.15
+
+
+def build_stairs(level: dict, material=None) -> list:
+    """Every stair climbing from a storey: each tread and landing as a solid."""
+    made = []
+    for stair in level.get("stairs") or []:
+        bm = _new_bmesh()
+        for step in stair["steps"]:
+            top = float(step["top"])
+            bottom = max(FLOOR_TOP_Z, top - float(stair["riser"]) - (
+                0.0 if step.get("landing") else WAIST))
+            _slab(bm, step["polygon"], [], bottom, top)
+        obj = _finish(bm, "Stair.%s" % stair["id"], material)
+        obj["archx3d_part"] = "stair"
+        obj["archx3d_stair_direction"] = stair.get("direction_source", "assumed")
+        made.append(obj)
+    if made:
+        print("[OK] Stairs: %d" % len(made))
+    return made
+
+
 def build_floors(building: dict, material=None, *, name: str = "Floor"):
     """One slab per room, plus the envelope, following the actual outlines.
 
@@ -314,8 +415,14 @@ def build_floors(building: dict, material=None, *, name: str = "Floor"):
         parts = [[(r["polygon"]) for r in building.get("rooms", [])]]
     bm = _new_bmesh()
     made = 0
+    cuts = building.get("floor_cuts") or {}
     for i, ring in enumerate(parts):
         if not ring or len(ring) < 3:
+            continue
+        if "part:%d" % i in cuts:
+            for left in cuts["part:%d" % i]:
+                made += bool(_slab(bm, left["outer"], left["holes"],
+                                   FLOOR_TOP_Z - SLAB_THICKNESS, FLOOR_TOP_Z))
             continue
         holes = building.get("footprint_holes", []) if i == 0 else []
         if _slab(bm, ring, holes, FLOOR_TOP_Z - SLAB_THICKNESS, FLOOR_TOP_Z):
@@ -359,8 +466,8 @@ def build_room_floors(building: dict, materials: Optional[Dict[str, object]] = N
         if len(poly) < 3:
             continue
         bm = _new_bmesh()
-        if not _slab(bm, poly, room.get("holes", []), FLOOR_TOP_Z + 0.001,
-                     FLOOR_TOP_Z + 0.004):
+        if not [1 for outer, holes in _pieces(building, "floor_cuts", room)
+                if _slab(bm, outer, holes, FLOOR_TOP_Z + 0.001, FLOOR_TOP_Z + 0.004)]:
             bm.free()
             continue
         mat = room_floor_material(room, materials, fallback)
@@ -374,12 +481,34 @@ def build_room_floors(building: dict, materials: Optional[Dict[str, object]] = N
     return made
 
 
+def storey_height(level: dict, configured: Optional[float]) -> Optional[float]:
+    """The height to build a storey at, ceiling and lamps included.
+
+    A storey whose floor levels are written on the drawing keeps the height
+    they give, which its walls then carry. ``configured`` is for the others.
+    """
+    if level.get("height") and any(w.get("height") for w in level.get("walls", [])):
+        return float(level["height"])
+    return configured
+
+
+#: How far below the floor above a ceiling's underside is: that floor's slab and
+#: a finish. ``recon.compat`` gives rooms their clear height with the same figure.
+CEILING_DROP = SLAB_THICKNESS + 0.01
+
+
 def build_ceilings(building: dict, material=None, *,
-                   height: Optional[float] = None, name: str = "Ceiling"):
+                   height: Optional[float] = None, name: str = "Ceiling",
+                   under_floor: bool = False):
     """A ceiling over every interior room. Porches and decks get none.
 
     Roofing a covered deck at storey height would seal the model's daylight
     out and misrepresent the building; an exterior room is exterior.
+
+    ``under_floor`` is for a storey with another on top. ``height`` is then the
+    surface people upstairs walk on, so the ceiling closes the underside of that
+    floor's slab. Laid on top of it, as it once was, it raised every upper floor
+    by its own thickness and buried the foot of every door there.
     """
     z = float(height or building.get("height")
               or building.get("default_wall_height", 2.7))
@@ -391,8 +520,10 @@ def build_ceilings(building: dict, material=None, *,
         poly = room.get("polygon") or []
         if len(poly) < 3:
             continue
-        if _slab(bm, poly, room.get("holes", []), z, z + SLAB_THICKNESS / 2.0):
-            made += 1
+        for outer, holes in _pieces(building, "ceiling_cuts", room):
+            made += bool(_slab(bm, outer, holes, z - CEILING_DROP, z - 0.002)
+                         if under_floor else
+                         _slab(bm, outer, holes, z, z + SLAB_THICKNESS / 2.0))
     if not made:
         bm.free()
         return None
@@ -418,68 +549,180 @@ def opening_fill(opening: dict) -> Optional[str]:
     return None
 
 
-def build_opening_frames(building: dict, materials: Optional[Dict[str, object]] = None,
-                         suffix: str = ""):
-    """Glass in the windows and a slab in each door reveal.
-
-    These sit *inside* the holes the walls already have, which is the whole
-    difference from the old behaviour: the wall was solid and a door mesh was
-    parked in front of it, so every room was sealed.
-    """
-    glass = (materials or {}).get("glass")
-    leaf = (materials or {}).get("door")
-    by_id = {w["id"]: w for w in building.get("walls", [])}
-    bm_glass = _new_bmesh()
-    bm_leaf = _new_bmesh()
-    n_glass = n_leaf = 0
-    for o in building.get("openings", []):
-        w = by_id.get(o.get("wall_id"))
-        if w is None:
-            continue
-        sx, sy = float(w["start"][0]), float(w["start"][1])
-        ex, ey = float(w["end"][0]), float(w["end"][1])
-        length = math.hypot(ex - sx, ey - sy)
-        if length < 1e-6:
-            continue
-        d = ((ex - sx) / length, (ey - sy) / length)
-        n = (-d[1], d[0])
-        off = float(o.get("offset", 0.0))
-        half = float(o.get("width", 0.0)) / 2.0
-        sill = float(o.get("sill_height", 0.0))
-        head = sill + float(o.get("height", 2.0))
-        fill = opening_fill(o)
-        if fill == "glass":
-            depth = 0.01
-            bm, count = bm_glass, "glass"
-        elif fill == "leaf":
-            depth = float(o.get("thickness", 0.1)) * 0.35
-            bm, count = bm_leaf, "leaf"
-        else:
+def plan_openings(shell: Shell) -> List[Tuple[dict, "fills.Fill"]]:
+    """What stands in each confirmed opening of a storey, and how it moves."""
+    around = fills.Surroundings(shell.rooms, shell.solids, {
+        wid: [shell.place(shell.by_id[wid], ((h.u0, -9.0), (h.u1, -9.0),
+                                             (h.u1, 9.0), (h.u0, 9.0))) for h in holes]
+        for wid, holes in shell.shared.items()})
+    around.count_doors((shell.by_id[o["wall_id"]], shell.hole(o)) for o in shell.openings
+                       if opening_fill(o) == "leaf")
+    out = []
+    for o in shell.openings:
+        if opening_fill(o) is None:
             continue        # a hole and nothing else
-        corners = []
-        for u, v in ((off - half, -depth), (off + half, -depth),
-                     (off + half, depth), (off - half, depth)):
-            corners.append((sx + d[0] * u + n[0] * v, sy + d[1] * u + n[1] * v, sill))
-        for u, v in ((off - half, -depth), (off + half, -depth),
-                     (off + half, depth), (off - half, depth)):
-            corners.append((sx + d[0] * u + n[0] * v, sy + d[1] * u + n[1] * v, head))
-        _add_box(bm, corners)
-        if count == "glass":
-            n_glass += 1
-        else:
-            n_leaf += 1
+        wall = shell.by_id[o["wall_id"]]
+        out.append((o, fills.plan(o, wall, shell.hole(o), around)))
+    return out
 
+
+def leaf_pose(wall: dict, leaf: "fills.Leaf") -> Tuple[Tuple[float, float, float], float]:
+    """Where a shut leaf's hinge is on the plan, and which way it lies (radians)."""
+    (x, y), = Shell.place(wall, [(leaf.u, leaf.v)])
+    dx = (float(wall["end"][0]) - float(wall["start"][0])) * leaf.toward
+    dy = (float(wall["end"][1]) - float(wall["start"][1])) * leaf.toward
+    return (x, y, leaf.z), math.atan2(dy, dx)
+
+
+#: The property that says how far each kind of leaf goes, in degrees or metres.
+AMOUNT = {fills.SWING: "archx3d_open_angle", fills.SLIDE: "archx3d_slide_m",
+          fills.OVERHEAD: "archx3d_lift_m"}
+
+#: An overhead leaf also turns, in signed degrees about its local +X.
+TILT = "archx3d_tilt_deg"
+
+
+def build_opening_frames(building: dict, materials: Optional[Dict[str, object]] = None,
+                         suffix: str = "", *, height: Optional[float] = None,
+                         shell: Optional[Shell] = None,
+                         names: Optional[Dict[int, str]] = None,
+                         shared: Optional[dict] = None):
+    """Frames, glass, and a separate object for every leaf that moves.
+
+    All of it sits *inside* the holes the walls already have. Frames and fixed
+    glass are one mesh each for the storey, since nothing about them is ever
+    addressed singly. A leaf is an object of its own with its origin on its
+    hinge, shut, so that turning it about its own axis opens it; leaves of the
+    same size are the same mesh.
+
+    ``names`` gives the label an opening's leaves are named by, when its id is
+    not enough; ``shared`` carries meshes from storey to storey.
+    """
+    materials = materials or {}
+    frame_mat = materials.get("frame") or materials.get("door")
+    slots = {"door": [materials.get("door"), materials.get("glass")],
+             "panel": [materials.get("door"), materials.get("glass")],
+             "sash": [frame_mat, materials.get("glass")]}
+    shell = shell or Shell(building, height)
+    shared = {} if shared is None else shared
+    frames, glazing = fills.Mesh(), fills.Mesh()
     made = []
-    if n_glass:
-        made.append(_finish(bm_glass, "Glazing" + suffix, glass))
-    else:
-        bm_glass.free()
-    if n_leaf:
-        made.append(_finish(bm_leaf, "DoorLeaves" + suffix, leaf))
-    else:
-        bm_leaf.free()
-    print("[OK] Openings: %d glazed, %d leaves" % (n_glass, n_leaf))
+    drawn = 0
+    for o, fill in plan_openings(shell):
+        wall = shell.by_id[o["wall_id"]]
+        for mesh, boxes in ((frames, fill.frame), (glazing, fill.glass)):
+            for u0, u1, v0, v1, z0, z1, hidden in boxes:
+                if min(u1 - u0, v1 - v0, z1 - z0) > 1e-5:
+                    mesh.prism(shell.place(wall, ((u0, v0), (u1, v0), (u1, v1), (u0, v1))),
+                               z0, z1, hidden=hidden)
+        label = (names or {}).get(id(o), str(o.get("id", "")))
+        for n, leaf in enumerate(fill.leaves):
+            key = fills.mesh_key(leaf) + (leaf.motion == fills.SLIDE,)
+            if key not in shared:
+                shared[key] = _mesh_data("%sMesh" % leaf.style.title(),
+                                         fills.leaf_mesh(leaf), slots[leaf.style])
+            obj = _object("%s.%s.%d" % ("Window" if leaf.part == "window_sash" else "Door",
+                                        label, n), None, (), shared[key])
+            obj.location, turn = leaf_pose(wall, leaf)
+            obj.rotation_euler = (0.0, 0.0, turn)
+            obj["archx3d_part"] = leaf.part
+            obj["archx3d_opening"] = str(o.get("id", ""))
+            obj["archx3d_motion"] = leaf.motion
+            obj["archx3d_motion_source"] = leaf.source
+            obj[AMOUNT[leaf.motion]] = (float(leaf.side) * leaf.amount
+                                        if leaf.motion == fills.SWING else float(leaf.amount))
+            if leaf.motion == fills.OVERHEAD:
+                obj[TILT] = fills.tilt_of(leaf)
+            drawn += leaf.source == fills.DRAWN
+            made.append(obj)
+    leaves = len(made)
+    if glazing.faces:
+        made.append(_object("Glazing" + suffix, glazing, [materials.get("glass")]))
+    if frames.faces:
+        made.append(_object("OpeningFrames" + suffix, frames, [frame_mat]))
+    print("[OK] Openings: %d moving leaves (%d as drawn, %d assumed)"
+          % (leaves, drawn, leaves - drawn))
     return made
+
+
+def leaf_names(model: dict) -> Dict[int, str]:
+    """What to call each opening's leaves, by the identity of its record.
+
+    Its own id, unless another storey or building uses the same one.
+    """
+    seen: Dict[str, int] = {}
+    for _b, level in iter_levels(model):
+        for o in level.get("openings", []):
+            seen[str(o.get("id", ""))] = seen.get(str(o.get("id", "")), 0) + 1
+    out: Dict[int, str] = {}
+    used: Dict[str, int] = {}
+    for b, level in iter_levels(model):
+        for o in level.get("openings", []):
+            label = str(o.get("id", ""))
+            if seen[label] > 1:
+                where = str(level.get("id") or "")
+                if not where.startswith(str(b.get("id", ""))):
+                    where = "%s.%s" % (b.get("id", ""), where)
+                label = "%s.%s" % (where, label)
+                used[label] = used.get(label, 0) + 1
+                if used[label] > 1:
+                    label = "%s~%d" % (label, used[label])
+            out[id(o)] = label
+    return out
+
+
+#: The property on a leaf that opens it, in the saved .blend.
+OPEN = "open"
+
+
+def add_open_controls(objects: Optional[Iterable[object]] = None) -> int:
+    """Give every leaf an ``open`` slider, 0 shut to 1 open, in the .blend.
+
+    A driver turns the slider into movement. Blender runs no scripts from a file
+    it has not been told to trust, drivers included, unless the expression is
+    arithmetic simple enough for it to work out without Python. These are.
+
+    The movement goes on the *delta* transform, so the leaf's own location and
+    rotation stay what the model says and the door can still be moved by hand.
+    The tilt of an overhead door is the exception: it has to come before the
+    leaf's rotation in plan, and a delta comes after, so it drives the leaf's own
+    X rotation, which nothing else uses.
+
+    Called after the GLB is written: the file for the viewer carries no trace of
+    these, and there is nothing for the exporter to bake.
+    """
+    import bpy
+    count = 0
+    for obj in list(objects if objects is not None else bpy.data.objects):
+        motion = obj.get("archx3d_motion")
+        if motion not in AMOUNT or AMOUNT[motion] not in obj:
+            continue
+        obj[OPEN] = 0.0
+        obj.id_properties_ui(OPEN).update(
+            min=0.0, max=1.0, soft_min=0.0, soft_max=1.0, step=0.05, precision=2,
+            description="0 is shut, 1 is open")
+        amount = float(obj[AMOUNT[motion]])
+        turn = obj.rotation_euler[2]
+        if motion == fills.SWING:
+            channels = [("delta_rotation_euler", 2, "open * %.9f" % math.radians(amount))]
+        elif motion == fills.SLIDE:
+            channels = [("delta_location", 0, "open * %.9f" % (amount * math.cos(turn))),
+                        ("delta_location", 1, "open * %.9f" % (amount * math.sin(turn)))]
+        else:
+            tilt = math.radians(float(obj.get(TILT, 0.0)))
+            channels = [("rotation_euler", 0, "open * %.9f" % tilt),
+                        ("delta_location", 2,
+                         "%.9f * (1 - cos(open * %.9f))" % (amount, abs(tilt)))]
+        for path, index, expression in channels:
+            driver = obj.driver_add(path, index).driver
+            driver.type = "SCRIPTED"
+            var = driver.variables.new()
+            var.name = "open"
+            var.targets[0].id = obj
+            var.targets[0].data_path = '["%s"]' % OPEN
+            driver.expression = expression
+        count += 1
+    return count
 
 
 # ---------------------------------------------------------------------------
@@ -574,15 +817,23 @@ def build(model: dict, materials: Optional[Dict[str, object]] = None, *,
     materials = materials or {}
     storeys = list(iter_levels(model))
     single = len(storeys) == 1
+    configured = wall_height
+    # Storeys with another of the same building standing on them.
+    below = {l.get("id") for b in {id(b): b for b, _l in storeys}.values()
+             for l in sorted(b.get("levels", []), key=lambda l: l.get("index", 0))[:-1]}
     objects: Dict[str, object] = {}
     counts = {"walls": 0, "rooms": 0, "openings": 0}
+    names = leaf_names(model)
+    meshes: dict = {}
     for b, level in storeys:
         # One storey keeps the historical object names, so a single-plan model
         # exports exactly as it always did.
         tag = "" if single else ".%s" % level.get("id", "l")
         made: Dict[str, object] = {}
+        wall_height = storey_height(level, configured)
+        shell = Shell(level, wall_height)
         made["walls"] = build_walls(level, materials.get("wall"),
-                                    height=wall_height, name="Walls" + tag)
+                                    name="Walls" + tag, shell=shell)
         if generate_floor:
             made["floor"] = build_floors(level, materials.get("floor"),
                                          name="Floor" + tag)
@@ -590,14 +841,20 @@ def build(model: dict, materials: Optional[Dict[str, object]] = None, *,
                 level, materials.get("rooms") if isinstance(
                     materials.get("rooms"), dict) else None,
                 fallback=materials.get("floor"))
+        made["stairs"] = build_stairs(level, materials.get("floor"))
         if generate_ceiling:
             made["ceiling"] = build_ceilings(level, materials.get("ceiling"),
-                                             height=wall_height, name="Ceiling" + tag)
-        made["openings"] = build_opening_frames(level, materials, suffix=tag)
+                                             height=wall_height, name="Ceiling" + tag,
+                                             under_floor=level.get("id") in below)
+        made["openings"] = build_opening_frames(level, materials, suffix=tag,
+                                                shell=shell, names=names,
+                                                shared=meshes)
 
         dx, dy, z = level_transform(level)
         kinds = {"walls": "wall", "floor": "floor", "room_floors": "floor",
-                 "ceiling": "roof", "openings": "opening"}
+                 "ceiling": "roof", "openings": "opening",
+                 # Something to stand on, and never hidden with the roof.
+                 "stairs": "floor"}
         for key, obj in made.items():
             for o in (obj if isinstance(obj, list) else [obj]):
                 if o is None:

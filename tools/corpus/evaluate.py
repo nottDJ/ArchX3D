@@ -9,6 +9,12 @@ category and by drafting convention.
 Usage::
 
     python tools/corpus/evaluate.py [--json results.json] [--markdown report.md]
+
+Two families of figures come out. The first compares the model with a truth
+document and says whether the building was *found*. The second, "exactness",
+compares the model with the lines in the DXF itself and says whether what was
+found stands *where it is drawn*, in millimetres; see
+:mod:`modules.recon.exactness` for what each one measures.
 """
 
 from __future__ import annotations
@@ -25,6 +31,8 @@ from typing import Dict, List, Optional
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, ROOT)
 
+from modules.recon import exactness  # noqa: E402
+from modules.recon import read as cad_read  # noqa: E402
 from modules.recon.ir import ReconstructionError  # noqa: E402
 from modules.recon.metrics import evaluate, load_truth  # noqa: E402
 from modules.recon.pipeline import reconstruct  # noqa: E402
@@ -46,7 +54,7 @@ def files() -> List[tuple]:
     return out
 
 
-def run_one(path: str, category: Optional[str]) -> dict:
+def run_one(path: str, category: Optional[str], *, exact: bool = False) -> dict:
     truth = load_truth(path)
     src = truth.get("source") or {}
     row = {
@@ -68,6 +76,11 @@ def run_one(path: str, category: Optional[str]) -> dict:
     row["status"] = d.validation.get("status")
     row["confidence"] = (d.validation.get("quality") or {}).get("confidence")
     row["metrics"] = evaluate(d, truth)
+    if exact:
+        row["exactness"] = exactness.measure(d, cad_read.read(path), truth)
+        # Every sample, so that groups are distributions of samples and not
+        # averages of medians. Dropped before anything is written.
+        row["_samples"] = row["exactness"].pop("_raw")
     return row
 
 
@@ -147,7 +160,59 @@ def aggregate(rows: List[dict]) -> dict:
     }
 
 
-def markdown(rows: List[dict], groups: Dict[str, dict]) -> str:
+#: Exactness figures in the report, in reading order.
+EXACT = [
+    ("wall_face_mm", "wall face position, mm"),
+    ("wall_thickness_mm", "wall thickness, mm"),
+    ("opening_end_mm", "opening end against its drawn jamb, mm"),
+    ("opening_width_mm", "opening width, mm"),
+    ("opening_truth_position_mm", "opening position against truth, mm"),
+    ("opening_truth_width_mm", "opening width against truth, mm"),
+    ("room_edge_mm", "room edge, mm"),
+    ("extent_mm", "overall extent of a storey, mm"),
+    ("storey_placement_mm", "storey over storey, mm"),
+    ("room_area_against_source_pct", "room area against the source's figure, %"),
+    ("room_area_against_outline_pct", "room area against the source's outline, %"),
+]
+
+
+def pooled(rows: List[dict]) -> Dict[str, dict]:
+    """Exactness over a group: the distribution of every sample in it."""
+    out: Dict[str, dict] = {}
+    for key, _title in EXACT:
+        values = [v for r in rows for v in (r.get("_samples") or {}).get(key, ())]
+        got = exactness.distribution(values, 100.0 if key.endswith("_pct") else 1000.0)
+        if got:
+            out[key] = got
+    shares = [r["exactness"]["unsupported_share"] for r in rows
+              if (r.get("exactness") or {}).get("unsupported_share") is not None]
+    if shares:
+        out["unsupported_share"] = _mean(shares)
+    return out
+
+
+def exact_markdown(exact: Dict[str, dict]) -> List[str]:
+    lines = ["", "## Exactness: the model against the lines in the drawing", "",
+             "`wall_position_error_m` above is kept for comparison with earlier "
+             "reports. It is not how far walls are from where they were drawn: it "
+             "samples each wall's centreline, which runs through every doorway, "
+             "and measures the distance to a solid that has no wall there. The "
+             "figures below compare the model with the drawn lines themselves: "
+             "median / 95th percentile / worst.", "",
+             "| group | " + " | ".join(t for _k, t in EXACT) + " |",
+             "|" + "---|" * (len(EXACT) + 1)]
+    for name, got in exact.items():
+        cells = []
+        for key, _title in EXACT:
+            v = got.get(key)
+            cells.append("%.3g / %.3g / %.4g" % (v["median"], v["p95"], v["max"])
+                         if v else "-")
+        lines.append("| %s | %s |" % (name, " | ".join(cells)))
+    return lines
+
+
+def markdown(rows: List[dict], groups: Dict[str, dict],
+             exact: Optional[Dict[str, dict]] = None) -> str:
     cols = ["drawings", "statuses", "door_precision", "door_recall", "window_precision",
             "window_recall", "room_recall", "room_count_accuracy", "room_area_error_median",
             "footprint_iou_median", "wall_position_error_m", "wall_recall",
@@ -165,6 +230,8 @@ def markdown(rows: List[dict], groups: Dict[str, dict]) -> str:
             v = agg.get(c)
             cells.append(json.dumps(v).replace("|", "/") if isinstance(v, dict) else str(v))
         lines.append("| %s | %s |" % (name, " | ".join(cells)))
+    if exact:
+        lines += exact_markdown(exact)
     lines += ["", "## Per drawing", "",
               "| file | status | doors tp/truth/reported | windows tp/truth/reported | rooms matched/truth | footprint IoU | wall pos err m | unit ok | s |",
               "|---|---|---|---|---|---|---|---|---|"]
@@ -192,7 +259,7 @@ def main() -> int:
     ap.add_argument("--markdown", default=os.path.join(ROOT, "docs", "CORPUS_REPORT.md"))
     ap.add_argument("--quiet", action="store_true")
     args = ap.parse_args()
-    rows = [run_one(p, c) for p, c in files()]
+    rows = [run_one(p, c, exact=True) for p, c in files()]
     groups: Dict[str, dict] = {"ALL": aggregate(rows)}
     for key in sorted({r["category"] for r in rows}):
         groups["category:" + key] = aggregate([r for r in rows if r["category"] == key])
@@ -202,10 +269,15 @@ def main() -> int:
         groups["dataset:" + key] = aggregate([r for r in rows if r["dataset"] == key])
     for key in sorted({t for r in rows for t in r.get("tags", [])}):
         groups["tag:" + key] = aggregate([r for r in rows if key in r.get("tags", [])])
+    exact = {"ALL": pooled(rows)}
+    for key in sorted({r["dataset"] for r in rows}):
+        exact["dataset:" + key] = pooled([r for r in rows if r["dataset"] == key])
+    for r in rows:
+        r.pop("_samples", None)
     with open(args.json, "w", encoding="utf-8") as fh:
-        json.dump({"groups": groups, "rows": rows}, fh, indent=1)
+        json.dump({"groups": groups, "exactness": exact, "rows": rows}, fh, indent=1)
     with open(args.markdown, "w", encoding="utf-8") as fh:
-        fh.write(markdown(rows, groups))
+        fh.write(markdown(rows, groups, exact))
     if not args.quiet:
         for name, agg in groups.items():
             print(name, json.dumps({k: v for k, v in agg.items()}))

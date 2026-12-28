@@ -24,7 +24,7 @@
 
 import { Grid } from "@react-three/drei";
 import { useFrame, useThree } from "@react-three/fiber";
-import { useEffect, useMemo } from "react";
+import { useEffect, useMemo, useState } from "react";
 import * as THREE from "three";
 
 import { CameraController, type ViewerCommands } from "./CameraController";
@@ -32,14 +32,17 @@ import { useCollider } from "./CollisionManager";
 import { Lighting } from "./Lighting";
 import { LightRig, type FileSun } from "./LightRig";
 import { Model } from "./Model";
+import { OpeningManager, type Aim } from "./OpeningManager";
 import { RoofManager } from "./RoofManager";
 import { VisibilityManager, roofVisibleInMode } from "./VisibilityManager";
-import { useModelIndex, type ModelIndex } from "@/hooks/useRoofDetection";
+import { useModelIndex, type ModelIndex, type MovingParts } from "@/hooks/useRoofDetection";
 import { Backdrop } from "./Backdrop";
 import type { Box } from "@/lib/viewer/bounds";
 import { boxCenter, boxRadius } from "@/lib/viewer/bounds";
+import { isVisibleInMode } from "@/lib/viewer/classify";
+import type { Opening } from "@/lib/viewer/openings";
 import type { QualityPlan } from "@/lib/viewer/quality";
-import type { RoomInfo, ViewerSettings } from "@/types/viewer";
+import { VIEW_MODES, type RoomInfo, type ViewerSettings } from "@/types/viewer";
 
 /**
  * Lamps rendered at once. Every one is evaluated for every pixel, so this is
@@ -52,6 +55,8 @@ export const LAMP_BUDGET_REDUCED = 6;
 
 export interface SceneProps {
   readonly scene: THREE.Group | null;
+  /** The model's doors and windows that move. */
+  readonly parts: MovingParts | null;
   readonly settings: ViewerSettings;
   /**
    * Effective render quality for this model, from `lib/viewer/quality.ts`.
@@ -67,6 +72,12 @@ export interface SceneProps {
   readonly onIndexed?: (index: ModelIndex | null) => void;
   readonly onLockChange?: (locked: boolean) => void;
   readonly onRoomChange?: (roomId: string | null) => void;
+  /** Whether walk mode has the pointer. */
+  readonly pointerLocked: boolean;
+  /** The door or window a walker is looking at, or `null`. */
+  readonly onAim?: (aim: Aim | null) => void;
+  /** One was opened or closed by pointing at it. */
+  readonly onToggled?: (opening: Opening) => void;
   readonly onFps?: (fps: number) => void;
   /** Camera position in plan metres and heading in radians, for the minimap. */
   readonly onPose?: (position: readonly [number, number], heading: number) => void;
@@ -78,6 +89,7 @@ export interface SceneProps {
 
 export function Scene({
   scene,
+  parts,
   settings,
   quality,
   rooms,
@@ -87,14 +99,18 @@ export function Scene({
   onIndexed,
   onLockChange,
   onRoomChange,
+  pointerLocked,
+  onAim,
+  onToggled,
   onFps,
   onPose,
   builtLampScale,
   onLightInventory,
 }: SceneProps) {
-  const index = useModelIndex(scene);
+  const index = useModelIndex(scene, parts);
   const collider = useCollider(settings.collisionEnabled ? index : null);
   const invalidate = useThree((state) => state.invalidate);
+  const [flying, setFlying] = useState(false);
 
   useEffect(() => {
     onIndexed?.(index);
@@ -114,6 +130,7 @@ export function Scene({
 
   const bounds: Box | null = index?.bounds ?? null;
   const roofVisible = roofVisibleInMode(settings.viewMode, settings.showRoof);
+  const shows = (VIEW_MODES.find((mode) => mode.id === settings.viewMode) ?? VIEW_MODES[0]).shows;
 
   return (
     <>
@@ -155,6 +172,22 @@ export function Scene({
       />
       <RoofManager index={index} visible={roofVisible} />
 
+      {/* Before the camera: a door decides whether it is solid, then the
+          walker moves against it. */}
+      {index?.openings && (
+        <OpeningManager
+          index={index}
+          openings={index.openings}
+          mode={settings.cameraMode}
+          locked={pointerLocked}
+          collider={collider}
+          flying={flying}
+          shown={isVisibleInMode("opening", shows, false)}
+          onAim={onAim}
+          onToggled={onToggled}
+        />
+      )}
+
       <CameraController
         mode={settings.cameraMode}
         bounds={bounds}
@@ -166,6 +199,7 @@ export function Scene({
         commandsRef={commandsRef}
         onLockChange={onLockChange}
         onRoomChange={onRoomChange}
+        onFlyingChange={setFlying}
       />
 
       {onFps && <FpsProbe onFps={onFps} />}

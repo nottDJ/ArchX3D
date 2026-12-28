@@ -33,12 +33,10 @@ import { useFrame, useThree } from "@react-three/fiber";
 import { useEffect, useMemo, useRef } from "react";
 import * as THREE from "three";
 
+import { INACTIVE_LAYER } from "@/lib/viewer/layers";
 import { kelvinToRgb, nearestIndices } from "@/lib/viewer/lighting";
 import { LAMP_WHITE_BALANCE, lampExposure } from "@/lib/viewer/lights";
 import type { ViewerSettings } from "@/types/viewer";
-
-/** A layer no camera renders. Lights on it contribute nothing and cost nothing. */
-const INACTIVE_LAYER = 31;
 
 /** How often the nearest lamps are re-chosen while the camera moves. */
 const RESELECT_SECONDS = 0.2;

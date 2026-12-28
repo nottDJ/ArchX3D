@@ -118,6 +118,10 @@ Two ways to look at a model, switched from the toolbar or the keyboard.
 | **W A S D** | Move |
 | **Shift** | Run |
 | Mouse | Look |
+| **E** or click | Open or close the door or window you are looking at, within about 2 m |
+
+A closed door is solid, so open it to go through. An open door never blocks
+you, and one you close while standing in the doorway waits until you step away.
 
 You start inside the largest ground-floor room. You can walk out of the
 building: there is ground outside.
@@ -129,6 +133,7 @@ building: there is ground outside.
 | Drag | Rotate |
 | Scroll | Zoom |
 | Right-drag | Pan |
+| Click a door or window | Open or close it |
 | **H** | Fit the building in view |
 
 **Everywhere**
@@ -139,10 +144,19 @@ building: there is ground outside.
 | **R** | Show or hide the roof and ceilings |
 | **V** | Cycle view modes (full, interior, furniture only, …) |
 | **M** | Room list — click a room to go there |
+| **D** | Doors and windows list — open or close each one, or all of them at once |
 | **L** | Lighting: presets (daylight, golden hour, night, …), sun, sky, lamps, exposure |
 | **S** | Settings: walking speed, eye height, shadows, minimap |
 | **P** | Save a screenshot |
 | **Enter** | Full screen |
+
+In walk mode, **W**, **S** and **D** move you while the view has the mouse;
+press **Esc** first to use them as shortcuts.
+
+Doors and windows open in models generated from this version on. In an older
+model they stay as they were and the **D** list is unavailable: generate the
+model again to have them move. Where the drawing does not show which way one
+opens, ArchX3D chooses, and the list says "opening side assumed".
 
 "As built" in the lighting panel is the lighting the model was generated
 with. Changing lighting in the viewer does not change the saved model.
@@ -245,8 +259,15 @@ large models switch to reduced quality automatically and say so.
 - **DXF in, one building's plans per project.** DWG needs a converter on your
   computer. Scanned or PDF plans are not supported.
 - **Storey heights are estimated** (3 m per storey) unless the drawing states
-  levels. Change it with the wall-height option.
-- **Roofs are flat slabs**; stairs are not modelled as geometry.
+  levels, or writes the riser beside a stair (`Riser - 0.125m`). The review
+  says when a height was assumed; change it with the storey height setting.
+- **How floors stack** is read from the drawing's titles. Where it does not say,
+  the review asks: put the plans in order under **Floors**. Changing the order
+  reads the drawing again.
+- **Roofs are flat slabs.**
+- **Stairs** are built when straight or turning once on a half landing, and only
+  to a floor above. Others are left out. Which flight is climbed first is
+  assumed unless one is marked `UP`.
 - **Furniture is schematic** — simple shapes of the right size in sensible
   places, not a library of detailed models. Rooms without a name on the
   drawing are typed by their size and contents, which can be wrong; retype

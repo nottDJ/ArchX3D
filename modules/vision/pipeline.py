@@ -331,6 +331,12 @@ def analyse(
 # ---------------------------------------------------------------------------
 
 
+def _frame_of(region, walls, config: PipelineConfig):
+    """A room's own frame, at the height of the storey it is on."""
+    return grounding.frame_from_region(
+        region, walls, region.ceiling_height or config.wall_height)
+
+
 def _segment(geometry, config: PipelineConfig, log):
     """The plan's rooms: the reconstruction's own, or — for a legacy geometry
     file with no architectural model behind it — segmented from the walls."""
@@ -837,7 +843,7 @@ class _RoomSolution:
 def _solve_room(group, walls, config: PipelineConfig, log) -> "_RoomSolution":
     """Fuse, ground and relate one room's imagery inside its own frame."""
     region = group.region
-    room_frame = grounding.frame_from_region(region, walls, config.wall_height)
+    room_frame = _frame_of(region, walls, config)
 
     room_record = Room(
         id=region.id,
@@ -846,7 +852,9 @@ def _solve_room(group, walls, config: PipelineConfig, log) -> "_RoomSolution":
         polygon=list(region.polygon),
         bounds_min=region.bounds_min,
         bounds_max=region.bounds_max,
-        ceiling_height=config.wall_height,
+        ceiling_height=region.ceiling_height or config.wall_height,
+        keep_clear=list(region.keep_clear),
+        open_above=list(region.open_above),
         confidence=group.room_type_confidence,
         area=region.area,
         connected_to=list(region.connected_to),
@@ -1257,7 +1265,7 @@ def _validate_per_room(graph: SceneGraph, regions, walls, config, log):
         if not room_objects and not room_lights:
             continue
 
-        frame = grounding.frame_from_region(region, walls, config.wall_height)
+        frame = _frame_of(region, walls, config)
         scoped = SceneGraph(
             rooms=[graph.room_by_id(region.id) or Room(id=region.id)],
             walls=frame.walls,
@@ -1368,7 +1376,9 @@ def _empty_graph(regions, walls, config, errors, elapsed, cad_results=None) -> S
     for region in regions:
         room = Room(
             id=region.id, polygon=list(region.polygon), bounds_min=region.bounds_min,
-            bounds_max=region.bounds_max, ceiling_height=config.wall_height,
+            bounds_max=region.bounds_max,
+            ceiling_height=region.ceiling_height or config.wall_height,
+            keep_clear=list(region.keep_clear), open_above=list(region.open_above),
             area=region.area, connected_to=list(region.connected_to),
             wall_ids=list(region.wall_ids),
         )

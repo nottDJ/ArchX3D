@@ -46,6 +46,11 @@ from . import classify as C
 from .ir import Opening, Wall
 from .read import Arc, CadDrawing, Prim
 
+try:        # imported as ``recon`` by the pipeline, ``modules.recon`` elsewhere
+    from cad.blocks import door_operation
+except ImportError:
+    from modules.cad.blocks import door_operation
+
 XY = Tuple[float, float]
 
 #: An opening is at least this wide and at most this wide, in metres. The top
@@ -92,6 +97,32 @@ GARAGE_MIN_WIDTH = 2.6
 # Evidence
 # ---------------------------------------------------------------------------
 
+@dataclass(frozen=True)
+class Swing:
+    """One drawn door swing, in plan coordinates.
+
+    Kept as points rather than as "left" or "right" until the opening has its
+    final wall. Handedness is relative to a wall's direction, and between the
+    symbol and the finished opening a wall may be merged, turned round or
+    exchanged for another; the hinge is where it was drawn throughout.
+    """
+
+    id: str                       # the arc it was read from
+    hinge: XY
+    shut: XY                      # where the leaf's free edge is when closed
+    middle: XY                    # a point half way round the swing
+    width: float                  # leaf width: the arc's radius
+    sweep: float                  # degrees the leaf turns through
+    role: str = ""                # the arc's own classification
+
+    @classmethod
+    def of(cls, arc: Arc, shut_at_start: bool) -> "Swing":
+        return cls(id=arc.id, hinge=arc.centre,
+                   shut=arc.start_point if shut_at_start else arc.end_point,
+                   middle=arc.point_at(arc.start_deg + arc.sweep_deg / 2.0),
+                   width=arc.radius, sweep=arc.sweep_deg, role=arc.role)
+
+
 @dataclass
 class Evidence:
     """One piece of positive evidence that an opening exists somewhere.
@@ -119,6 +150,12 @@ class Evidence:
     #: says which side that is: a door leaf swings out of its wall, so the
     #: wall lies on the side away from the leaf.
     wall_side: Optional[XY] = None
+    #: The drawn swings this evidence rests on: one per leaf, or several where
+    #: the drawing repeats a symbol.
+    swings: List[Swing] = field(default_factory=list)
+    #: Layer and block names the evidence was drawn under, for the few words
+    #: that say how a door operates.
+    names: List[str] = field(default_factory=list)
 
     @property
     def direction(self) -> XY:
@@ -324,64 +361,104 @@ def _band_evidence(drawing: CadDrawing, skip: Optional[set] = None) -> List[Evid
         if p.role in roles and len(p.points) >= 2 and p.dxftype != "ARC":
             by_role.setdefault(p.role, []).append(p)
 
+    def read(group: List[Prim], role: str) -> bool:
+        box = _oriented_box([q for p in group for q in p.points])
+        if box is None:
+            return False
+        centre, angle, long_, short = box
+        pane = _pane_axis(group, box)
+        if pane == "across":
+            # Narrower than its wall is thick: it runs the way its glass
+            # does, not the way its outline is longer.
+            angle, long_, short = (angle + 90.0) % 180.0, short, long_
+        if not (lo_w <= long_ <= hi_w) or not (lo_b <= short <= (DEEP_FRAME if pane else hi_b)):
+            return False
+        if short > long_ * 0.85 and not pane:
+            return False        # a square is a symbol, not a span
+        if role == C.DOOR and short < MIN_DOOR_BAND:
+            return False        # a drawn door leaf, which says nothing about where the hole is
+        first = group[0]
+        kind, conf = _kind_from_names(first.layer, first.block, role)
+        out.append(Evidence(
+            id="e_%s" % first.id, centre=centre, angle=angle, width=long_,
+            band=short, kind=kind, confidence=conf,
+            source="band:%s" % role, layer=first.layer,
+            source_ids=sorted(p.id for p in group), names=_names_of(group),
+        ))
+        return True
+
     for role, prims in by_role.items():
-        groups = [sub for group in _cluster_by_proximity(prims, CLUSTER_GAP)
-                  for leaf in _split_leaves(group) for sub in _split_along(leaf)]
-        for group in groups:
-            pts = [q for p in group for q in p.points]
-            box = _oriented_box(pts)
-            if box is None:
-                continue
-            centre, angle, long_, short = box
-            if _pane_runs_across(group, box):
-                # Narrower than its wall is thick: it runs the way its glass
-                # does, not the way its outline is longer.
-                angle, long_, short = (angle + 90.0) % 180.0, short, long_
-            if not (lo_w <= long_ <= hi_w) or not (lo_b <= short <= hi_b):
-                continue
-            if short > long_ * 0.85:
-                continue        # a square is a symbol, not a span
-            if role == C.DOOR and short < MIN_DOOR_BAND:
-                continue        # a drawn door leaf, which says nothing about where the hole is
-            first = group[0]
-            kind, conf = _kind_from_names(first.layer, first.block, role)
-            out.append(Evidence(
-                id="e_%s" % first.id, centre=centre, angle=angle, width=long_,
-                band=short, kind=kind, confidence=conf,
-                source="band:%s" % role, layer=first.layer,
-                source_ids=sorted(p.id for p in group),
-            ))
+        for group in _cluster_by_proximity(prims, CLUSTER_GAP):
+            got = [read(sub, role) for leaf in _split_leaves(group) for sub in _split_along(leaf)]
+            if not any(got):
+                for wing in _corner_wings(group):
+                    for sub in _split_along(wing):
+                        read(sub, role)
     return out
 
 
-def _pane_runs_across(group: Sequence[Prim], box) -> bool:
-    """Whether a stubby frame's glass runs along its *short* side.
+#: A frame with its pane drawn in it is an opening however deep it stands, up
+#: to this, in metres: a window in a deep reveal is deeper than any one wall.
+DEEP_FRAME = 0.85
+
+
+def _corner_wings(group: List[Prim]) -> List[List[Prim]]:
+    """The two windows of a corner that were clustered into one figure.
+
+    Windows on the two walls of a corner touch at it, and a pane short enough
+    to pass for the other's jamb ties them together. Each has a frame of its
+    own, a closed outline running its own way, so the cluster comes apart
+    along them. Anything without two such frames is left alone.
+    """
+    frames = [(p, _prim_axis(p)) for p in group if p.closed and len(p.points) >= 4]
+    axes = [a for _p, a in frames if a is not None]
+    if len(axes) < 2 or not any(abs(((a - axes[0] + 90) % 180) - 90) > 20.0 for a in axes):
+        return []
+    from shapely.geometry import LineString, Polygon
+    wings = []
+    for frame, axis in frames:
+        body = Polygon(frame.points).buffer(JOINT_TOL)
+        if axis is None or not body.is_valid:
+            continue
+        wings.append([frame] + [p for p in group if p is not frame
+                                and body.covers(LineString(p.points))])
+    return wings
+
+
+def _pane_axis(group: Sequence[Prim], box) -> Optional[str]:
+    """Which way the glass of a frame runs: ``along`` its longer side, ``across``.
 
     A slit window in a thick wall is deeper than it is wide, and taking the
     longer side for its direction turns it a quarter turn, into whatever wall
     runs past its end. The pane settles it: two lines a glass or sash apart in
     the body of the frame, from one side to the other. A single line across is
-    a mullion, and lines at the ends are jambs.
+    a mullion, and lines at the ends are jambs. ``None`` when no pane is drawn.
     """
     centre, angle, long_, short = box
-    if short < 0.5 * long_:
-        return False
     r = math.radians(angle)
-    d = (math.cos(r), math.sin(r))
-    at = []
-    for p in group:
-        if p.closed or len(p.points) != 2:
+    along = (math.cos(r), math.sin(r))
+    for name, d, reach, depth in (("across", along, short, long_),
+                                  ("along", (-along[1], along[0]), long_, short)):
+        # ``d`` crosses the pane; ``reach`` is how far the pane runs.
+        if name == "across" and short < 0.5 * long_:
             continue
-        a, b = p.points
-        size = math.dist(a, b)
-        if size < 0.8 * short or abs((b[0] - a[0]) * d[0] + (b[1] - a[1]) * d[1]) > 0.1 * size:
-            continue
-        t = (a[0] + b[0]) / 2.0 * d[0] + (a[1] + b[1]) / 2.0 * d[1] \
-            - centre[0] * d[0] - centre[1] * d[1]
-        if abs(t) < 0.3 * long_:
-            at.append(t)
-    at.sort()
-    return any(JOINT_TOL < t1 - t0 <= MIN_DOOR_BAND for t0, t1 in zip(at, at[1:]))
+        at = []
+        for p in group:
+            if p.closed or len(p.points) != 2:
+                continue
+            a, b = p.points
+            size = math.dist(a, b)
+            if size < 0.8 * reach or \
+                    abs((b[0] - a[0]) * d[0] + (b[1] - a[1]) * d[1]) > 0.1 * size:
+                continue
+            t = (a[0] + b[0]) / 2.0 * d[0] + (a[1] + b[1]) / 2.0 * d[1] \
+                - centre[0] * d[0] - centre[1] * d[1]
+            if abs(t) < 0.3 * depth:
+                at.append(t)
+        at.sort()
+        if any(JOINT_TOL < t1 - t0 <= MIN_DOOR_BAND for t0, t1 in zip(at, at[1:])):
+            return name
+    return None
 
 
 #: A swing is hinged at an opening's end when its centre lies this close to
@@ -542,6 +619,16 @@ def _split_frames(group: List[Prim], d: XY) -> List[List[Prim]]:
 SPLIT_OVERLAP = 0.02
 
 
+def _names_of(items) -> List[str]:
+    """Distinct layer and block names of some primitives or inserts."""
+    out: List[str] = []
+    for it in items:
+        for name in (it.layer, getattr(it, "block", None) or getattr(it, "name", None)):
+            if name and name not in out:
+                out.append(name)
+    return out
+
+
 def _kind_from_names(layer: str, block: Optional[str], role: str
                      ) -> Tuple[str, float]:
     """Read door/window/garage out of a layer or block name."""
@@ -589,7 +676,7 @@ def _arc_evidence(drawing: CadDrawing, skip: Optional[set] = None) -> List[Evide
         # which cannot be known without the walls, so both are emitted as one
         # group and the wall matching later picks whichever actually lies in a
         # wall. Emitting only one would be a coin flip on every door.
-        for tip, which in ((s, "s"), (e, "e")):
+        for tip, which, handed in ((s, "s", "left"), (e, "e", "right")):
             angle = math.degrees(math.atan2(tip[1] - a.centre[1],
                                             tip[0] - a.centre[0])) % 180.0
             mid = ((a.centre[0] + tip[0]) / 2.0, (a.centre[1] + tip[1]) / 2.0)
@@ -597,7 +684,8 @@ def _arc_evidence(drawing: CadDrawing, skip: Optional[set] = None) -> List[Evide
                 id="e_%s_%s" % (a.id, which), centre=mid,
                 angle=angle, width=a.radius, band=0.12, kind="door",
                 confidence=0.75, source="swing", layer=a.layer,
-                source_ids=[a.id], swing="left", group="g_%s" % a.id,
+                source_ids=[a.id], swing=handed, group="g_%s" % a.id,
+                swings=[Swing.of(a, which == "s")], names=_names_of([a]),
             ))
     return out
 
@@ -629,7 +717,7 @@ def _block_evidence(drawing: CadDrawing) -> List[Evidence]:
             id="e_%s" % ins.id, centre=((x0 + x1) / 2.0, (y0 + y1) / 2.0),
             angle=angle, width=long_, band=max(short, 0.1), kind=kind,
             confidence=conf * 0.9, source="block", layer=ins.layer,
-            source_ids=[ins.id],
+            source_ids=[ins.id], names=_names_of([ins]),
         ))
     return out
 
@@ -774,7 +862,7 @@ def _symbol_evidence(drawing: CadDrawing) -> Tuple[List[Evidence], set, set]:
     for a in arcs:
         tol = max(0.03, 0.06 * a.radius)
         ends = (a.start_point, a.end_point)
-        best = None
+        best: Dict[int, Tuple[float, Prim]] = {}
         fits: set = set()
         for i in set(_near(grid, a.centre, cell)):
             p, (s, e) = leaves[i]
@@ -788,29 +876,34 @@ def _symbol_evidence(drawing: CadDrawing) -> Tuple[List[Evidence], set, set]:
                     continue
                 fits.add(p.id)
                 score = math.dist(hinge, a.centre) + math.dist(tip, ends[k])
-                if best is None or score < best[0]:
-                    best = (score, p, 1 - k)
-        if best is None:
-            continue
-        _score, leaf, closed_end = best
-        tip = ends[closed_end]
-        if a.radius > LEAF_BAND[1]:
-            if breaks is None:
-                breaks = _WallBreaks(drawing, skip={p.id for p, _axis in leaves})
-            if not breaks.filled_by(a.centre, tip):
-                continue
-        angle = math.degrees(math.atan2(tip[1] - a.centre[1], tip[0] - a.centre[0])) % 180.0
-        opened = ends[1 - closed_end]
-        ol = math.dist(opened, a.centre) or 1.0
-        used.add(a.id)
-        leaf_ids |= fits
-        out.append(Evidence(
-            id="e_sym_%s" % a.id,
-            centre=((a.centre[0] + tip[0]) / 2.0, (a.centre[1] + tip[1]) / 2.0),
-            angle=angle, width=a.radius, band=0.12, kind="door", confidence=0.85,
-            source="symbol", layer=a.layer, source_ids=[a.id, leaf.id],
-            swing="left" if closed_end == 0 else "right",
-            wall_side=((a.centre[0] - opened[0]) / ol, (a.centre[1] - opened[1]) / ol)))
+                if 1 - k not in best or score < best[1 - k][0]:
+                    best[1 - k] = (score, p)
+        # A line on both straight sides is a leaf and a threshold, and which
+        # is which is not drawn: both doorways are offered, as for a bare arc.
+        both = len(best) == 2
+        for closed_end in sorted(best):
+            leaf = best[closed_end][1]
+            tip = ends[closed_end]
+            if a.radius > LEAF_BAND[1]:
+                if breaks is None:
+                    breaks = _WallBreaks(drawing, skip={p.id for p, _axis in leaves})
+                if not breaks.filled_by(a.centre, tip):
+                    continue
+            angle = math.degrees(math.atan2(tip[1] - a.centre[1],
+                                            tip[0] - a.centre[0])) % 180.0
+            opened = ends[1 - closed_end]
+            ol = math.dist(opened, a.centre) or 1.0
+            used.add(a.id)
+            leaf_ids |= fits
+            out.append(Evidence(
+                id="e_sym_%s%s" % (a.id, "se"[closed_end] if both else ""),
+                centre=((a.centre[0] + tip[0]) / 2.0, (a.centre[1] + tip[1]) / 2.0),
+                angle=angle, width=a.radius, band=0.12, kind="door", confidence=0.85,
+                source="symbol", layer=a.layer, source_ids=[a.id, leaf.id],
+                swing="left" if closed_end == 0 else "right",
+                group="g_%s" % a.id if both else "",
+                swings=[Swing.of(a, closed_end == 0)], names=_names_of([a, leaf]),
+                wall_side=((a.centre[0] - opened[0]) / ol, (a.centre[1] - opened[1]) / ol)))
     return _pair_double_doors(out), used, leaf_ids
 
 
@@ -821,24 +914,24 @@ def _pair_double_doors(leaves: List[Evidence]) -> List[Evidence]:
     closed chords lie end to end on the wall line. Left as two openings, each
     half-width opening sits a quarter of the doorway away from its centre and
     neither is where the door is.
+
+    The hinges must be at the outer ends. Two doors hinged back to back on one
+    post also lie end to end, and they are two doors.
     """
     done = set()
     out: List[Evidence] = []
     for i, a in enumerate(leaves):
         if i in done:
             continue
+        if a.group:
+            out.append(a)
+            continue
         partner = None
         for j in range(i + 1, len(leaves)):
             b = leaves[j]
-            if j in done or abs(((a.angle - b.angle + 90) % 180) - 90) > 5.0:
+            if j in done or b.group:
                 continue
-            d = a.direction
-            n = (-d[1], d[0])
-            dx, dy = b.centre[0] - a.centre[0], b.centre[1] - a.centre[1]
-            if abs(dx * n[0] + dy * n[1]) > 0.1:
-                continue
-            gap = abs(dx * d[0] + dy * d[1]) - (a.width + b.width) / 2.0
-            if -0.1 <= gap <= 0.12:
+            if _leaves_meet(a, b):
                 partner = j
                 break
         if partner is None:
@@ -846,18 +939,50 @@ def _pair_double_doors(leaves: List[Evidence]) -> List[Evidence]:
             continue
         b = leaves[partner]
         done.update((i, partner))
-        pa, pb = a.span(), b.span()
-        ends = sorted([pa[0], pa[1], pb[0], pb[1]],
-                      key=lambda p: p[0] * a.direction[0] + p[1] * a.direction[1])
-        s, e = ends[0], ends[-1]
-        out.append(Evidence(
-            id="%s_%s" % (a.id, b.id.split("_")[-1]),
-            centre=((s[0] + e[0]) / 2.0, (s[1] + e[1]) / 2.0),
-            angle=a.angle, width=math.dist(s, e), band=max(a.band, b.band),
-            kind="door", confidence=max(a.confidence, b.confidence),
-            source="symbol", layer=a.layer, source_ids=a.source_ids + b.source_ids,
-            swing="double", wall_side=_common_side(a.wall_side, b.wall_side)))
+        out.append(_double_door(a, b, "symbol"))
     return out
+
+
+#: The free edges of a double door's two leaves come this close when shut, in
+#: metres: the clearance, a meeting stile, and leaves drawn on their own line.
+LEAVES_MEET = 0.16
+
+
+def _leaves_meet(a: Evidence, b: Evidence) -> bool:
+    """Whether two single swings are the leaves of one double door."""
+    if len(a.swings) != 1 or len(b.swings) != 1:
+        return False
+    if abs(((a.angle - b.angle + 90) % 180) - 90) > 5.0:
+        return False
+    d = a.direction
+    n = (-d[1], d[0])
+    dx, dy = b.centre[0] - a.centre[0], b.centre[1] - a.centre[1]
+    if abs(dx * n[0] + dy * n[1]) > 0.1:
+        return False
+    gap = abs(dx * d[0] + dy * d[1]) - (a.width + b.width) / 2.0
+    if not (-0.1 <= gap <= 0.12):
+        return False
+    return math.dist(a.swings[0].shut, b.swings[0].shut) <= LEAVES_MEET
+
+
+def _double_door(a: Evidence, b: Evidence, source: str) -> Evidence:
+    """The one opening two meeting leaves close."""
+    pa, pb = a.span(), b.span()
+    ends = sorted([pa[0], pa[1], pb[0], pb[1]],
+                  key=lambda p: p[0] * a.direction[0] + p[1] * a.direction[1])
+    s, e = ends[0], ends[-1]
+    return Evidence(
+        id="%s_%s" % (a.id, b.id.split("_")[-1]),
+        centre=((s[0] + e[0]) / 2.0, (s[1] + e[1]) / 2.0),
+        angle=a.angle, width=math.dist(s, e), band=max(a.band, b.band),
+        kind="door", confidence=max(a.confidence, b.confidence),
+        source=source, layer=a.layer, source_ids=a.source_ids + b.source_ids,
+        swing="double", wall_side=_common_side(a.wall_side, b.wall_side),
+        swings=a.swings + b.swings, names=_union(a.names, b.names))
+
+
+def _union(a: Sequence, b: Sequence) -> list:
+    return list(a) + [x for x in b if x not in a]
 
 
 def _common_side(a: Optional[XY], b: Optional[XY]) -> Optional[XY]:
@@ -875,23 +1000,14 @@ JAMB_ALONG = 0.20
 #: Two jambs this far apart, centre to centre, may frame one opening.
 JAMB_SPAN = (0.5, 2.2)
 
+#: A door's may stand this close, in metres: a cupboard or service door. The
+#: jambs of two neighbouring windows stand as close across their mullion, so
+#: windows keep the wider limit.
+NARROW_DOOR = 0.4
 
-def _jamb_evidence(drawing: CadDrawing) -> List[Evidence]:
-    """Openings framed by a pair of jamb marks, one at each side of the gap.
 
-    Many offices draw a door not as a swing but as two small frame marks on
-    the door layer, facing each other across the hole in the wall. Neither
-    mark is an opening; the *pair* is, and its span is the opening width.
-
-    Pairing is deliberately strict, because a wrong pair is a false door:
-
-    * the two marks are mutually nearest among compatible marks;
-    * each mark's long axis runs across the pair's axis — they face each
-      other rather than sitting side by side;
-    * the space between them is clear of wall line work. A pier between two
-      doors has wall lines along it, so the jamb of one door and the jamb of
-      the next can never be read as a door in the pier.
-    """
+def _jamb_marks(drawing: CadDrawing) -> List[tuple]:
+    """Small frame marks on opening layers: ``(prim, centre, angle, across, along)``."""
     roles = (C.DOOR, C.WINDOW, C.OPENING)
     marks = []
     for p in drawing.prims:
@@ -915,6 +1031,26 @@ def _jamb_evidence(drawing: CadDrawing) -> List[Evidence]:
         if long_ < short * 1.4:
             angle = None            # a square mark has no facing of its own
         marks.append((p, centre, angle, long_, short))
+    return marks
+
+
+def _jamb_evidence(drawing: CadDrawing) -> List[Evidence]:
+    """Openings framed by a pair of jamb marks, one at each side of the gap.
+
+    Many offices draw a door not as a swing but as two small frame marks on
+    the door layer, facing each other across the hole in the wall. Neither
+    mark is an opening; the *pair* is, and its span is the opening width.
+
+    Pairing is deliberately strict, because a wrong pair is a false door:
+
+    * the two marks are mutually nearest among compatible marks;
+    * each mark's long axis runs across the pair's axis — they face each
+      other rather than sitting side by side;
+    * the space between them is clear of wall line work. A pier between two
+      doors has wall lines along it, so the jamb of one door and the jamb of
+      the next can never be read as a door in the pier.
+    """
+    marks = _jamb_marks(drawing)
     if len(marks) < 2:
         return []
 
@@ -926,7 +1062,7 @@ def _jamb_evidence(drawing: CadDrawing) -> List[Evidence]:
         wall_lines = [LineString(s) for s in walls]
         wall_tree = STRtree(wall_lines)
 
-    def clear_between(m1, m2, axis: float) -> bool:
+    def clear_between(m1, m2, axis: float, cut_through: bool) -> bool:
         if wall_tree is None:
             return True
         from shapely.geometry import LineString
@@ -941,15 +1077,20 @@ def _jamb_evidence(drawing: CadDrawing) -> List[Evidence]:
             return False
         across = max(m1[3], m2[3]) / 2.0 + 0.02
         corridor = LineString([s, e]).buffer(across, cap_style=2)
-        covered = 0.0
+        covered = {True: 0.0, False: 0.0}
         for k in wall_tree.query(corridor):
             seg = wall_lines[int(k)]
             sa = math.degrees(math.atan2(seg.coords[1][1] - seg.coords[0][1],
                                          seg.coords[1][0] - seg.coords[0][0])) % 180.0
             if abs(((sa - axis + 90) % 180) - 90) > 10.0:
                 continue
-            covered = max(covered, seg.intersection(corridor).length)
-        return covered < 0.35 * gap
+            side = ((seg.coords[0][0] - x1) * -d[1] + (seg.coords[0][1] - y1) * d[0]) > 0
+            covered[side] = max(covered[side], seg.intersection(corridor).length)
+        # A threshold runs across the doorway along one face. Across a pier
+        # both faces run on, so one line is allowed only where the wall is cut
+        # square through at both jambs.
+        most = min(covered.values()) if cut_through else max(covered.values())
+        return most < 0.35 * gap
 
     def face_ends_at(m, axis: float, away: float) -> bool:
         """The wall stops at this mark: a face ends on each side of it.
@@ -1009,11 +1150,13 @@ def _jamb_evidence(drawing: CadDrawing) -> List[Evidence]:
                 continue
             mid = ((x0 + x1) / 2.0, (y0 + y1) / 2.0)
             t = (mid[0] - m[1][0]) * d[0] + (mid[1] - m[1][1]) * d[1]
-            if not (-0.01 <= t * away <= reach):
+            # The mark may straddle the wall's end; a pier's end lies against
+            # its inner edge instead.
+            if not (-max(0.01, m[4] / 2.0 - 0.01) <= t * away <= reach):
                 continue
             across = LineString([(m[1][0] + d[0] * t - n[0] * half, m[1][1] + d[1] * t - n[1] * half),
                                  (m[1][0] + d[0] * t + n[0] * half, m[1][1] + d[1] * t + n[1] * half)])
-            if seg.buffer(0.01).intersection(across).length >= 1.6 * half:
+            if seg.buffer(0.01).intersection(across).length >= 1.3 * half:
                 return True
         return False
 
@@ -1026,7 +1169,8 @@ def _jamb_evidence(drawing: CadDrawing) -> List[Evidence]:
         if a[0].layer != b[0].layer:
             return None
         dist = math.dist(a[1], b[1])
-        if not (lo <= dist <= hi):
+        least = NARROW_DOOR if a[0].role == b[0].role == C.DOOR else lo
+        if not (least <= dist <= hi):
             return None
         axis = math.degrees(math.atan2(b[1][1] - a[1][1], b[1][0] - a[1][0])) % 180.0
         for m in (a, b):
@@ -1059,11 +1203,10 @@ def _jamb_evidence(drawing: CadDrawing) -> List[Evidence]:
             # a corridor also stand between its two walls, but turned the
             # other way, along the opening they belong to.
             facing = a[2] is not None and b[2] is not None
-            bounded = (ends_a and ends_b) or \
-                (ends_a and abuts_wall(b, axis, sign)) or \
-                (ends_b and abuts_wall(a, axis, -sign)) or \
-                (facing and abuts_wall(a, axis, -sign) and abuts_wall(b, axis, sign))
-            clear[key] = bounded and clear_between(a, b, axis)
+            cut_a, cut_b = abuts_wall(a, axis, -sign), abuts_wall(b, axis, sign)
+            bounded = (ends_a and ends_b) or (ends_a and cut_b) or \
+                (ends_b and cut_a) or (facing and cut_a and cut_b)
+            clear[key] = bounded and clear_between(a, b, axis, facing and cut_a and cut_b)
         return clear[key]
 
     nearest: Dict[int, Tuple[float, int]] = {}
@@ -1086,8 +1229,11 @@ def _jamb_evidence(drawing: CadDrawing) -> List[Evidence]:
             continue
         a, b = marks[i], marks[j]
         axis = math.degrees(math.atan2(b[1][1] - a[1][1], b[1][0] - a[1][0])) % 180.0
-        width = dist - (a[4] + b[4]) / 2.0
-        if width < WIDTH_BAND[0]:
+        # The frame stands in the hole, against its two sides, so the hole runs
+        # from the outside of one mark to the outside of the other. What is
+        # between them is the clear width, which is not where the wall stops.
+        width = dist + (a[4] + b[4]) / 2.0
+        if dist - (a[4] + b[4]) / 2.0 < WIDTH_BAND[0]:
             continue
         kind, conf = _kind_from_names(a[0].layer, a[0].block, a[0].role)
         out.append(Evidence(
@@ -1095,7 +1241,7 @@ def _jamb_evidence(drawing: CadDrawing) -> List[Evidence]:
             centre=((a[1][0] + b[1][0]) / 2.0, (a[1][1] + b[1][1]) / 2.0),
             angle=axis, width=width, band=max(a[3], b[3]), kind=kind,
             confidence=min(conf, 0.8), source="jambs", layer=a[0].layer,
-            source_ids=[a[0].id, b[0].id]))
+            source_ids=[a[0].id, b[0].id], names=_names_of([a[0], b[0]])))
     return out
 
 
@@ -1127,6 +1273,12 @@ def symbol_lines(drawing: CadDrawing, evidence: Sequence[Evidence]) -> set:
     return {p.id for p in drawing.prims if p.id in ids and p.role == C.UNKNOWN}
 
 
+#: Two door symbols whose doorways lie on parallel lines further apart than
+#: this are two doors, one behind the other, in metres. Copies of one symbol
+#: coincide.
+SYMBOLS_APART = 0.15
+
+
 def _same_opening(a: Evidence, b: Evidence) -> bool:
     """Whether two pieces of evidence describe one opening.
 
@@ -1148,6 +1300,15 @@ def _same_opening(a: Evidence, b: Evidence) -> bool:
     if a.band_measured and b.band_measured and \
             perp > (a.band + b.band) / 2.0 + SPLIT_GAP:
         return False        # one in each leaf of a cavity wall
+    if a.swings and b.swings and not (a.band_measured or b.band_measured) \
+            and perp > SYMBOLS_APART:
+        return False        # likewise, as two symbols
+    if {a.kind, b.kind} == {"door", "window"} and a.band_measured and b.band_measured:
+        # A door frame and a window frame that each reach well past the other
+        # are two openings whose outlines collide, not one drawn twice.
+        shift = abs(dx * d[0] + dy * d[1])
+        if shift - abs(a.width - b.width) / 2.0 > 0.2:
+            return False
     along = abs(dx * d[0] + dy * d[1])
     overlap = (a.width + b.width) / 2.0 - along
     return overlap >= 0.4 * min(a.width, b.width)
@@ -1187,6 +1348,8 @@ def _merge_evidence(ev: Sequence[Evidence]) -> List[Evidence]:
             host.confidence = max(host.confidence, e.confidence)
         elif host.kind == e.kind:
             host.confidence = min(0.99, host.confidence + 0.1)
+        host.swings = _union(host.swings, e.swings)
+        host.names = _union(host.names, e.names)
         if e.swing and not host.swing:
             host.swing = e.swing
         if e.wall_side and not host.wall_side:
@@ -1252,6 +1415,65 @@ def wall_spans(evidence: Sequence[Evidence]) -> List[tuple]:
         depth = e.band if e.band_measured and \
             THICKNESS_BAND[0] <= e.band <= THICKNESS_BAND[1] else None
         out.append((e.centre, e.angle, e.width, depth, sorted(set(e.source_ids))))
+    return out + _coupled_runs(out)
+
+
+#: Openings this close end to end along one line are coupled, in metres: a
+#: door and its sidelight share a post.
+COUPLED_GAP = 0.12
+
+
+def _coupled_runs(spans: Sequence[tuple]) -> List[tuple]:
+    """Openings standing end to end in one line, as the single span they fill.
+
+    A glazed front is a door and a sidelight, or two windows, between two
+    walls. Neither reaches from wall to wall by itself, so neither gets a wall
+    of its own; together they do. The run is only offered. Whether it does
+    reach a wall at both ends is for the wall stage to find, as for one alone.
+    """
+    out: List[tuple] = []
+    todo = list(range(len(spans)))
+    grid = _grid_index(spans, lambda s: s[0], WIDTH_BAND[1])
+    seen: set = set()
+
+    def coupled(i: int, j: int) -> bool:
+        (c, angle, width, _t, _i), (c2, angle2, width2, _t2, _i2) = spans[i], spans[j]
+        if abs(((angle - angle2 + 90) % 180) - 90) > 3.0:
+            return False
+        r = math.radians(angle)
+        dx, dy = c2[0] - c[0], c2[1] - c[1]
+        t = abs(dx * math.cos(r) + dy * math.sin(r))
+        # A symbol lies on its wall's face and a frame down its middle.
+        across = abs(-dx * math.sin(r) + dy * math.cos(r))
+        return abs(t - (width + width2) / 2.0) <= COUPLED_GAP and across <= BRIDGE_BACK
+
+    for i in todo:
+        if i in seen:
+            continue
+        run, queue = [i], [i]
+        seen.add(i)
+        while queue:
+            k = queue.pop()
+            for j in _near(grid, spans[k][0], WIDTH_BAND[1]):
+                if j not in seen and coupled(k, j):
+                    seen.add(j)
+                    run.append(j)
+                    queue.append(j)
+        if len(run) < 2:
+            continue
+        # The line of a frame, which stands in the wall, before a symbol's.
+        lead = min(run, key=lambda k: (spans[k][3] is None, spans[k][3] or 0.0, k))
+        r = math.radians(spans[lead][1])
+        d = (math.cos(r), math.sin(r))
+        c0 = spans[lead][0]
+        ends = []
+        for k in run:
+            t = (spans[k][0][0] - c0[0]) * d[0] + (spans[k][0][1] - c0[1]) * d[1]
+            ends += [t - spans[k][2] / 2.0, t + spans[k][2] / 2.0]
+        lo, hi = min(ends), max(ends)
+        mid = (lo + hi) / 2.0
+        out.append(((c0[0] + d[0] * mid, c0[1] + d[1] * mid), spans[lead][1], hi - lo,
+                    spans[lead][3], sorted({i for k in run for i in spans[k][4]})))
     return out
 
 
@@ -1297,6 +1519,44 @@ def _host_for(e: Evidence, walls: Sequence[Wall]
     if best is None:
         return None
     return best[1], best[2], best[0]
+
+
+#: Two marks for one doorway stand further apart than this across the wall
+#: only when each is in a wall of its own, in metres: the leaves of a cavity
+#: wall are at least a thin leaf apart, centre to centre.
+LEAF_APART = 0.1
+
+
+def _other_leaf(e: Evidence, claimant: Evidence, walls: Sequence[Wall], skip: str,
+                free) -> Optional[Tuple[Wall, float]]:
+    """The second wall a door or window goes through, when it has one.
+
+    A cavity wall is two walls, and a door through it is drawn in each. Both
+    drawings lie nearest the same centreline often enough, and dropping the
+    second one leaves its wall solid behind the first one's hole. It is given
+    the other wall only when it stands clear of the first across the wall, and
+    that other wall is at it or between the two, where a view through both
+    openings has to pass.
+    """
+    d = e.direction
+    vx, vy = claimant.centre[0] - e.centre[0], claimant.centre[1] - e.centre[1]
+    if abs(-vx * d[1] + vy * d[0]) < LEAF_APART:
+        return None
+    for w in walls:
+        if w.id == skip or w.length < 1e-9 or \
+                abs(((e.angle - w.angle_deg + 90) % 180) - 90) > HOST_ANGLE_TOL:
+            continue
+        u, n = w.direction, w.normal
+        offset = (e.centre[0] - w.start[0]) * u[0] + (e.centre[1] - w.start[1]) * u[1]
+        if not (0.0 <= offset <= w.length):
+            continue
+        across = (w.start[0] - e.centre[0]) * n[0] + (w.start[1] - e.centre[1]) * n[1]
+        apart = vx * n[0] + vy * n[1]
+        between = 0.0 <= across * (1.0 if apart > 0 else -1.0) <= abs(apart)
+        if (between or abs(across) <= w.thickness / 2.0 + HOST_CONTACT_TOL) and \
+                free(w, offset - e.width / 2.0, offset + e.width / 2.0):
+            return w, offset
+    return None
 
 
 class _KindIndex:
@@ -1520,7 +1780,40 @@ def wall_gap(wall: Wall, lo: float, hi: float, faces,
         coverages.append(covered / (t1 - t0))
     if not coverages:
         return None
-    return max(coverages) < 0.35
+    if max(coverages) < 0.35:
+        return True
+    # A threshold or a sill is one line across the opening, along one face.
+    # The wall is still cut when it is drawn cut: the other face broken, and
+    # an end as deep as the wall itself drawn at both sides of the hole.
+    return len(own) >= 2 and min(coverages) < 0.05 and \
+        _wall_ends_at(wall, lo, -1.0, faces) and _wall_ends_at(wall, hi, 1.0, faces)
+
+
+#: A door frame stands this far, in metres, between the clear opening and the
+#: cut end of its wall.
+FRAME_DEPTH = 0.1
+
+
+def _wall_ends_at(wall: Wall, t: float, outward: float, faces) -> bool:
+    """Whether a line as deep as the wall crosses it at ``t``: its cut end.
+
+    Or a little further ``outward``, behind the frame.
+    """
+    p, n = wall.point_at(t), wall.normal
+    for f in faces:
+        fd = f.direction
+        if abs(fd[0] * n[0] + fd[1] * n[1]) < math.cos(math.radians(WALL_FACE_ANGLE_TOL)):
+            continue
+        fn, d = f.normal, wall.direction
+        beyond = (f.offset - (p[0] * fn[0] + p[1] * fn[1])) * outward * \
+            (1.0 if fn[0] * d[0] + fn[1] * d[1] > 0 else -1.0)
+        if not (-WALL_FACE_TOL <= beyond <= FRAME_DEPTH):
+            continue
+        at = p[0] * fd[0] + p[1] * fd[1]
+        half = wall.thickness / 2.0 - WALL_FACE_TOL
+        if any(r0 <= at - half and r1 >= at + half for r0, r1, _pid, _l in f.rows):
+            return True
+    return False
 
 
 def classify_opening(kind: str, e: Optional[Evidence], gap: Optional[bool]) -> str:
@@ -1558,7 +1851,10 @@ def assign(evidence: Sequence[Evidence], walls: Sequence[Wall],
     """
     out: List[Opening] = []
     n = 0
-    claimed: Dict[str, List[Tuple[float, float]]] = {w.id: [] for w in walls}
+    claimed: Dict[str, List[Tuple[float, float, Evidence]]] = {w.id: [] for w in walls}
+    swings: Dict[str, List[Swing]] = {}
+    names: Dict[str, List[str]] = {}
+    spare: List[Tuple[Evidence, Wall, float]] = []
     index: Optional[_KindIndex] = None
 
     # Resolve each evidence group down to its single best-hosted member first,
@@ -1589,11 +1885,38 @@ def assign(evidence: Sequence[Evidence], walls: Sequence[Wall],
             best_of_group[e.group] = (score, len(hosted))
         hosted.append((e, wall, offset))
 
-    for e, wall, offset in sorted(hosted, key=lambda h: -h[0].confidence):
+    def rival(w: Wall, lo: float, hi: float) -> Optional[Evidence]:
+        """What already holds this stretch of wall, if anything does."""
+        return next((r for a, b, r in claimed[w.id]
+                     if not (hi <= a + 0.05 or lo >= b - 0.05)), None)
+
+    def clear_of(w: Wall, lo: float, hi: float) -> Tuple[float, float]:
+        """The stretch, less the sliver its neighbours already hold of it.
+
+        Two cupboard doors drawn to the outside of their frames share the post
+        between them. An eighth of a door is a shared post; more is one place
+        claimed twice.
+        """
+        sliver = 0.125 * (hi - lo)
+        for a, b, _r in claimed[w.id]:
+            if a < lo < b < hi and b - lo <= sliver:
+                lo = b
+            elif lo < a < hi < b and hi - a <= sliver:
+                hi = a
+        return lo, hi
+
+    for e, wall, offset in sorted(_pair_hosted(hosted), key=lambda h: -h[0].confidence):
         half = e.width / 2.0
-        lo, hi = offset - half, offset + half
-        if any(not (hi <= a + 0.05 or lo >= b - 0.05) for a, b in claimed[wall.id]):
-            continue        # this stretch of wall already has an opening
+        lo, hi = clear_of(wall, offset - half, offset + half)
+        holder = rival(wall, lo, hi)
+        if holder is not None:
+            other = _other_leaf(e, holder, walls, wall.id,
+                                lambda w, a, b: rival(w, a, b) is None)
+            if other is None:
+                spare.append((e, wall, offset))
+                continue        # this stretch of wall already has an opening
+            wall, offset = other
+            lo, hi = offset - half, offset + half
         if index is None:
             index = _KindIndex(drawing)
         kind, conf = _refine_kind(e, wall, drawing, index)
@@ -1603,7 +1926,7 @@ def assign(evidence: Sequence[Evidence], walls: Sequence[Wall],
         width = hi - lo
         if width < WIDTH_BAND[0]:
             continue
-        claimed[wall.id].append((lo, hi))
+        claimed[wall.id].append((lo, hi, e))
         centre_t = (lo + hi) / 2.0
         height, sill = _heights(kind)
         gap = wall_gap(wall, lo, hi, faces, wall.id in spanning)
@@ -1619,7 +1942,198 @@ def assign(evidence: Sequence[Evidence], walls: Sequence[Wall],
         )
         out.append(op)
         wall.opening_ids.append(op.id)
+        swings[op.id], names[op.id] = list(e.swings), list(e.names)
+
+    # A swing that lost its place to a header or a jamb pair at the same
+    # doorway is still that doorway's swing.
+    for e, wall, offset in spare:
+        for op in out:
+            if op.wall_id == wall.id and abs(op.offset - offset) < op.width / 2.0:
+                swings[op.id] = _union(swings[op.id], e.swings)
+    by_id = {w.id: w for w in walls}
+    panels = _panels(drawing) if out else []
+    for op in out:
+        settle_operation(op, by_id[op.wall_id], swings[op.id], names[op.id], panels)
     return out
+
+
+def _pair_hosted(hosted: List[Tuple[Evidence, Wall, float]]
+                 ) -> List[Tuple[Evidence, Wall, float]]:
+    """Join the bare swings of a double door, now that their wall is known.
+
+    :func:`_pair_double_doors` does this for symbols that show their leaf. A
+    bare arc offers two doorways until one of them is found in a wall, so its
+    pair can only be recognised here.
+    """
+    out: List[Tuple[Evidence, Wall, float]] = []
+    done: set = set()
+    for i, (a, wall, _t) in enumerate(hosted):
+        if i in done:
+            continue
+        for j in range(i + 1, len(hosted)):
+            b, other, _u = hosted[j]
+            if j in done or other is not wall or not _leaves_meet(a, b):
+                continue
+            done.add(j)
+            a = _double_door(a, b, "+".join(_union(a.source.split("+"),
+                                                   b.source.split("+"))))
+            _t = max(0.0, min(wall.length, sum(
+                (a.centre[k] - wall.start[k]) * wall.direction[k] for k in (0, 1))))
+            break
+        out.append((a, wall, _t))
+    return out
+
+
+# ---------------------------------------------------------------------------
+# How a door works
+# ---------------------------------------------------------------------------
+
+#: A leaf fits its opening when it is no wider than this many metres over it:
+#: a leaf is drawn to the frame's outside, or the opening measured between
+#: its jambs. It is then built as wide as the hole.
+LEAF_FIT = 0.12
+
+
+def _leaf(hinge: str, width: float, side: str, angle: float) -> Dict[str, object]:
+    return {"hinge": hinge, "width": round(width, 4), "side": side,
+            "angle": round(angle, 1), "source": "drawn"}
+
+
+def _swing_leaves(o: Opening, wall: Wall, swings: Sequence[Swing]
+                  ) -> List[Dict[str, object]]:
+    """The leaves of one opening, from the swings drawn at it.
+
+    Measured from the drawn points against the wall as it finally is. A swing
+    counts when it is hinged at one of the opening's ends and closes along
+    the wall. Two at opposite ends that share the opening are a double door;
+    two that would each fill it are one door drawn twice over, and the first
+    is kept.
+    """
+    d, n = wall.direction, wall.normal
+
+    def local(p: XY) -> XY:
+        vx, vy = p[0] - wall.start[0], p[1] - wall.start[1]
+        return (vx * d[0] + vy * d[1], vx * n[0] + vy * n[1])
+
+    lo, hi = o.offset - o.width / 2.0, o.offset + o.width / 2.0
+    found: Dict[str, List[Tuple[float, Dict[str, object]]]] = {"start": [], "end": []}
+    for s in swings:
+        if s.width > o.width + max(LEAF_FIT, 0.15 * o.width):
+            continue
+        (th, ch), (ts, cs), (_tm, cm) = local(s.hinge), local(s.shut), local(s.middle)
+        if abs(cs - ch) > math.sin(math.radians(HOST_ANGLE_TOL)) * s.width:
+            continue                    # this chord is the leaf standing open
+        hinge = "start" if ts > th else "end"
+        off = abs(th - (lo if hinge == "start" else hi))
+        if off > SWING_HINGE_REACH:
+            continue
+        found[hinge].append((off, _leaf(hinge, s.width, "left" if cm > ch else "right",
+                                        s.sweep)))
+    pairs = [(abs(o.width - a["width"] - b["width"]), fa + fb, a, b)
+             for fa, a in found["start"] for fb, b in found["end"]
+             if a["width"] + b["width"] <= o.width + LEAF_FIT]
+    if pairs:
+        leaves = list(min(pairs, key=lambda p: (round(p[0], 2), round(p[1], 2)))[2:])
+    else:
+        single = found["start"] + found["end"]
+        if not single:
+            return []
+        leaves = [min(single, key=lambda f: (round(abs(o.width - f[1]["width"]), 2),
+                                             round(f[0], 2)))[1]]
+    total = sum(leaf["width"] for leaf in leaves)
+    if total > o.width:
+        for leaf in leaves:
+            leaf["width"] = round(leaf["width"] * o.width / total, 4)
+    return leaves
+
+
+def _panels(drawing: CadDrawing) -> List[Tuple[XY, XY]]:
+    """Door panels drawn as thin closed outlines on a door layer, as axes."""
+    return [axis for p in drawing.prims
+            if p.closed and p.role in (C.DOOR, C.OPENING) for axis in _leaf_axes(p)]
+
+
+def _slides(o: Opening, wall: Wall, panels: Sequence[Tuple[XY, XY]]
+            ) -> Optional[List[Dict[str, object]]]:
+    """Whether a sliding door is drawn here, and its leaf if that can be read.
+
+    Two drawings say so without a word. A panel as wide as the opening,
+    parked along the wall beside it: a surface slider, whose parking end and
+    face are both drawn, or a pocket door when the panel lies inside the wall,
+    which leaves its face unsaid. And panels that overlap side by side within
+    the opening, one in front of the other: they slide past each other, and
+    which of them moves is not drawn. ``None`` when neither is there.
+    """
+    d, n = wall.direction, wall.normal
+    lo, hi = o.offset - o.width / 2.0, o.offset + o.width / 2.0
+    parked, inside = [], []
+    for a, b in panels:
+        ta, ca = [(a[0] - wall.start[0]) * v[0] + (a[1] - wall.start[1]) * v[1] for v in (d, n)]
+        tb, cb = [(b[0] - wall.start[0]) * v[0] + (b[1] - wall.start[1]) * v[1] for v in (d, n)]
+        t0, t1, c = min(ta, tb), max(ta, tb), (ca + cb) / 2.0
+        size = t1 - t0
+        if abs(cb - ca) > 0.05 * max(size, 1e-9) or abs(c) > wall.thickness / 2.0 + 0.15:
+            continue
+        if t0 >= lo - 0.05 and t1 <= hi + 0.05:
+            if size >= 0.3 * o.width:
+                inside.append((t0, t1, c))
+        elif abs(size - o.width) <= 0.15 * o.width:
+            if abs(t1 - lo) <= 0.1:
+                parked.append(("start", size, c))
+            elif abs(t0 - hi) <= 0.1:
+                parked.append(("end", size, c))
+    if len(parked) == 1 and not inside:
+        end, size, c = parked[0]
+        if abs(c) < wall.thickness / 2.0 - HOST_CONTACT_TOL:
+            return []
+        return [_leaf(end, min(size, o.width), "left" if c > 0 else "right", 0.0)]
+    inside.sort()
+    if len(inside) >= 2 and inside[0][0] - lo <= 0.1 and \
+            hi - max(t1 for _t0, t1, _c in inside) <= 0.1 and \
+            all(0.0 <= a[1] - b[0] <= 0.35 * o.width and 0.02 <= abs(a[2] - b[2]) <= 0.2
+                for a, b in zip(inside, inside[1:])):
+        return []
+    return None
+
+
+def settle_operation(o: Opening, wall: Wall, swings: Sequence[Swing],
+                     names: Sequence[str], panels: Sequence[Tuple[XY, XY]] = ()) -> None:
+    """Record how a door works, as far as the drawing says and no further.
+
+    What is drawn comes before what is written: a swing on a layer called
+    ``SLIDING`` is still a swing. A name alone gives the operation without the
+    leaves, since it does not say which end or which face.
+    """
+    o.swing = None
+    if o.kind == "window":
+        # A door's swing crosses the window beside it; a casement's own is
+        # drawn with the glazing.
+        swings = [s for s in swings if s.role == C.WINDOW]
+    elif o.kind not in ("door", "garage"):
+        return
+    o.leaves = _swing_leaves(o, wall, swings)
+    if o.leaves:
+        o.operation = "swing"
+        if len(o.leaves) == 2:
+            o.swing = "double"
+        else:
+            leaf = o.leaves[0]
+            # Seen from the hinge along the shut leaf, the way it turns.
+            o.swing = "left" if (leaf["hinge"] == "start") == (leaf["side"] == "left") \
+                else "right"
+        return
+    named = next((op for op in map(door_operation, names) if op), None)
+    slide = _slides(o, wall, panels) if o.kind == "door" and not swings else None
+    if slide is not None:
+        o.operation, o.swing, o.leaves = "slide", "slide", slide
+    elif named == "bifold":
+        # Folding is none of the operations the model has; the word is kept.
+        o.swing = "bifold"
+    elif named == "slide":
+        o.operation, o.swing = "slide", "slide"
+    elif named == "swing" or (named == "overhead" and o.kind != "window") \
+            or (named == "fixed" and o.kind == "window"):
+        o.operation = named
 
 
 def from_inferred(walls: Sequence[Wall],
@@ -1668,6 +2182,29 @@ def from_inferred(walls: Sequence[Wall],
     return out
 
 
+def _face_spans(w: Wall, faces) -> Dict[bool, List[Tuple[float, float]]]:
+    """Where each side of a wall is drawn, as distances from the wall's start."""
+    d, nrm = w.direction, w.normal
+    w_angle = math.degrees(math.atan2(d[1], d[0])) % 180.0
+    here = w.point_at(w.length / 2.0)
+    u0 = w.start[0] * d[0] + w.start[1] * d[1]
+    sides: Dict[bool, List[Tuple[float, float]]] = {True: [], False: []}
+    for f in faces or ():
+        if abs(((f.angle - w_angle + 90) % 180) - 90) > 2.0:
+            continue
+        fn = f.normal
+        sign = 1.0 if fn[0] * nrm[0] + fn[1] * nrm[1] >= 0 else -1.0
+        rel = (f.offset - (here[0] * fn[0] + here[1] * fn[1])) * sign
+        if abs(abs(rel) - w.thickness / 2.0) > 0.03:
+            continue
+        for r0, r1, _pid, _layer in f.rows:
+            pa, pb = f.point(r0), f.point(r1)
+            a = pa[0] * d[0] + pa[1] * d[1] - u0
+            b = pb[0] * d[0] + pb[1] * d[1] - u0
+            sides[rel > 0].append((min(a, b), max(a, b)))
+    return sides
+
+
 def from_gaps(walls: Sequence[Wall], faces, existing: Sequence[Opening],
               min_width: float = 0.6, max_width: float = 3.2) -> List[Opening]:
     """Openings nothing explains but the wall's own line work.
@@ -1696,26 +2233,7 @@ def from_gaps(walls: Sequence[Wall], faces, existing: Sequence[Opening],
     for w in walls:
         if w.length < min_width + 0.4:
             continue
-        d, nrm = w.direction, w.normal
-        w_angle = math.degrees(math.atan2(d[1], d[0])) % 180.0
-        here = w.point_at(w.length / 2.0)
-        u0 = w.start[0] * d[0] + w.start[1] * d[1]
-        sides: Dict[bool, List[Tuple[float, float]]] = {True: [], False: []}
-        for f in faces or ():
-            if abs(((f.angle - w_angle + 90) % 180) - 90) > 2.0:
-                continue
-            fn = f.normal
-            sign = 1.0 if fn[0] * nrm[0] + fn[1] * nrm[1] >= 0 else -1.0
-            # Distance from the wall's middle to the face, along the face's
-            # normal and signed along the wall's (see wall_gap).
-            rel = (f.offset - (here[0] * fn[0] + here[1] * fn[1])) * sign
-            if abs(abs(rel) - w.thickness / 2.0) > 0.03:
-                continue
-            for r0, r1, _pid, _layer in f.rows:
-                pa, pb = f.point(r0), f.point(r1)
-                a = pa[0] * d[0] + pa[1] * d[1] - u0
-                b = pb[0] * d[0] + pb[1] * d[1] - u0
-                sides[rel > 0].append((min(a, b), max(a, b)))
+        sides = _face_spans(w, faces)
         if not sides[True] or not sides[False]:
             continue
 
@@ -1746,6 +2264,116 @@ def from_gaps(walls: Sequence[Wall], faces, existing: Sequence[Opening],
                 out.append(op)
                 w.opening_ids.append(op.id)
     return out
+
+
+#: A door drawn beside its hole stands off the wall by no more than this,
+#: measured from the wall's face, in metres: a symbol hung on the face of a
+#: lining, or frame marks set out from the wall's own line.
+GAP_STANDOFF = 0.25
+
+
+def explain_gaps(openings: Sequence[Opening], evidence: Sequence[Evidence],
+                 walls: Sequence[Wall], drawing: CadDrawing) -> int:
+    """Name the unexplained holes that have a door drawn against them.
+
+    A door is matched to a wall by lying in it. Drawn a little to one side,
+    against the face of a lining or on a frame set out from the wall, it finds
+    no wall, while the hole it belongs to is found by itself as a break in the
+    wall and reported as unknown. The two are one opening when they agree:
+    door evidence that found no other place, parallel to the hole, beside it,
+    and beginning and ending where the hole does. Agreement at both ends is
+    what a neighbouring door or a passing symbol does not have.
+
+    Frame marks facing each other are read here even where they do not meet
+    the wall, which a pair in open floor must: the hole vouches for them.
+    Returns how many openings were named.
+    """
+    holes = [o for o in openings if o.classification == "unknown_opening"
+             and o.evidence in ("gap", "wall-gap")]
+    if not holes:
+        return 0
+    used = {i for o in openings for i in o.source_ids}
+    loose = [e for e in evidence if e.kind == "door" and not used & set(e.source_ids)
+             and _cue_families(e) & {"swing", "jambs"}]
+    marks = [m for m in _jamb_marks(drawing) if m[0].id not in used
+             and m[0].role == C.DOOR and m[2] is not None]
+    by_id = {w.id: w for w in walls}
+    panels = _panels(drawing)
+    named = 0
+    for o in holes:
+        w = by_id.get(o.wall_id)
+        if w is None:
+            continue
+        d, n = w.direction, w.normal
+        lo, hi = o.offset - o.width / 2.0, o.offset + o.width / 2.0
+
+        def local(p: XY) -> XY:
+            vx, vy = p[0] - w.start[0], p[1] - w.start[1]
+            return (vx * d[0] + vy * d[1], vx * n[0] + vy * n[1])
+
+        reach = w.thickness / 2.0 + GAP_STANDOFF
+        best: Optional[Tuple[float, Evidence]] = None
+        for e in loose:
+            if abs(((e.angle - w.angle_deg + 90) % 180) - 90) > HOST_ANGLE_TOL:
+                continue
+            t, across = local(e.centre)
+            miss = max(abs(t - e.width / 2.0 - lo), abs(t + e.width / 2.0 - hi))
+            if abs(across) <= reach and miss <= 0.1 and \
+                    (best is None or abs(across) < best[0]):
+                best = (abs(across), e)
+        if best is None:
+            pair = _marks_filling(marks, w, lo, hi, reach, local)
+            if pair is None:
+                continue
+            lo, hi, a, b = pair
+            e = Evidence(
+                id="e_jmb_%s_%s" % (a.id, b.id), centre=w.point_at((lo + hi) / 2.0),
+                angle=w.angle_deg % 180.0, width=hi - lo, band=w.thickness, kind="door",
+                confidence=0.8, source="jambs", layer=a.layer, source_ids=[a.id, b.id],
+                names=_names_of([a, b]))
+            # A hole that runs into a corner is measured to the middle of the
+            # wall it meets; the frame is where the doorway is.
+            o.offset, o.width = round((lo + hi) / 2.0, 4), round(hi - lo, 4)
+            o.position = w.point_at(o.offset)
+        else:
+            e = best[1]
+        o.kind = "door"
+        o.height, o.sill_height = _heights("door")
+        o.evidence = "%s+%s" % (o.evidence, e.source)
+        o.confidence = round(min(0.99, e.confidence), 3)
+        o.source_ids = list(e.source_ids)
+        o.classification = classify_opening("door", e, o.gap_confirmed)
+        settle_operation(o, w, e.swings, e.names, panels)
+        used |= set(e.source_ids)
+        loose = [x for x in loose if not used & set(x.source_ids)]
+        marks = [m for m in marks if m[0].id not in used]
+        named += 1
+    return named
+
+
+def _marks_filling(marks, w: Wall, lo: float, hi: float, reach: float, local):
+    """The one pair of frame marks that stands at the two ends of a hole."""
+    ends: Dict[bool, List[tuple]] = {True: [], False: []}
+    slack = w.thickness / 2.0 + 0.05      # a hole measured into a corner
+    for prim, centre, angle, across, along in marks:
+        if abs(abs(((angle - w.angle_deg + 90) % 180) - 90) - 90.0) > 15.0:
+            continue
+        t, c = local(centre)
+        if abs(c) > reach or across > w.thickness + 0.1:
+            continue
+        if abs(t - along / 2.0 - lo) <= slack:
+            ends[True].append((t, c, along, prim))
+        elif abs(t + along / 2.0 - hi) <= slack:
+            ends[False].append((t, c, along, prim))
+    if len(ends[True]) != 1 or len(ends[False]) != 1:
+        return None
+    (ta, ca, la, a), (tb, cb, lb, b) = ends[True][0], ends[False][0]
+    if abs(ca - cb) > 0.05 or a.layer != b.layer:
+        return None
+    t0, t1 = max(ta - la / 2.0, lo), min(tb + lb / 2.0, hi)
+    if not (NARROW_DOOR <= tb - ta <= JAMB_SPAN[1]):
+        return None
+    return t0, t1, a, b
 
 
 def _merge_intervals(iv: Sequence[Tuple[float, float]], gap: float

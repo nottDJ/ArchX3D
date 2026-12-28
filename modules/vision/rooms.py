@@ -111,6 +111,11 @@ class RoomRegion:
     wall_ids: List[str] = field(default_factory=list)
     #: Regions reachable through a doorway.
     connected_to: List[str] = field(default_factory=list)
+    #: The storey's own height, where the reconstruction gives one.
+    ceiling_height: Optional[float] = None
+    #: Floor taken by stairs, and ceiling a stair goes up through.
+    keep_clear: List[List[Point]] = field(default_factory=list)
+    open_above: List[List[Point]] = field(default_factory=list)
 
     @property
     def width(self) -> float:
@@ -570,6 +575,9 @@ def regions_from_reconstruction(geometry: Dict) -> List[RoomRegion]:
             centroid=(float(centroid[0]), float(centroid[1])),
             wall_ids=[index_of[w] for w in room.get("boundary_wall_ids") or []
                       if w in index_of],
+            ceiling_height=room.get("ceiling_height"),
+            keep_clear=[[tuple(p) for p in r] for r in room.get("keep_clear") or []],
+            open_above=[[tuple(p) for p in r] for r in room.get("open_above") or []],
         )
         rtype = room.get("room_type") or "unknown"
         if rtype != "unknown":

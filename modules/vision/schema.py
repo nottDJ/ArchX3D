@@ -653,6 +653,9 @@ class Room:
     bounds_min: Tuple[float, float] = (0.0, 0.0)
     bounds_max: Tuple[float, float] = (0.0, 0.0)
     ceiling_height: float = 3.0
+    #: Floor taken by stairs, and ceiling a stair goes up through, as rings.
+    keep_clear: List[List[Tuple[float, float]]] = field(default_factory=list)
+    open_above: List[List[Tuple[float, float]]] = field(default_factory=list)
     confidence: float = 0.0
     #: Floor area in m², from segmentation rather than the bounding box.
     area: float = 0.0
@@ -740,6 +743,8 @@ class Room:
             bounds_min=(_f(bmin[0]), _f(bmin[1])),
             bounds_max=(_f(bmax[0]), _f(bmax[1])),
             ceiling_height=_f(d.get("ceiling_height"), 3.0),
+            keep_clear=[[(_f(p[0]), _f(p[1])) for p in r] for r in (d.get("keep_clear") or [])],
+            open_above=[[(_f(p[0]), _f(p[1])) for p in r] for r in (d.get("open_above") or [])],
             confidence=_f(d.get("confidence")),
             area=_f(d.get("area")),
             connected_to=list(d.get("connected_to") or []),

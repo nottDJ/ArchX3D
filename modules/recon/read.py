@@ -211,6 +211,11 @@ class DimRef:
     position: XY
     layer: str
     kind: str = "linear"
+    #: What the dimension reads on the sheet, raw: its drawn text, which has
+    #: any override, factor and rounding already in it. Empty when the file
+    #: carries neither, and for one inside a block, whose own scale the text
+    #: does not follow.
+    printed: str = ""
 
 
 @dataclass
@@ -224,6 +229,8 @@ class CadDrawing:
     inserts: List[BlockRef] = field(default_factory=list)
     dimensions: List[float] = field(default_factory=list)
     dimension_refs: List[DimRef] = field(default_factory=list)
+    #: What :func:`modules.recon.dimensions.check` made of them.
+    dimension_check: Dict[str, object] = field(default_factory=dict)
     hatches: List[HatchRef] = field(default_factory=list)
     dxf_version: str = ""
     #: Every layer in the DXF's layer table, ``name -> {"off", "frozen"}``,
@@ -786,6 +793,7 @@ class _Reader:
             position=position, layer=getattr(e.dxf, "layer", "0"),
             kind={0: "linear", 1: "aligned", 2: "angular", 3: "diameter",
                   4: "radial", 5: "angular", 6: "ordinate"}.get(code, "linear"),
+            printed=_printed_text(e, printed) if depth == 0 else "",
         ))
         # The dimension's geometry lives in an anonymous block (*D12). It is
         # never expanded: that block is exactly the 58-foot-wall trap.
@@ -875,6 +883,34 @@ def _dwg_version(path: str) -> Optional[str]:
     if head.startswith(b"AC10") and head[4:6].isdigit():
         return head.decode("ascii")
     return None
+
+
+def _printed_text(e, override: str) -> str:
+    """A dimension's text as it is drawn on the sheet, formatting included."""
+    from .dimensions import parse
+    texts: List[str] = []
+    try:
+        for t in e.get_geometry_block() or ():
+            if t.dxftype() == "MTEXT":
+                texts.append(str(t.text))
+            elif t.dxftype() == "TEXT":
+                texts.append(str(t.dxf.text))
+    except Exception:
+        texts = []
+    # Tolerances and alternate units can be separate texts beside the figure.
+    return next((t for t in texts if parse(t) is not None),
+                "" if "<>" in override else override)
+
+
+def _check_dimensions(drawing: CadDrawing) -> None:
+    """Hold the drawing's written dimensions against its scale and its lines."""
+    from . import dimensions as DM
+    result = drawing.dimension_check = DM.check(
+        drawing.dimension_refs, drawing.units.scale_to_m)
+    drawing.warnings.extend(result["warnings"])
+    if result["agree"] and not result.get("scale_conflict"):
+        drawing.units.reason += "; %d of %d written dimensions match the drawing at " \
+            "this scale" % (result["agree"], result["agree"] + len(result["disagree"]))
 
 
 def read(path: str, *, user_scale: Optional[float] = None) -> CadDrawing:
@@ -980,6 +1016,7 @@ def read(path: str, *, user_scale: Optional[float] = None) -> CadDrawing:
     t1 = time.perf_counter()
     _resolve_units(drawing, doc, user_scale)
     _normalise(drawing)
+    _check_dimensions(drawing)
     drawing.timings = {
         "read": round(t_read, 4),
         "units": round(time.perf_counter() - t1, 4),

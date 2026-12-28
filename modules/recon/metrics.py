@@ -300,6 +300,13 @@ def wall_metrics(drawing: Drawing, truth: dict) -> Optional[dict]:
     is the distance from sampled points on each reconstructed centreline to
     the truth; recall is the share of true wall that some reconstructed wall
     lies along.
+
+    ``mean_position_error_m`` is kept as it has always been computed, so that
+    figures stay comparable from one release to the next, but it is not how
+    far the walls are from where they were drawn. Against solid truth most of
+    it is the *doorways*: the centreline runs through them and the solid does
+    not. ``position_error_outside_openings_m`` is the same measure without
+    those samples, and :mod:`modules.recon.exactness` measures the faces.
     """
     walls_t = truth.get("walls")
     if not walls_t:
@@ -312,6 +319,7 @@ def wall_metrics(drawing: Drawing, truth: dict) -> Optional[dict]:
     if not found:
         return {"reported": 0}
 
+    outside = None
     if "polygon" in walls_t[0]:
         solid = unary_union([Polygon(w["polygon"]).buffer(0) for w in walls_t])
         thickness = truth.get("wall_thickness_m")
@@ -329,6 +337,16 @@ def wall_metrics(drawing: Drawing, truth: dict) -> Optional[dict]:
         pts = shapely.points(xs, ys)
         dists = [0.0 if inside[i] else float(shapely.distance(solid, pts[i]))
                  for i in range(len(xs))]
+        spans: Dict[str, List[Tuple[float, float]]] = {}
+        for o in drawing.openings:
+            spans.setdefault(o.wall_id, []).append(
+                (o.offset - o.width / 2.0 - 0.05, o.offset + o.width / 2.0 + 0.05))
+        outside = []
+        for i, dist in enumerate(dists):
+            w = found[i // len(ks)][2]
+            at = float(ks[i % len(ks)]) * w.length
+            if not any(lo <= at <= hi for lo, hi in spans.get(w.id, ())):
+                outside.append(dist)
         cover = unary_union([LineString([a, b]).buffer(max(w.thickness, 0.05) / 2 + 0.05)
                              for a, b, w in found])
         recall = solid.intersection(cover).area / solid.area if solid.area else None
@@ -362,6 +380,8 @@ def wall_metrics(drawing: Drawing, truth: dict) -> Optional[dict]:
     return {
         "reported": len(found),
         "mean_position_error_m": round(sum(dists) / len(dists), 4) if dists else None,
+        "position_error_outside_openings_m": round(sum(outside) / len(outside), 4)
+        if outside else None,
         "within_0_1m": round(sum(1 for d in dists if d <= 0.1) / len(dists), 4) if dists else None,
         "recall": round(recall, 4) if recall is not None else None,
         "thickness_error_m": round(thick_err, 4) if thick_err is not None else None,

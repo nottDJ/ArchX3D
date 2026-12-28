@@ -732,6 +732,13 @@ def export_scene(config, graph=None, room_transforms=None, *, building=None, lig
             glb_failed = True
 
     if export_cfg.get("blend", True):
+        # Sliders to open each door with, for a person working in Blender. Added
+        # here so that they cannot reach the GLB, which is already written.
+        try:
+            controls = blender_build.add_open_controls()
+            print(f"[EXPORT] {controls} door and window leaves given an 'open' slider")
+        except Exception as e:  # noqa: BLE001 - never lose the file over a slider
+            print(f"[WARN] No 'open' sliders on the doors: {e}")
         try:
             bpy.ops.wm.save_as_mainfile(filepath=OUTPUT_BLEND_PATH)
             print(f"[EXPORT] Blend saved: {OUTPUT_BLEND_PATH}")
@@ -1044,7 +1051,8 @@ def main():
     # thicknesses, floors on the real footprint, openings as actual holes.
     materials = {"wall": wall_mat, "floor": floor_mat, "ceiling": ceiling_mat,
                  "glass": create_material("Glass", "#BFD9E8", 0.05, 0.0),
-                 "door": create_material("DoorLeaf", "#8D6E63", 0.6, 0.0)}
+                 "door": create_material("DoorLeaf", "#8D6E63", 0.6, 0.0),
+                 "frame": create_material("OpeningFrame", "#ECE7DF", 0.5, 0.0)}
     report = blender_build.build(
         building, materials,
         wall_height=config.get("wall_height"),

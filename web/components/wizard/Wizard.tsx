@@ -135,6 +135,8 @@ export function Wizard() {
   const [wallHeight, setWallHeight] = useState("");
   const [drawingScale, setDrawingScale] = useState("");
   /** Asked before an analysis replaces a review the user has edited. */
+  /** Floors put in order by hand, bottom first; null leaves it to the drawing. */
+  const [storeys, setStoreys] = useState<string[][] | null>(null);
   const [confirmReplace, setConfirmReplace] = useState(false);
   /** Why no model can be built on this computer; `null` when one can. */
   const [buildProblem, setBuildProblem] = useState<string | null>(null);
@@ -166,6 +168,7 @@ export function Wizard() {
     setRejected([]);
     setWallHeight(project.analysis_options?.wall_height?.toString() ?? "");
     setDrawingScale(project.analysis_options?.scale?.toString() ?? "");
+    setStoreys(project.analysis_options?.storeys ?? null);
   }, []);
 
   useEffect(() => {
@@ -183,6 +186,7 @@ export function Wizard() {
         setRejected([]);
         setWallHeight("");
         setDrawingScale("");
+        setStoreys(null);
         setResumeFailed(false);
       }
       setResuming(false);
@@ -461,7 +465,7 @@ export function Wizard() {
       return null;
     }, "Could not remove the image");
 
-  const handleAnalyse = (replaceEdits = false) =>
+  const handleAnalyse = (replaceEdits = false, floors: string[][] | null = storeys) =>
     run(async () => {
       if (!projectId) return null;
       const height = Number(wallHeight);
@@ -475,10 +479,13 @@ export function Wizard() {
           use_ai: useAi,
           ...(wallHeight ? { wall_height: height } : {}),
           ...(drawingScale ? { scale: Number(drawingScale) } : {}),
+          ...(floors ? { storeys: floors } : {}),
           ...(replaceEdits ? { replace_edits: true } : {}),
         });
         setConfirmReplace(false);
         setJob(started);
+        // Where an analysis shows its progress, whichever step asked for it.
+        setStep("images");
         return started;
       } catch (exc) {
         if (exc instanceof WizardApiError && exc.code === "review_edited") {
@@ -489,6 +496,13 @@ export function Wizard() {
         throw exc;
       }
     }, "Could not start the analysis");
+
+  /** Stack the plans as the user says, which means reading the drawing again. */
+  const handleStoreys = (floors: string[][]) => {
+    // Kept, so that agreeing to replace an edited review still applies it.
+    setStoreys(floors);
+    void handleAnalyse(false, floors);
+  };
 
   /** Stop the running job. The server leaves the project as it was. */
   const handleCancel = async () => {
@@ -706,6 +720,7 @@ export function Wizard() {
             review={review}
             busy={busy}
             onApply={handleApplyEdits}
+            onStoreys={handleStoreys}
             onGenerate={handleGenerate}
           />
         )}
@@ -754,7 +769,12 @@ export function Wizard() {
 
         <ConfirmDialog
           open={confirmReplace}
-          onOpenChange={setConfirmReplace}
+          onOpenChange={(open) => {
+            setConfirmReplace(open);
+            // Declined: a floor order asked for with it is not left waiting to
+            // be applied by some later analysis.
+            if (!open) setStoreys(manifest?.analysis_options?.storeys ?? null);
+          }}
           title="Replace your edited review?"
           description="You have edited this project's review. Analysing again starts a new one from the drawing. Your edited review is kept, and you can restore it from the review step."
           confirmLabel="Analyse again"
