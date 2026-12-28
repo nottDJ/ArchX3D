@@ -605,3 +605,20 @@ def test_the_review_page_orders_plans_not_storeys(tmp_path):
     again = build(tmp_path, plans, storeys=floors["buildings"])
     assert [(l.name, l.stats["structure"]) for l in again.levels()] == \
         [(l.name, l.stats["structure"]) for l in d.levels()]
+
+
+def test_a_storey_on_stilts_says_its_columns_are_missing(tmp_path):
+    """Twelve stand clear, one is in a wall, and none is built."""
+    import ezdxf
+    path = sheet(tmp_path / "s.dxf", row(["STILT FLOOR PLAN", "FIRST FLOOR PLAN"]))
+    doc = ezdxf.readfile(path)
+    k = {4: 1000.0, 6: 1.0}[doc.header["$INSUNITS"]]
+    for x, y in [(-5 + 4 * i, y) for i in range(6) for y in (-4, 13)] + [(0.1, 4.0)]:
+        doc.modelspace().add_lwpolyline(
+            [((x + a) * k, (y + b) * k) for a, b in ((0, 0), (.3, 0), (.3, .6), (0, .6))],
+            close=True, dxfattribs={"layer": "COLUMN"})
+    doc.saveas(path)
+    d = reconstruct(path)
+    assert [len(b.levels) for b in d.buildings] == [2]
+    said = [r["message"] for r in d.review if r["code"] == "COLUMNS_NOT_BUILT"]
+    assert len(said) == 1 and said[0].startswith("12 columns ")

@@ -213,6 +213,7 @@ def reconstruct(path: str, *,
 
         drawing = _assemble(path, cad, part, plan, wall_height=wall_height)
         _lower_parapets(drawing)
+        _report_columns(drawing, cad.prims)
         SR.settle(drawing.buildings, runs, part.structures, odd, drawing.review)
         if guessed:
             drawing.review.append({
@@ -305,6 +306,38 @@ def _lower_parapets(drawing: Drawing) -> None:
         drawing.warnings.append(
             "%.1f m of wall between a balcony or terrace and the open air was built as a parapet "
             "%.1f m high; the plan does not give its height" % (metres, PARAPET_HEIGHT))
+
+
+def _report_columns(drawing: Drawing, prims) -> None:
+    """Say how many columns stand clear of every wall, which are not built.
+
+    One in a wall is part of it. A storey on stilts has nothing else to stand on,
+    and a building shown floating over its car park needs a word of explanation.
+    """
+    from shapely.geometry import MultiPoint
+    from shapely.ops import unary_union
+    from .topology import wall_solids
+    solid = [g for b in drawing.buildings for l in b.levels if not l.repeats and l.walls
+             for g in (wall_solids(l.walls),) if g is not None]
+    if not solid:
+        return
+    built = unary_union(solid).buffer(0.02)
+    around = built.convex_hull.buffer(15.0)      # stilts stand well out from the core
+    found: Dict[tuple, bool] = {}
+    for p in prims:
+        if p.role != "column" or len(p.points) < 4:
+            continue
+        shape = MultiPoint(p.points).convex_hull
+        x0, y0, x1, y1 = shape.bounds
+        if 0.15 <= max(x1 - x0, y1 - y0) <= 2.0 and min(x1 - x0, y1 - y0) >= 0.1 and \
+                around.covers(shape) and not built.intersects(shape):
+            found[(round(shape.centroid.x, 1), round(shape.centroid.y, 1))] = True
+    if found:
+        drawing.review.append({
+            "code": "COLUMNS_NOT_BUILT",
+            "message": "%d column%s standing clear of the walls %s drawn and %s not built: the "
+                       "floor above shows without %s" % ((len(found),) + (
+                           ("", "is", "is", "it") if len(found) == 1 else ("s", "are", "are", "them")))})
 
 
 def _settle_envelopes(part: ST.Partition, envelope) -> None:
