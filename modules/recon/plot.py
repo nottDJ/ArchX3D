@@ -112,7 +112,7 @@ def _wrapping(rooms: Sequence[Room], walls: Sequence[Wall],
 def _says_open(label: str) -> bool:
     import re
     return bool(re.search(r"\b(SET ?BACK|OPEN|YARD|SITE|PLOT|COMPOUND|BOUNDARY|LAWN|GARDEN|"
-                          r"DRIVE ?WAY|ROAD|GATE|PATH|WAY)\b", label.upper()))
+                          r"DRIVE ?WAY|ROAD|GATE|PATH|WAY|SUMP|SEPTIC|TANK|BORE ?WELL|WELL)\b", label.upper()))
 
 
 def _body(w: Wall):

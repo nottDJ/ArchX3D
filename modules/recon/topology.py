@@ -212,7 +212,9 @@ _FROM_TEXT: Dict[str, str] = {
 _NOTE_WORDS = re.compile(
     r"\b(NOTE|NOTES|MIN|MAX|TYP|SIM|EQ|O\.?C|A\.?F\.?F|GYP|OSB|BD|PLYWD|CONT"
     r"|SEE|REF|DETAIL|SECT|SHT|SHEET|SCALE|REV|SPEC|CODE|GA|CLG|FIN|VERIFY"
-    r"|EXIST|EXISTING|PROVIDE|INSTALL|ALL|EACH)\b", re.I)
+    r"|EXIST|EXISTING|PROVIDE|INSTALL|ALL|EACH"
+    # What a view is called, and where a stair goes: GROUND FLOOR PLAN, UP TO TERRACE.
+    r"|PLANS?|ELEVATIONS?|SECTIONS?|(?:UP|DN|DOWN)\.? TO)\b", re.I)
 
 
 def _is_room_name(text: str) -> bool:
@@ -235,7 +237,10 @@ def _is_room_name(text: str) -> bool:
     letters = sum(c.isalpha() for c in body)
     if letters < 2 or letters / max(len(body), 1) < 0.6:
         return False
-    if any(ch in s for ch in '"#@/\\*+=%:;'):
+    if any(ch in s for ch in '"#@\\*=%:;'):
+        return False
+    # LIVING/DINING is one room with two uses; D1/W2 is nothing to live in.
+    if ("/" in s or "+" in s) and room_type_of(s)[0] == "unknown":
         return False
     if _NOTE_WORDS.search(s):
         return False
@@ -245,7 +250,8 @@ def _is_room_name(text: str) -> bool:
 
 
 #: A name that says it is a room is one at any size, whatever the room is for.
-_SAYS_ROOM = re.compile(r"\b(ROOM|RM)\b", re.I)
+#: So is the name of a room there is no type for.
+_SAYS_ROOM = re.compile(r"\b(ROOM|RM|PUJA|POOJAH?|PRAYER|MANDIR|GYM|LINEN)\b", re.I)
 
 
 def _name_height_band(cands: Sequence[Label]) -> Tuple[float, float]:
