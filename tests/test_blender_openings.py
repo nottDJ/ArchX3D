@@ -437,6 +437,27 @@ class TestJunctions:
         assert shape.distance(Point(corner)) < 1e-9
         assert shape.exterior.distance(Point(corner)) < 1e-9
 
+    def test_a_wall_ending_in_a_column_keeps_what_stands_proud(self):
+        """A 230 x 300 column on a corner and on a junction of 230 and 115 walls."""
+        _s, shape = outline([W("a", (0, 0), (0, 5.7), .23), W("b", (0, .15), (6, .15), .23),
+                             W("c", (-4, 5.55), (0, 5.55), .115), W("d", (0, 5.55), (4, 5.55), .23)])
+        want = unary_union([box(-.115, 0, .115, 5.7), box(-.115, .035, 6, .265),
+                            box(-4, 5.4925, 0, 5.6075), box(0, 5.435, 4, 5.665)])
+        assert shape.symmetric_difference(want).area < 1e-6
+
+    def test_the_corner_above_a_parapet_is_the_walls(self):
+        """A corner shared with a parapet was open from the parapet to the ceiling."""
+        walls = [W("a", (0, 0), (5, 0), .23), W("b", (5, 0), (5, 4), .23),
+                 W("p", (5, .0575), (8, .0575), .115, height=1.0)]
+        shell, _shape = outline(walls)
+        full = unary_union([Polygon(shell.solids[i]) for i in "ab"])
+        want = unary_union([box(0, -.115, 5.115, .115), box(4.885, -.115, 5.115, 4)])
+        assert full.symmetric_difference(want).area < 1e-9
+        assert max(v[2] for v in shell.mesh().verts) == 3.0
+        # What the parapet runs into is in the open above it, not covered by it.
+        assert {look for side in shell.sides(shell.by_id["b"]).values()
+                for _a, _b, look in side.runs} == {"outside"}
+
     def test_a_tee_adds_nothing_to_the_wall_it_meets(self):
         _s, shape = outline([W("a", (0, 0), (6, 0), 0.4), W("b", (3, 0), (3, 4), 0.1)])
         want = unary_union([box(0, -0.2, 6, 0.2), box(2.95, 0, 3.05, 4)])

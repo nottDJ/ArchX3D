@@ -29,6 +29,7 @@ The wall is then left out of the building and reported, not built.
 
 from __future__ import annotations
 
+import math
 from typing import Dict, List, Sequence, Set, Tuple
 
 from .ir import Opening, Room, Wall
@@ -112,7 +113,7 @@ def _wrapping(rooms: Sequence[Room], walls: Sequence[Wall],
 def _says_open(label: str) -> bool:
     import re
     return bool(re.search(r"\b(SET ?BACK|OPEN|YARD|SITE|PLOT|COMPOUND|BOUNDARY|LAWN|GARDEN|"
-                          r"DRIVE ?WAY|ROAD|GATE|PATH|WAY)\b", label.upper()))
+                          r"DRIVE ?WAY|ROAD|GATE|PATH|WAY|SUMP|SEPTIC|TANK|BORE ?WELL|WELL)\b", label.upper()))
 
 
 def _body(w: Wall):
@@ -166,6 +167,50 @@ def _standing_round(walls: Sequence[Wall], openings: Sequence[Opening],
     return out
 
 
+def _cut_back(walls: Sequence[Wall], lost: Sequence[Wall], openings: Sequence[Opening],
+              result) -> None:
+    """Take off a house wall what runs on past the house as the plot's wall.
+
+    Built on the boundary and as thick as the wall round the plot, the two are
+    one wall on paper. What is left of it past the last room, and past the last
+    wall that meets it, went with the plot.
+    """
+    from shapely.geometry import LineString, Polygon
+    rooms = [Polygon(r.polygon).buffer(0.05) for r in result.rooms]
+    bodies = {w.id: _body(w) for w in walls}
+    far = [_body(w).buffer(0.05) for w in lost]
+    for w in walls:
+        if not any(bodies[w.id].intersects(b) for b in far):
+            continue
+        wide = LineString([w.start, w.end]).buffer(w.thickness / 2.0 + 0.05, cap_style=2)
+        held: List[float] = []
+        for shape in rooms + [b for i, b in bodies.items() if i != w.id]:
+            met = wide.intersection(shape)
+            for q in getattr(met, "geoms", [met]):
+                if not q.is_empty and q.geom_type == "Polygon":
+                    held += [(x - w.start[0]) * w.direction[0] + (y - w.start[1]) * w.direction[1]
+                             for x, y in q.exterior.coords]
+        for o in openings:
+            if o.wall_id == w.id:
+                held += [o.offset - o.width / 2.0, o.offset + o.width / 2.0]
+        if not held:
+            continue
+        lo, hi, length = max(0.0, min(held)), min(w.length, max(held)), w.length
+        lo, hi = (lo if lo > 0.3 else 0.0), (hi if hi < length - 0.3 else length)
+        if (lo, hi) == (0.0, length) or hi - lo < 0.3:
+            continue
+        ends = {w.start: w.point_at(lo), w.end: w.point_at(hi)}
+        for n in result.nodes:
+            if w.id in n.wall_ids:
+                for old, new in ends.items():
+                    if math.dist(n.point, old) < 0.05:
+                        n.point = new
+        w.start, w.end = ends[w.start], ends[w.end]
+        for o in openings:
+            if o.wall_id == w.id:
+                o.offset = round(o.offset - lo, 6)
+
+
 def set_apart(plan_walls: Sequence[Wall], walls: List[Wall], openings: List[Opening],
               result, part, prims: Sequence = ()) -> List[str]:
     """Take the wall round the plot, and the ground inside it, out of the plan.
@@ -197,7 +242,9 @@ def set_apart(plan_walls: Sequence[Wall], walls: List[Wall], openings: List[Open
         n.wall_ids = [i for i in n.wall_ids if i not in gone]
     result.nodes[:] = [n for n in result.nodes if n.wall_ids]
     openings[:] = [o for o in openings if o.wall_id not in gone]
+    lost = [w for w in walls if w.id in gone]
     walls[:] = [w for w in walls if w.id not in gone]
+    _cut_back(walls, lost, openings, result)
     for s in part.structures:
         s.walls[:] = [w for w in s.walls if w.id not in gone]
     part.structures[:] = [s for s in part.structures if s.walls]

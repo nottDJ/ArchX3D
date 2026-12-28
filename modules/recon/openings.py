@@ -2316,6 +2316,11 @@ def _other_leaf(e: Evidence, claimant: Evidence, walls: Sequence[Wall], skip: st
     return None
 
 
+#: How much of an opening's width a line has to run to be its glass. The leaf of
+#: a sliding door is half as long, and as much more as it laps over the other.
+GLASS_SHARE = 0.7
+
+
 class _KindIndex:
     """Opening-layer line work and swings, indexed once per drawing.
 
@@ -2350,7 +2355,7 @@ class _KindIndex:
         count = 0
         for i in sorted(int(k) for k in self.tree.query(area)):
             seg_len, ang, line = self.segments[i]
-            if seg_len < e.width * 0.55:
+            if seg_len < e.width * GLASS_SHARE:
                 continue
             if abs(((ang - e.angle + 90) % 180) - 90) > 10.0:
                 continue

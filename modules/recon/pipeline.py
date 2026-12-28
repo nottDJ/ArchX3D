@@ -197,6 +197,8 @@ def reconstruct(path: str, *,
         cad = sheets[0]
         for sheet in sheets:
             read_plans(sheet, timings, seen, wall_height)
+        guessed = any(p.walls.stats.get("selection") == "geometry" and p.walls.method == "single-line"
+                      for p in seen)
         if join is not None:
             seen = [join(seen)]
         cad, wall_result, part = seen[0].cad, seen[0].walls, seen[0].part
@@ -210,7 +212,15 @@ def reconstruct(path: str, *,
         timings["levels"] = round(time.perf_counter() - t, 3)
 
         drawing = _assemble(path, cad, part, plan, wall_height=wall_height)
+        _lower_parapets(drawing)
+        _report_columns(drawing, cad.prims)
         SR.settle(drawing.buildings, runs, part.structures, odd, drawing.review)
+        if guessed:
+            drawing.review.append({
+                "code": "WALLS_GUESSED",
+                "message": "no layer says which lines are walls and most are drawn single, so "
+                           "every line that nothing else explains was built as a wall; "
+                           "counters and fittings may be among them"})
         t = time.perf_counter()
         # Of the storeys drawn: a copy rests on the same entities as its original.
         drawing.source_evidence = EV.source_evidence(cad, drawing.as_drawn())
@@ -252,6 +262,82 @@ def reconstruct(path: str, *,
                            wall_result=wall_result, model=drawing,
                            error=exc.as_dict())
         raise
+
+
+#: How high a wall round a balcony is built, in metres: a plan does not say.
+PARAPET_HEIGHT = 1.0
+#: Outdoor rooms that are walled only to keep people from falling.
+_RAILED = frozenset({"balcony", "terrace", "deck"})
+
+
+def _lower_parapets(drawing: Drawing) -> None:
+    """Build the wall between a balcony and the open air as a parapet.
+
+    Drawn with two lines like any wall, it was built to the ceiling, and the
+    balcony was a box without a roof. A wall with an indoor room anywhere along
+    it, or with a window in it, or between two balconies, stays a wall.
+    """
+    from shapely.geometry import LineString, Polygon
+    from shapely.ops import unary_union
+    metres = 0.0
+    for building in drawing.buildings:
+        for level in building.levels:
+            open_air = [Polygon(r.polygon).buffer(0) for r in level.rooms if r.room_type in _RAILED]
+            if not open_air:
+                continue
+            indoors = unary_union([Polygon(r.polygon).buffer(0) for r in level.rooms + level.spaces
+                                   if r.room_type not in _RAILED])
+            for w in level.walls:
+                if w.opening_ids or w.length < 0.2:
+                    continue
+                n, off = w.normal, w.thickness / 2.0 + 0.05
+                a, b = (w.point_at(d) for d in (min(0.1, w.length / 4), w.length - min(0.1, w.length / 4)))
+                sides = [LineString([(p[0] + k * n[0] * off, p[1] + k * n[1] * off) for p in (a, b)])
+                         for k in (1.0, -1.0)]
+                beside = [[r for r in open_air if r.intersection(s).length > 0.5 * s.length]
+                          for s in sides]
+                if any(indoors.intersects(s) for s in sides) or \
+                        bool(beside[0]) == bool(beside[1]):
+                    continue
+                w.height = min(PARAPET_HEIGHT, level.height)
+                if not level.repeats:
+                    metres += w.length
+    if metres:
+        drawing.warnings.append(
+            "%.1f m of wall between a balcony or terrace and the open air was built as a parapet "
+            "%.1f m high; the plan does not give its height" % (metres, PARAPET_HEIGHT))
+
+
+def _report_columns(drawing: Drawing, prims) -> None:
+    """Say how many columns stand clear of every wall, which are not built.
+
+    One in a wall is part of it. A storey on stilts has nothing else to stand on,
+    and a building shown floating over its car park needs a word of explanation.
+    """
+    from shapely.geometry import MultiPoint
+    from shapely.ops import unary_union
+    from .topology import wall_solids
+    solid = [g for b in drawing.buildings for l in b.levels if not l.repeats and l.walls
+             for g in (wall_solids(l.walls),) if g is not None]
+    if not solid:
+        return
+    built = unary_union(solid).buffer(0.02)
+    around = built.convex_hull.buffer(15.0)      # stilts stand well out from the core
+    found: Dict[tuple, bool] = {}
+    for p in prims:
+        if p.role != "column" or len(p.points) < 4:
+            continue
+        shape = MultiPoint(p.points).convex_hull
+        x0, y0, x1, y1 = shape.bounds
+        if 0.15 <= max(x1 - x0, y1 - y0) <= 2.0 and min(x1 - x0, y1 - y0) >= 0.1 and \
+                around.covers(shape) and not built.intersects(shape):
+            found[(round(shape.centroid.x, 1), round(shape.centroid.y, 1))] = True
+    if found:
+        drawing.review.append({
+            "code": "COLUMNS_NOT_BUILT",
+            "message": "%d column%s standing clear of the walls %s drawn and %s not built: the "
+                       "floor above shows without %s" % ((len(found),) + (
+                           ("", "is", "is", "it") if len(found) == 1 else ("s", "are", "are", "them")))})
 
 
 def _settle_envelopes(part: ST.Partition, envelope) -> None:

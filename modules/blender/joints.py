@@ -241,6 +241,19 @@ def _clusters(ends: Sequence[_End]) -> List[List[_End]]:
     return list(groups.values())
 
 
+def _passes(e: _End, f: _End) -> bool:
+    """Whether a wall comes out past the far side of another it meets.
+
+    A column drawn with the walls stands a little proud of them, and the wall in
+    line with it ends where the column does. It neither stops against the other
+    wall nor shares a corner with it: cut as if it did, the column lost its nib.
+    """
+    if abs(_cross(e.a, f.a)) < PARALLEL_SIN:
+        return False
+    v = f.local(e.p)[1]
+    return abs(v) > f.h + 5e-3 and (v > 0) != (_cross(f.a, e.a) > 0)
+
+
 def _run_into(e: _End, others: Sequence[Tuple[int, _End]], holes) -> Optional[Profile]:
     """The profile of a wall that stops against the side of another."""
     best = None
@@ -250,6 +263,8 @@ def _run_into(e: _End, others: Sequence[Tuple[int, _End]], holes) -> Optional[Pr
         u, v = f.local(e.p)
         if not (0.0 <= u <= f.length) or abs(v) > f.h + REACH_TOLERANCE:
             continue
+        if _passes(e, f):
+            return None
         if best is None or abs(v) < best[0]:
             best = (abs(v), index, f)
     if best is None:
@@ -316,7 +331,11 @@ def end_profiles(walls: Sequence[dict],
         out[e.wall] = ((_to_wall(e, profile), end) if e.which == 0
                        else (start, _to_wall(e, profile)))
 
+    clusters: List[List[_End]] = []
     for cluster in _clusters(ends):
+        past = [e for e in cluster if any(_passes(e, f) for f in cluster if f.wall != e.wall)]
+        clusters += [[e for e in cluster if not any(e is q for q in past)]] + [[e] for e in past]
+    for cluster in clusters:
         cluster = _distinct(cluster)
         if not cluster:
             continue

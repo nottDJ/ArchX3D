@@ -132,6 +132,10 @@ class Setting:
         self.level = level
         self.rooms = {str(r.get("id")): r for r in level.get("rooms", [])}
         self.walls = Areas((ring, wid) for wid, ring in solids.items())
+        #: Parapets. A wall one of them runs into is in the open above it.
+        self.low = {w.get("id") for w in level.get("walls", []) if w.get("height") and
+                    float(w["height"]) < 0.75 * max(
+                        float(x.get("height") or level.get("height") or 2.7) for x in level["walls"])}
         self.floors = Areas()
         self.missing = Areas()
         for rid, room in self.rooms.items():
@@ -169,8 +173,9 @@ class Setting:
         return self._look(p, p, wall_id, self.walls, self.floors)
 
     def _look(self, p: XY, farther: XY, wall_id: str, walls: Areas, floors: Areas) -> str:
-        if any(w != wall_id for w in walls.at(p)):
-            return COVERED
+        against = [w for w in walls.at(p) if w != wall_id]
+        if against:
+            return OUTSIDE if wall_id not in self.low and self.low.issuperset(against) else COVERED
         if self.courts.at(p):
             return OUTSIDE
         found = self._room(p, floors) or self._room(farther, floors)

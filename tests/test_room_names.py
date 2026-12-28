@@ -69,3 +69,21 @@ def test_the_furnisher_is_told_of_the_living_hall_too(tmp_path):
     texts = {t["text"]: t["room_type"] for t in reconstruct(out).semantic_document["texts"]}
     assert texts == {"MBR": "master_bedroom", "BED-1": "bedroom", "KITCHEN": "kitchen",
                      "HALL": "living_room", "SITOUT": "balcony"}
+
+
+@pytest.mark.parametrize("text, named", [
+    ("LIVING/DINING", True), ("BATH/WC", True), ("KITCHEN+DINING", True),
+    ("D1/W2", False), ("2X4 W/STUDS", False),
+    ("GROUND FLOOR PLAN", False), ("SECTION A-A", False), ("UP TO TERRACE", False),
+])
+def test_what_may_name_a_room(text, named):
+    assert T._is_room_name(text) is named
+
+
+def test_a_room_without_a_type_keeps_its_name_beside_larger_text():
+    """GYM and POOJA were lost whenever the sheet's title was lettered larger."""
+    labels = [T.Label(id="t%d" % i, text=t, point=(x, 0.0), height=h, layer="TEXT")
+              for i, (t, x, h) in enumerate([("GYM", 0, .18), ("POOJA", 9, .18), ("KITCHEN", 18, .18),
+                                             ("PLATFORM", 27, .18), ("BLOCK ONE", 36, .35)])]
+    got = T.gather_room_labels(type("Sheet", (), {"labels": labels})())
+    assert [g.text for g in got] == ["GYM", "POOJA", "KITCHEN", "BLOCK ONE"]

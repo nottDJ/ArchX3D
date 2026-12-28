@@ -1809,6 +1809,7 @@ def read(path: str, *, user_scale: Optional[float] = None) -> CadDrawing:
     _resolve_units(drawing, doc, user_scale)
     _fill_out_wide_lines(drawing)
     _normalise(drawing)
+    _name_grid_lines(drawing)
     _check_dimensions(drawing)
     drawing.timings = {
         "read": round(t_read, 4),
@@ -2012,6 +2013,40 @@ def survey_outlying(prims: Sequence[Prim],
         # cluster of comparable size beside it is another drawing on the sheet.
         "different_scale": ratio < _OUTLYING_SCALE_RATIO,
     }
+
+
+#: Radius of the circle a grid line's number is written in, in metres.
+GRID_BUBBLE = (0.1, 1.0)
+
+
+def _name_grid_lines(drawing: CadDrawing) -> None:
+    """Know a grid line on a layer of no known name by the circle at its end.
+
+    A column grid runs down the middle of the walls and across every room. On a
+    layer that says so it is never looked at; on any other it cut each room up
+    and lay along the glass of every window.
+    """
+    prims = [p for p in drawing.prims if p.role == C.UNKNOWN]
+    bubbles = []
+    for p in prims:
+        if p.dxftype != "CIRCLE" or len(p.points) < 8:
+            continue
+        xs, ys = [q[0] for q in p.points], [q[1] for q in p.points]
+        r = (max(xs) - min(xs)) / 2.0
+        if GRID_BUBBLE[0] <= r <= GRID_BUBBLE[1]:
+            bubbles.append((((max(xs) + min(xs)) / 2.0, (max(ys) + min(ys)) / 2.0), r))
+    for p in prims if len(bubbles) >= 2 else ():
+        if len(p.points) != 2 or p.closed:
+            continue
+        a, b = p.points
+        length = math.dist(a, b)
+        for end, far in ((a, b), (b, a)):
+            for c, r in bubbles:
+                off = abs((c[0] - far[0]) * (end[1] - far[1])
+                          - (c[1] - far[1]) * (end[0] - far[0])) / max(length, 1e-9)
+                if length > 4.0 * r and off < 0.1 * r and \
+                        abs(math.dist(end, c) - r) < 0.1 * r and math.dist(far, c) > length:
+                    p.role, p.reason = C.GRID, "ends at the circle with its number"
 
 
 def _written_lengths(drawing: CadDrawing) -> List[tuple]:
