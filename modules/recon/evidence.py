@@ -347,7 +347,8 @@ def source_evidence(cad: CadDrawing, model: Drawing) -> Dict[str, object]:
     and vision stages search.
     """
     cited = set()
-    links: Dict[str, Dict[str, List[str]]] = {"walls": {}, "rooms": {}, "openings": {}}
+    links: Dict[str, Dict[str, List[str]]] = {"walls": {}, "rooms": {}, "spaces": {},
+                                              "openings": {}}
     for level in model.levels():
         for w in level.walls:
             links["walls"][w.id] = list(w.source_ids)
@@ -355,6 +356,9 @@ def source_evidence(cad: CadDrawing, model: Drawing) -> Dict[str, object]:
         for r in level.rooms:
             links["rooms"][r.id] = list(r.source_ids)
             cited.update(r.source_ids)
+        for sp in level.spaces:
+            links["spaces"][sp.id] = list(sp.source_ids)
+            cited.update(sp.source_ids)
         for o in level.openings:
             links["openings"][o.id] = list(o.source_ids)
             cited.update(o.source_ids)

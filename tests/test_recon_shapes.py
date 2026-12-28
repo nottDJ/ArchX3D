@@ -11,6 +11,8 @@ import sys
 import pytest
 
 from modules.recon import curves as CV
+from modules.recon import spaces as SP
+from modules.recon import validate as V
 from modules.recon import walls as W
 from modules.recon.ir import Opening, Wall, drawing_from_dict
 from modules.recon.metrics import evaluate
@@ -50,7 +52,9 @@ SHEETS = {
     "s07_diagonal_walls": EXACT, "s12_thin_partitions": EXACT, "s13_cavity_wall": EXACT,
     "s14_plaster_lines": EXACT, "s15_insulated_wall": EXACT, "s16_poche": EXACT,
     "s19_full_sheet": EXACT, "s21_shopfront": 0.002, "s22_curtain_wall": 5e-4,
-    "s23_glass_without_mullions": 5e-4, "s24_glass_that_is_no_wall": EXACT,
+    "s23_glass_without_mullions": 5e-4, "s08_courtyard": 3e-4, "s09_shafts": EXACT,
+    "s25_courtyard_in_second_part": 5e-4, "s26_lift_in_the_middle": EXACT,
+    "s27_stilt_parking": EXACT, "s28_great_hall": EXACT, "s24_glass_that_is_no_wall": EXACT,
 }
 
 
@@ -231,3 +235,169 @@ class TestWallsOfGlass:
                        width=2.4, height=1.2, sill_height=0.9, thickness=0.05)]
         new = W.glaze([wall], {"w1": (((0.0, 0.0), (4.0, 0.0)), None)}, old)
         assert old == [] and wall.opening_ids == [o.id for o in new]
+
+
+def spaces(d):
+    return [s for l in d.levels() for s in l.spaces]
+
+
+class TestSpacesThatAreNotRooms:
+    @pytest.mark.parametrize("text", [
+        "LIFT", "LIFT 1", "Lift No. 2", "LIFT SHAFT", "PASSENGER LIFT", "ELEV.", "FIRE LIFT",
+        "LIFT 1500X1500", "DUCT", "A/C DUCT", "PLUMBING SHAFT", "ELEC. DUCT", "O.T.S. DUCT"])
+    def test_names_of_shafts(self, text):
+        assert SP.kind_of_name(text) == SP.SHAFT
+
+    @pytest.mark.parametrize("text", [
+        "COURT YARD", "COURTYARD", "INNER COURT", "OPEN TO SKY", "O.T.S.", "OTS",
+        "LIGHT WELL", "COURTYARD OPEN TO SKY"])
+    def test_names_of_courts(self, text):
+        assert SP.kind_of_name(text) == SP.COURTYARD
+
+    @pytest.mark.parametrize("text", [
+        "LIFT LOBBY", "DUCT ROOM", "LIFT MACHINE ROOM", "FORECOURT", "TENNIS COURT",
+        "FOOD COURT", "COURT", "COURT ROOM", "OPEN TO SKY TERRACE", "STAIR WELL",
+        "SHAFTESBURY SUITE", "OPEN KITCHEN", "WATER", ""])
+    def test_names_of_neither(self, text):
+        assert SP.kind_of_name(text) is None
+
+    def test_a_court_is_a_hole_in_the_floor(self):
+        d, truth, _m = model("s08_courtyard")
+        level = next(d.levels())
+        assert [(s.room_type, s.is_exterior) for s in level.spaces] == [("courtyard", True)]
+        assert len(level.footprint_holes) == 1
+        assert level.footprint_area == pytest.approx(truth["footprint_area_m2"], rel=1e-4)
+
+    def test_a_window_onto_the_court_looks_outside(self):
+        d, _t, _m = model("s08_courtyard")
+        centre = at(d, (7.0, 6.0))
+        onto = [o for o in d.openings if math.dist(o.position, centre) < 2.6]
+        assert len(onto) == 4 and all(len(o.rooms) == 1 for o in onto)
+
+    def test_shafts_are_floored_and_a_light_well_is_not(self):
+        d, _t, _m = model("s09_shafts")
+        level = next(d.levels())
+        assert sorted(s.room_type for s in level.spaces) == ["courtyard"] + ["shaft"] * 3
+        from shapely.geometry import Point, Polygon
+        assert len(level.footprint_holes) == 1
+        assert Polygon(level.footprint_holes[0]).contains(Point(at(d, (5.0, 8.0))))
+
+    def test_a_court_in_the_smaller_part_is_listed_and_seen_by_validation(self):
+        d, _t, m = model("s25_courtyard_in_second_part")
+        level = next(d.levels())
+        assert len(level.footprint_parts) == 2 and len(level.footprint_holes) == 1
+        from shapely.geometry import Polygon
+        hole = Polygon(level.footprint_holes[0]).representative_point()
+        assert [Polygon(p).contains(hole) for p in level.footprint_parts] == [False, True]
+        assert m["footprint"]["iou"] > 0.999
+        # The hole is where the court is, so rooms fill nearly all of the rest.
+        solid = sum(Polygon(p).area for p in level.footprint_parts) - Polygon(
+            level.footprint_holes[0]).area
+        coverage = V.validate(level).checks["area_coverage"]
+        assert coverage == pytest.approx(level.floor_area / solid, abs=2e-3)
+
+    def test_a_lift_in_the_middle_of_a_floor_leaves_no_hole(self):
+        d, truth, _m = model("s26_lift_in_the_middle")
+        level = next(d.levels())
+        assert [s.room_type for s in level.spaces] == ["shaft"]
+        assert level.footprint_holes == []
+        assert level.footprint_area == pytest.approx(18.23 * 12.23, rel=1e-4)
+
+    @pytest.mark.parametrize("name", [
+        "s08_courtyard", "s09_shafts", "s25_courtyard_in_second_part", "s26_lift_in_the_middle"])
+    def test_nothing_points_at_a_room_that_is_not_there(self, name):
+        from modules.recon.compat import to_geometry_json
+        d, _t, _m = model(name)
+        rooms = {r.id for r in d.rooms}
+        shut = {s.id for s in spaces(d)}
+        assert shut and not rooms & shut
+        openings = {o.id for o in d.openings}
+        for o in d.openings:
+            assert set(o.rooms) <= rooms
+        for r in d.rooms:
+            assert set(r.neighbour_ids) <= rooms and set(r.opening_ids) <= openings
+        geometry = to_geometry_json(d)
+        assert {r["id"] for r in geometry["rooms"]} == rooms
+        assert all(set(o["rooms"]) <= rooms for o in geometry["openings"])
+        assert set(d.source_evidence["links"]["rooms"]) == rooms
+        assert set(d.source_evidence["links"]["spaces"]) == shut
+
+    def test_spaces_survive_a_round_trip_and_an_older_file_has_none(self):
+        d, _t, _m = model("s09_shafts")
+        data = json.loads(json.dumps(d.as_dict()))
+        again = drawing_from_dict(data)
+        assert [(s.id, s.room_type, s.label, s.polygon) for s in spaces(again)] == \
+            [(s.id, s.room_type, s.label, s.polygon) for s in spaces(d)]
+        assert all(s.level_id == l.id for l in again.levels() for s in l.spaces)
+        for b in data["buildings"]:
+            for l in b["levels"]:
+                l.pop("spaces")
+        assert spaces(drawing_from_dict(data)) == []
+
+
+def small_plan(tmp_path, mark):
+    """Four named rooms and a 2 x 2 m cell with no door; ``mark`` draws in it."""
+    s = M.Shape("cell")
+    s.box(0, 0, 12, 8, 0.23), s.wall((0, 4), (12, 4), 0.115), s.wall((6, 0), (6, 8), 0.115)
+    s.wall((10, 4), (10, 6), 0.115), s.wall((10, 6), (12, 6), 0.115)
+    s.door((3, 4), t=0.115), s.door((8, 4), t=0.115), s.door((6, 2), 90, t=0.115)
+    s.door((3, 0), 0, 1.0), s.window((9, 0)), s.window((3, 8)), s.window((8, 8))
+    for n, p in (("LIVING", (3, 2)), ("KITCHEN", (9, 2)), ("BEDROOM", (3, 6)), ("STUDY", (8, 6))):
+        s.name_room(n, p)
+    s.outline()
+    mark(s)
+    return reconstruct(s.save(str(tmp_path)))
+
+
+class TestOnlyOnEvidence:
+    def test_a_closed_cell_with_no_name_stays_a_room_and_is_asked_about(self, tmp_path):
+        d = small_plan(tmp_path, lambda s: None)
+        assert len(d.rooms) == 5 and not spaces(d)
+        cell = min(d.rooms, key=lambda r: r.area)
+        asked = [r for r in d.review if r["code"] == "POSSIBLE_SHAFT"]
+        assert [r["room"] for r in asked] == [cell.id]
+
+    @pytest.mark.parametrize("mark", [
+        lambda s: s.text("DUCT", (11, 5)),
+        lambda s: (s.line((10.06, 4.06), (11.88, 5.94), "0"), s.line((10.06, 5.94), (11.88, 4.06), "0")),
+        lambda s: s.rect(10.2, 4.2, 11.7, 5.8, "A-LIFT")], ids=["name", "cross", "layer"])
+    def test_a_name_a_cross_or_a_lift_layer_says_it_is_a_shaft(self, tmp_path, mark):
+        d = small_plan(tmp_path, mark)
+        assert len(d.rooms) == 4 and [s.room_type for s in spaces(d)] == ["shaft"]
+        assert not [r for r in d.review if r["code"] == "POSSIBLE_SHAFT"]
+
+    @pytest.mark.parametrize("name", ["LIFT LOBBY", "DUCT ROOM", "FOOD COURT"])
+    def test_a_room_that_only_mentions_one_stays_a_room(self, tmp_path, name):
+        d = small_plan(tmp_path, lambda s: s.text(name, (11, 5), 0.15))
+        assert len(d.rooms) == 5 and not spaces(d)
+
+    def test_a_lift_drawn_in_a_named_room_does_not_take_the_room_away(self, tmp_path):
+        d = small_plan(tmp_path, lambda s: s.text("LIFT", (1.0, 1.0)))
+        assert "LIVING" in {r.label for r in d.rooms} and not spaces(d)
+
+    def test_an_unnamed_court_is_asked_about_and_keeps_its_floor(self, tmp_path):
+        s = M.courtyard()
+        for e in list(s.msp.query("TEXT")):
+            if e.dxf.text in ("COURTYARD", "OPEN TO SKY"):
+                s.msp.delete_entity(e)
+        d = reconstruct(s.save(str(tmp_path)))
+        assert len(d.rooms) == 5 and not spaces(d)
+        assert next(d.levels()).footprint_holes == []
+        assert [r["code"] for r in d.review].count("POSSIBLE_COURTYARD") == 1
+
+
+class TestVeryLargeSpaces:
+    def test_eight_hundred_square_metres_of_parking_is_a_room(self):
+        d, _t, _m = model("s27_stilt_parking")
+        parking = next(r for r in d.rooms if r.label == "STILT PARKING")
+        assert parking.area > 800.0 and len(parking.holes) == 1
+        assert next(d.levels()).footprint_area == pytest.approx(40.23 * 23.23, rel=1e-4)
+
+    def test_a_hall_needs_no_name_to_be_one(self):
+        d, _t, _m = model("s28_great_hall")
+        assert max(r.area for r in d.rooms) == pytest.approx(586.58, abs=0.05)
+
+    def test_the_ground_inside_a_compound_wall_is_not_a_room(self):
+        d = reconstruct(os.path.join(SHAPES, "s29_compound_wall.dxf"), strict=False)
+        assert sorted(r.label for r in d.rooms) == ["BEDROOM", "LIVING"]
+        assert all(r.area < 52.0 for r in d.rooms)

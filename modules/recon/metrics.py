@@ -190,8 +190,13 @@ def _count(values) -> Dict[str, int]:
 # Footprint, rooms, walls, scale
 # ---------------------------------------------------------------------------
 
-def _model_footprint(drawing: Drawing):
-    """Every storey's envelope as drawn, in the drawing's own frame."""
+def _model_footprint(drawing: Drawing, holes: bool = False):
+    """Every storey's envelope as drawn, in the drawing's own frame.
+
+    With ``holes`` its open courts are cut out. Only asked for against a truth
+    that says where its own are; the converted ones give outlines alone.
+    """
+    courts: List = []
     from shapely.affinity import translate
     from shapely.geometry import Polygon
     from shapely.ops import unary_union
@@ -201,7 +206,11 @@ def _model_footprint(drawing: Drawing):
         for ring in level.footprint_parts or ([level.footprint] if level.footprint else []):
             if len(ring) >= 3:
                 parts.append(translate(Polygon(ring).buffer(0), ox, oy))
-    return unary_union(parts) if parts else Polygon()
+        if holes:
+            courts += [translate(Polygon(h).buffer(0), ox, oy)
+                       for h in level.footprint_holes if len(h) >= 3]
+    whole = unary_union(parts) if parts else Polygon()
+    return whole.difference(unary_union(courts)) if courts else whole
 
 
 def _solid(walls: Sequence[dict]):
@@ -288,7 +297,7 @@ def walled_regions(truth: dict) -> Optional[Tuple[List, List]]:
         return None
     listed = [r for r in truth.get("rooms") or [] if r.get("polygon")]
     if listed:
-        regions = [Polygon(r["polygon"]).buffer(0) for r in listed]
+        regions = [Polygon(r["polygon"], r.get("holes") or None).buffer(0) for r in listed]
     else:
         solid = _solid(walls)
         mass = unary_union([solid] + _closers(truth, solid))
@@ -395,7 +404,10 @@ def footprint_metrics(drawing: Drawing, truth: dict) -> Optional[dict]:
     if rings and isinstance(rings[0][0], (int, float)):
         rings = [rings]
     real = unary_union([Polygon(r).buffer(0) for r in rings if len(r) >= 3])
-    found = _model_footprint(drawing)
+    found = _model_footprint(drawing, holes="footprint_holes" in truth)
+    if truth.get("footprint_holes"):
+        real = real.difference(unary_union([Polygon(h).buffer(0)
+                                            for h in truth["footprint_holes"]]))
     if real.is_empty:
         return None
     inter = real.intersection(found).area

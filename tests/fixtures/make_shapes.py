@@ -73,6 +73,8 @@ class Shape:
         #: The holes that glass stands in: only as deep as the glass is.
         self.unfilled: List[Polygon] = []
         self.extra_truth: Dict[str, object] = {}
+        #: The truth settled before something that is no part of it was drawn.
+        self.fixed_truth: Optional[dict] = None
 
     # -- building ----------------------------------------------------------
 
@@ -225,11 +227,13 @@ class Shape:
     # -- truth ---------------------------------------------------------------
 
     def truth(self) -> dict:
+        if self.fixed_truth is not None:
+            return self.fixed_truth
         ox, oy = self.at
         mass = self.mass
         shut = unary_union([mass] + self.glass + [h.intersection(unary_union(self.solids).buffer(1e-4))
                                      for h in self.holes if h not in self.unfilled]).buffer(1e-4, join_style=2)
-        regions = [Polygon(h).difference(mass) for p in polygons(shut) for h in p.interiors]
+        regions = [unary_union([Polygon(p.exterior) for p in polygons(shut)]).difference(shut)]
         for g in self.glass:
             regions = [r.difference(g) for r in regions]
         regions = [q.buffer(1e-4, join_style=2) for r in regions
@@ -262,6 +266,7 @@ class Shape:
                        "area_m2": round(p.area, 4)} for p in polygons(mass)],
             "rooms": rooms, "not_rooms": spaces,
             "footprint": [_ring(p.exterior, ox, oy) for p in polygons(fp)],
+            "footprint_holes": [_ring(h, ox, oy) for p in polygons(fp) for h in p.interiors],
             "footprint_area_m2": round(fp.area, 4),
             "expect": {"buildings": 1, "levels": 1}, "units": "mm", "frame": "drawing",
             "source": {"dataset": "generated", "category": "shapes", "native_cad": False},
@@ -456,6 +461,89 @@ def shafts() -> Shape:
     s.not_rooms += [((5, 6), "LIFT"), ((5, 8), "O.T.S."), ((7, 6), "DUCT"), ((7, 8), "SHAFT")]
     s.courts.append((5, 8))
     s.outline()
+    return s
+
+
+def two_part_courtyard() -> Shape:
+    """A house in two parts that do not touch: the court is in the smaller.
+
+    They stand 370 mm apart, too close to be two buildings, so this is one
+    whose largest footprint part is not the one with the hole in it.
+    """
+    s = Shape("s25_courtyard_in_second_part")
+    t, ti = 0.23, 0.115
+    s.box(0, 0, 16, 12, t), s.wall((8, 0), (8, 12), ti)
+    s.door((8, 6), 90, t=ti), s.door((4, 0), 0, 1.0), s.window((12, 0)), s.window((4, 12))
+    s.name_room("LIVING", (4, 6)), s.name_room("BEDROOM", (12, 6))
+    # Set back from the first, so that no wall of one runs on into the other.
+    x, y = 16.6, 1.5
+    s.box(x, y, x + 10, y + 10, t), s.box(x + 3, y + 3, x + 7, y + 7, t)
+    s.wall((x, y + 5), (x + 3, y + 5), ti), s.wall((x + 7, y + 5), (x + 10, y + 5), ti)
+    s.door((x + 1.5, y + 5), t=ti), s.door((x + 8.5, y + 5), t=ti), s.door((x + 5, y + 3), 0, 1.0)
+    s.window((x + 5, y + 7)), s.door((x + 5, y), 0, 1.0), s.window((x + 5, y + 10))
+    s.name_room("STUDIO", (x + 5, y + 1.5)), s.name_room("GUEST BEDROOM", (x + 5, y + 8.5))
+    s.text("COURT YARD", (x + 5, y + 5))
+    s.not_rooms.append(((x + 5, y + 5), "COURT YARD")), s.courts.append((x + 5, y + 5))
+    s.outline()
+    return s
+
+
+def lift_core() -> Shape:
+    """A lift standing free in the middle of an office floor, named and crossed."""
+    s = Shape("s26_lift_in_the_middle")
+    t = 0.23
+    s.box(0, 0, 18, 12, t), s.box(8, 5, 10.2, 7.2, 0.2), s.wall((13, 0), (13, 12), 0.115)
+    s.door((9.1, 5), 0, 1.0, 0.2, side=-1), s.door((13, 6), 90, t=0.115)
+    s.door((4, 0), 0, 1.0), s.window((9, 12)), s.window((15.5, 0)), s.window((0, 6), 90)
+    s.line((8.1, 5.1), (10.1, 7.1), "LIFT"), s.line((8.1, 7.1), (10.1, 5.1), "LIFT")
+    s.text("LIFT", (9.1, 6.4)), s.not_rooms.append(((9.1, 6.1), "LIFT"))
+    s.name_room("OFFICE", (4, 9)), s.name_room("STORE", (15.5, 6))
+    s.outline()
+    return s
+
+
+def stilt_parking() -> Shape:
+    """800 m2 of parking under a block, columns in it and a core beside it."""
+    s = Shape("s27_stilt_parking")
+    t = 0.23
+    s.box(0, 0, 40, 23, t), s.box(16, 9, 24, 14, t), s.wall((20, 9), (20, 14), 0.115)
+    s.door((18, 9), 0, 1.0, side=-1), s.door((20, 11.5), 90, t=0.115)
+    s.opening("door", (6, 0), 0, 3.0, t), s.window((30, 23)), s.window((10, 23))
+    s.name_room("STILT PARKING", (8, 17)), s.name_room("LOBBY", (18, 12)), s.name_room("STORE", (22, 12))
+    s.outline()
+    for x in (6, 12, 28, 34):
+        for y in (5, 17):
+            s.rect(x - 0.2, y - 0.2, x + 0.2, y + 0.2, "COLUMN")
+    return s
+
+
+def great_hall() -> Shape:
+    """One hall of 30 x 20 m with no name in it, and a foyer that has one."""
+    s = Shape("s28_great_hall")
+    t = 0.3
+    s.box(0, 0, 30, 26, t), s.wall((0, 20), (30, 20), 0.2)
+    s.door((15, 20), 0, 1.8, 0.2), s.door((15, 26), 0, 1.8, t), s.window((0, 10), 90, 3.0, t)
+    s.window((30, 10), 90, 3.0, t), s.window((5, 26), 0, 1.5, t)
+    s.name_room("FOYER", (15, 23))
+    s.outline()
+    return s
+
+
+def compound() -> Shape:
+    """A house inside a boundary wall drawn like any other wall: the ground
+    between them is 700 m2, enclosed, and not a room."""
+    s = Shape("s29_compound_wall")
+    t, ti = 0.23, 0.115
+    s.box(8, 8, 20, 17, t), s.wall((14, 8), (14, 17), ti)
+    s.door((14, 12), 90, t=ti), s.door((11, 8), 0, 1.0), s.window((17, 8)), s.window((11, 17))
+    s.name_room("LIVING", (11, 12.5)), s.name_room("BEDROOM", (17, 12.5))
+    s.outline()
+    house = s.truth()
+    s.solids, s.holes = [], []
+    s.box(0, 0, 30, 28, 0.2)
+    s.outline()
+    s.text("SITE BOUNDARY", (4, 26))
+    s.fixed_truth = house
     return s
 
 
@@ -881,7 +969,8 @@ def apartment_floor(flats: int = 24, name: Optional[str] = None, per_core: int =
 
 SHAPES = [apse, bulged, round_tower, curved_corridor, hexagon, bay_window, diagonals, courtyard,
           shafts, open_plan, stone, thin, cavity, plastered, insulated, poche, columns, balcony,
-          full_sheet, one_layer_sheet, shopfront, curtain_wall, bare_glass, not_glass_walls]
+          full_sheet, one_layer_sheet, shopfront, curtain_wall, bare_glass, not_glass_walls,
+          two_part_courtyard, lift_core, stilt_parking, great_hall, compound]
 
 
 def main() -> None:
