@@ -38,6 +38,7 @@ from dataclasses import dataclass, field
 from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 
 from .ir import Node, Opening, Room, Wall
+from .spaces import KINDS as SPACE_KINDS
 
 XY = Tuple[float, float]
 
@@ -78,6 +79,8 @@ class Structure:
     region: object = None
     fragments: List[str] = field(default_factory=list)
     rooms: List[Room] = field(default_factory=list)
+    #: Shafts and courts: closed by its walls, and not rooms.
+    spaces: List[Room] = field(default_factory=list)
     openings: List[Opening] = field(default_factory=list)
     nodes: List[Node] = field(default_factory=list)
     footprint: List[XY] = field(default_factory=list)
@@ -469,6 +472,7 @@ def demote_roomless(part: Partition) -> List[str]:
         if gap <= FRAGMENT_REACH:
             best.walls.extend(s.walls)
             best.rooms.extend(s.rooms)
+            best.spaces.extend(s.spaces)
             best.openings.extend(s.openings)
             best.nodes.extend(s.nodes)
             from shapely.ops import unary_union
@@ -505,6 +509,10 @@ def distribute(part: Partition, *, rooms: Sequence[Room],
     walls bound it, an opening to the structure its host wall is in. Only a
     room bounded by no wall at all (a porch taken from the footprint outline)
     falls back to where it lies.
+
+    A shaft or a court arrives among the rooms, being enclosed like one, and
+    leaves them here: it goes to the structure's ``spaces``, and out of
+    ``rooms`` itself, so that no later stage links a door to it or counts it.
     """
     from shapely.geometry import Polygon
 
@@ -533,7 +541,9 @@ def distribute(part: Partition, *, rooms: Sequence[Room],
         if target is None:
             dropped["rooms"].append(r.id)
             continue
-        target.rooms.append(r)
+        (target.spaces if r.room_type in SPACE_KINDS else target.rooms).append(r)
+    if isinstance(rooms, list):
+        rooms[:] = [r for r in rooms if r.room_type not in SPACE_KINDS]
 
     for o in openings:
         s = owner.get(o.wall_id)
@@ -569,8 +579,7 @@ def distribute(part: Partition, *, rooms: Sequence[Room],
     for s in part.structures:
         s.footprint_parts.sort(key=lambda r: -Polygon(r).area)
         s.footprint = list(s.footprint_parts[0]) if s.footprint_parts else []
-        if s.footprint:
-            fp = Polygon(s.footprint)
-            s.footprint_holes = [h for h in holes
-                                 if len(h) >= 3 and fp.contains(Polygon(h).centroid)]
+        own = [Polygon(r).buffer(0) for r in s.footprint_parts]
+        s.footprint_holes = [h for h in holes if len(h) >= 3 and any(
+            p.contains(Polygon(h).buffer(0).representative_point()) for p in own)]
     return dropped
