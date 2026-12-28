@@ -219,7 +219,7 @@ def _settle_envelopes(part: ST.Partition, envelope) -> None:
                 s.footprint = list(kept[0])
                 continue
         footprint, holes, parts = _footprint(
-            s.rooms, wall_solids(s.walls, grow=0.004))
+            s.rooms, wall_solids(s.walls, grow=0.004), s.spaces)
         s.footprint, s.footprint_holes, s.footprint_parts = footprint, holes, parts
 
 
@@ -317,7 +317,8 @@ def _assemble(path, cad, part: ST.Partition, plan: LV.LevelPlan, *,
                 designation=ls.designation,
                 evidence=list(s.evidence) + list(ls.evidence),
                 confidence=ls.confidence, building_id=bid,
-                walls=s.walls, rooms=s.rooms, openings=s.openings, nodes=s.nodes,
+                walls=s.walls, rooms=s.rooms, spaces=s.spaces,
+                openings=s.openings, nodes=s.nodes,
                 footprint=s.footprint, footprint_holes=s.footprint_holes,
                 footprint_parts=s.footprint_parts,
                 bounds_min=bmin, bounds_max=bmax,

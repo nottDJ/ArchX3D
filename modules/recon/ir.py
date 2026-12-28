@@ -453,6 +453,10 @@ class Level:
     building_id: str = ""
     walls: List[Wall] = field(default_factory=list)
     rooms: List[Room] = field(default_factory=list)
+    #: Enclosed like rooms and not rooms: lift shafts and ducts
+    #: (``room_type`` ``"shaft"``) and courts open to the sky
+    #: (``"courtyard"``). See :mod:`modules.recon.spaces`.
+    spaces: List[Room] = field(default_factory=list)
     openings: List[Opening] = field(default_factory=list)
     nodes: List[Node] = field(default_factory=list)
     #: Stairs climbing from this storey to the next.
@@ -565,6 +569,7 @@ class Level:
             "footprint_parts": [[list(p) for p in r] for r in self.footprint_parts],
             "walls": [w.as_dict() for w in self.walls],
             "rooms": [r.as_dict() for r in self.rooms],
+            "spaces": [dict(r.as_dict(), level_id=self.id) for r in self.spaces],
             "openings": [o.as_dict() for o in self.openings],
             "nodes": [n.as_dict() for n in self.nodes],
             "stairs": [s.as_dict() for s in self.stairs],
@@ -858,7 +863,7 @@ def level_from_dict(data: dict, units: Optional[UnitDecision] = None) -> Level:
         )
         for w in data.get("walls", [])
     ]
-    rooms = [
+    rooms, spaces = [[
         Room(
             id=r["id"], polygon=[_xy(p) for p in r["polygon"]],
             area=float(r.get("area", 0.0)), centroid=_xy(r.get("centroid", (0, 0))),
@@ -875,8 +880,8 @@ def level_from_dict(data: dict, units: Optional[UnitDecision] = None) -> Level:
             source_ids=list(r.get("source_ids", [])),
             level_id=r.get("level_id", ""),
         )
-        for r in data.get("rooms", [])
-    ]
+        for r in data.get(key, [])
+    ] for key in ("rooms", "spaces")]
     openings = [
         Opening(
             id=o["id"], kind=o.get("kind", "door"), wall_id=o["wall_id"],
@@ -910,7 +915,7 @@ def level_from_dict(data: dict, units: Optional[UnitDecision] = None) -> Level:
         evidence=list(data.get("evidence", [])),
         confidence=float(data.get("confidence", 1.0)),
         building_id=data.get("building_id", ""),
-        walls=walls, rooms=rooms, openings=openings, nodes=nodes,
+        walls=walls, rooms=rooms, spaces=spaces, openings=openings, nodes=nodes,
         stairs=[Stair(**s) for s in data.get("stairs", [])],
         floor_cuts=dict(data.get("floor_cuts", {})),
         ceiling_cuts=dict(data.get("ceiling_cuts", {})),
