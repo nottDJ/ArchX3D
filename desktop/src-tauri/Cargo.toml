@@ -1,6 +1,6 @@
 [package]
 name = "archx3d-desktop"
-version = "2.1.0"
+version = "2.2.0"
 description = "ArchX3D — floor plans into explorable 3D"
 authors = ["ArchX3D"]
 edition = "2021"

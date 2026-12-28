@@ -10,4 +10,4 @@ four disagree, so a release cannot ship a shell that claims one version around
 a backend that reports another.
 """
 
-__version__ = "2.1.0"
+__version__ = "2.2.0"

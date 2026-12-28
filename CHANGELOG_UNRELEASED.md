@@ -1,4 +1,4 @@
-# ArchX3D — unreleased changes (target: 2.1.0)
+# ArchX3D — unreleased changes (target: 2.2.0)
 
 Changes made during the release-readiness work that began on 2026-11-14.
 It was recorded as the local commit `dcc978c` (`checkpoint/2.1.0`) on
