@@ -120,6 +120,71 @@ class TestFlattening:
         assert curved, "a bulge must not be flattened to its chord"
 
 
+class TestBulges:
+    """A bulge's sign is the side its arc falls on, seen along the span."""
+
+    @pytest.mark.parametrize("bulge, side", [(1.0, -1), (-1.0, 1), (0.4142, -1), (-0.4142, 1)])
+    def test_the_points_run_from_the_first_vertex_to_the_second(self, bulge, side):
+        p1, p2 = (0.0, 0.0), (2.0, 0.0)
+        pts = R._bulge_points(p1, p2, bulge)
+        assert len(pts) >= 5
+        assert math.dist(pts[0], p1) < math.dist(pts[0], p2)
+        assert math.dist(pts[-1], p2) < math.dist(pts[-1], p1)
+        assert [p[0] for p in pts] == sorted(p[0] for p in pts)
+        # Counter-clockwise from left to right passes underneath.
+        assert all(p[1] * side > 0 for p in pts)
+        assert max(abs(p[1]) for p in pts) == pytest.approx(abs(bulge), abs=0.02)
+
+    @staticmethod
+    def _outline(d):
+        prims = [p for p in d.prims if p.layer == "A-GLAZ"]
+        assert len(prims) == 1
+        pts = [(x + d.origin_offset[0], y + d.origin_offset[1]) for x, y in prims[0].points]
+        # In order along the curve no step is longer than the straight part;
+        # a span expanded backwards jumps across the arc and back.
+        return pts, sum(math.dist(a, b) for a, b in zip(pts, pts[1:]))
+
+    #: Two metres straight, then a half circle of radius 1, bulging down.
+    BAY = [(2.0, 5.0, 0.0), (4.0, 5.0, 1.0), (6.0, 5.0, 0.0)]
+
+    @pytest.mark.parametrize("sign", [1.0, -1.0])
+    def test_a_curved_polyline_is_as_long_as_it_is_drawn(self, tmp_dxf, sign):
+        def build(doc, msp):
+            walls_box(msp)
+            msp.add_lwpolyline([(x, y, b * sign) for x, y, b in self.BAY], format="xyb",
+                               dxfattribs={"layer": "A-GLAZ"})
+        pts, length = self._outline(R.read(tmp_dxf(build)))
+        assert length == pytest.approx(2.0 + math.pi, rel=0.01)
+        assert min(pts, key=lambda p: p[1] * sign)[1] == pytest.approx(5.0 - sign, abs=0.02)
+
+    @pytest.mark.parametrize("sign", [1.0, -1.0])
+    def test_a_polyline_drawn_from_behind_curves_the_other_way(self, tmp_dxf, sign):
+        """Extrusion (0, 0, -1): x is negated, so the arc changes sides."""
+        def build(doc, msp):
+            walls_box(msp)
+            msp.add_lwpolyline([(-x, y, b * sign) for x, y, b in self.BAY], format="xyb",
+                               dxfattribs={"layer": "A-GLAZ", "extrusion": (0, 0, -1)})
+        pts, length = self._outline(R.read(tmp_dxf(build)))
+        assert length == pytest.approx(2.0 + math.pi, rel=0.01)
+        assert pts[0] == pytest.approx((2.0, 5.0)) and pts[-1] == pytest.approx((6.0, 5.0))
+        assert max(pts, key=lambda p: p[1] * sign)[1] == pytest.approx(5.0 + sign, abs=0.02)
+        assert min(p[1] * sign for p in pts) == pytest.approx(5.0 * sign, abs=1e-6)
+
+    @pytest.mark.parametrize("sign", [1.0, -1.0])
+    def test_a_mirrored_block_mirrors_its_curves(self, tmp_dxf, sign):
+        def build(doc, msp):
+            walls_box(msp)
+            bay = doc.blocks.new("BAY")
+            bay.add_lwpolyline([(x - 4.0, y - 5.0, b * sign) for x, y, b in self.BAY],
+                               format="xyb", dxfattribs={"layer": "A-GLAZ"})
+            msp.add_blockref("BAY", (6.0, 4.0), dxfattribs={"xscale": -1.0})
+        pts, length = self._outline(R.read(tmp_dxf(build)))
+        assert length == pytest.approx(2.0 + math.pi, rel=0.01)
+        # Left and right change places; up stays up.
+        assert pts[0] == pytest.approx((8.0, 4.0)) and pts[-1] == pytest.approx((4.0, 4.0))
+        assert min(pts, key=lambda p: p[1] * sign)[1] == pytest.approx(4.0 - sign, abs=0.02)
+
+
 class TestNormalisation:
     def test_the_origin_is_the_building_not_the_sheet(self, tmp_dxf):
         def build(doc, msp):

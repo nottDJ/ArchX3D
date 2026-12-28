@@ -371,7 +371,8 @@ def _bulge_points(p1: XY, p2: XY, bulge: float) -> List[XY]:
         centre, start_a, end_a, radius = bulge_to_arc(p1, p2, bulge)
         pts = _arc_points(centre[0], centre[1], radius,
                           math.degrees(start_a), math.degrees(end_a))
-        return [(p[0], p[1]) for p in pts[1:-1]]
+        pts = [(p[0], p[1]) for p in pts[1:-1]]
+        return pts if bulge > 0 else pts[::-1]
     except Exception:
         return []
 
