@@ -81,6 +81,12 @@ class Obstacle:
     base: float = 0.0
     #: Free-text, used when explaining a rejection.
     label: str = ""
+    #: Its bounding box. Most candidate poses are nowhere near most obstacles,
+    #: and this is what says so without the full test.
+    box: Tuple[float, float, float, float] = field(init=False, repr=False)
+
+    def __post_init__(self) -> None:
+        self.box = _box(self.corners)
 
 
 @dataclass
@@ -526,9 +532,12 @@ class Solver:
     def _collides(self, corners: Sequence[Point], height: float,
                   base: float = 0.0) -> bool:
         """Whether an item from ``base`` up to ``base + height`` hits anything."""
+        x0, y0, x1, y1 = _box(corners)
         return any(
             base < obstacle.base + obstacle.height
             and obstacle.base < base + height
+            and obstacle.box[0] <= x1 and obstacle.box[2] >= x0
+            and obstacle.box[1] <= y1 and obstacle.box[3] >= y0
             and rects_overlap(corners, obstacle.corners)
             for obstacle in self.obstacles
         )
@@ -563,8 +572,11 @@ class Solver:
 
         # The clearance zone may leave the room (an item against an external
         # wall faces inward, so this rarely triggers) but must not be occupied.
+        x0, y0, x1, y1 = _box(zone)
         return not any(
-            rects_overlap(zone, obstacle.corners)
+            obstacle.box[0] <= x1 and obstacle.box[2] >= x0
+            and obstacle.box[1] <= y1 and obstacle.box[3] >= y0
+            and rects_overlap(zone, obstacle.corners)
             for obstacle in self.obstacles if obstacle.base <= 0.0
         )
 
@@ -631,10 +643,15 @@ class Solver:
         corners = rect_corners(
             position[0], position[1], dimensions[0], dimensions[1], rotation
         )
-        nearest = min(
-            _rect_distance(corners, obstacle.corners)
-            for obstacle in standing
-        )
+        # Anything a full circulation width away counts the same however far it
+        # is, so only obstacles whose boxes come nearer are measured.
+        x0, y0, x1, y1 = _box(corners)
+        nearest = MIN_CIRCULATION_M
+        for obstacle in standing:
+            u0, v0, u1, v1 = obstacle.box
+            if math.hypot(max(u0 - x1, x0 - u1, 0.0),
+                          max(v0 - y1, y0 - v1, 0.0)) < nearest:
+                nearest = min(nearest, _rect_distance(corners, obstacle.corners))
         return min(1.0, nearest / MIN_CIRCULATION_M)
 
     def _corner_affinity(self, position: Point) -> float:
@@ -668,6 +685,12 @@ def rect_corners(
         (cx + dx * cos_t - dy * sin_t, cy + dx * sin_t + dy * cos_t)
         for dx, dy in ((-hw, -hd), (hw, -hd), (hw, hd), (-hw, hd))
     ]
+
+
+def _box(corners: Sequence[Point]) -> Tuple[float, float, float, float]:
+    xs = [p[0] for p in corners]
+    ys = [p[1] for p in corners]
+    return min(xs), min(ys), max(xs), max(ys)
 
 
 def rects_overlap(a: Sequence[Point], b: Sequence[Point]) -> bool:
