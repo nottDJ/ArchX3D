@@ -151,7 +151,7 @@ would leave slack behind the groups that do better.
 One truth file is wrong. `resplan_res_11216_A` omits the kitchen, living room and
 hall from its outline, because undrawn gaps leave it open, though it lists all
 three as rooms. The engine closes that house and is scored down for it (footprint
-IoU 0.386). `bsc_clinic_B` does the same to 494 m2 round its central waiting hall
+IoU 0.386). `bsc_clinic_B` does the same to 490 m2 round its central waiting hall
 (IoU 0.891). Neither outline has been changed to suit the result.
 `iou_with_named_rooms` gives back the rooms the truth itself names: 0.744 and
 0.998.
