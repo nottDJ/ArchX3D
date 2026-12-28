@@ -70,7 +70,7 @@ from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 
 from . import classify as C
 from .ir import Node, Room, Wall
-from .read import CadDrawing, Label
+from .read import CadDrawing, Label, room_type_from_label
 
 XY = Tuple[float, float]
 
@@ -163,15 +163,38 @@ def clean_label(text: str) -> str:
 
 
 def room_type_of(label: str) -> Tuple[str, float]:
-    """Map a cleaned room name to a room type, with confidence."""
+    """Map a cleaned room name to a room type, with confidence.
+
+    A keyword has to start a word: ``GARDEN`` is not a ``DEN``, nor a
+    ``RESIDENCE``. It may run on (``STOREROOM``). What the keywords do not know
+    is asked of :mod:`modules.cad.text`, which knows more names and more
+    languages.
+    """
     s = clean_label(label).lower().strip(" .:-")
     if not s:
         return "unknown", 0.0
-    for key in sorted(ROOM_TYPES, key=len, reverse=True):
-        if key in s:
+    # LIVING / DINING is one room for both, and the larger is living.
+    for key in sorted(ROOM_TYPES, key=lambda k: (-len(k), k != "living")):
+        at = s.find(key)
+        while at > 0 and s[at - 1].isalpha():
+            at = s.find(key, at + 1)
+        if at >= 0:
             exact = s == key
             return ROOM_TYPES[key], 0.95 if exact else 0.8
-    return "unknown", 0.0
+    if re.search(r"\b(lift|elevator)\b", s):
+        return "unknown", 0.0            # a shaft, and not the stair beside it
+    kind = _FROM_TEXT.get(room_type_from_label(s)[0])
+    return (kind, 0.8) if kind else ("unknown", 0.0)
+
+
+#: The names :mod:`modules.cad.text` gives room types, as they are called here.
+_FROM_TEXT: Dict[str, str] = {
+    "bathroom": "bathroom", "kitchen": "kitchen", "dining_room": "dining",
+    "master_bedroom": "bedroom", "bedroom": "bedroom", "living_room": "living",
+    "studio": "living", "office": "office", "hallway": "circulation",
+    "staircase": "stair", "utility": "utility", "store": "storage",
+    "garage": "garage", "balcony": "balcony",
+}
 
 
 #: Words that mark a construction note however short the string is.
@@ -629,6 +652,7 @@ def extract(walls: Sequence[Wall], drawing: Optional[CadDrawing] = None, *,
         footprint, holes, parts = _rings_of(envelope)
     else:
         footprint, holes, parts = _footprint(rooms, solids)
+    _settle_halls(rooms)
     _attach_walls(rooms, walls)
 
     return RoomResult(
@@ -977,6 +1001,31 @@ def _footprint(rooms: Sequence[Room], solids
         return [], [], []
     union = unary_union(parts).buffer(0.01, join_style=2).buffer(-0.01, join_style=2)
     return _rings_of(union)
+
+
+#: A hall is a living room when it is at least this big, in square metres, and
+#: this wide, in metres: wider than anything built only to be walked through.
+LIVING_HALL_AREA, LIVING_HALL_WIDTH = 10.0, 2.4
+
+
+def _settle_halls(rooms: Sequence[Room]) -> None:
+    """Call a ``HALL`` the living room where the drawing names no other.
+
+    On an American plan a hall is a corridor; on an Indian one it is where the
+    family sits, and the corridor is a ``PASSAGE``. The drawing says which: a
+    home with a bedroom and a kitchen but no living room anywhere on the sheet,
+    and a hall far too large to be a way through, means the second.
+    """
+    from shapely.geometry import Polygon
+    kinds = {r.room_type for r in rooms}
+    if "living" in kinds or not {"bedroom", "kitchen"} <= kinds:
+        return
+    for r in rooms:
+        if r.area < LIVING_HALL_AREA or not re.fullmatch(
+                r"(MAIN )?HALL( ?-?\d+)?", clean_label(r.label or "").upper()):
+            continue
+        if not Polygon(r.polygon, r.holes).buffer(-LIVING_HALL_WIDTH / 2.0).is_empty:
+            r.room_type, r.label_confidence = "living", min(r.label_confidence, 0.7)
 
 
 def _attach_walls(rooms: Sequence[Room], walls: Sequence[Wall]) -> None:

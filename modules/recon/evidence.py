@@ -104,7 +104,16 @@ def _ring_area(pts: Sequence[XY]) -> float:
 # The semantic document
 # ---------------------------------------------------------------------------
 
-def to_cad_document(cad: CadDrawing):
+def _in_ring(p, ring) -> bool:
+    inside = False
+    for (x0, y0), (x1, y1) in zip(ring, list(ring[1:]) + [ring[0]]):
+        if (y0 > p[1]) != (y1 > p[1]) and \
+                p[0] < x0 + (p[1] - y0) * (x1 - x0) / (y1 - y0):
+            inside = not inside
+    return inside
+
+
+def to_cad_document(cad: CadDrawing, drawing=None):
     """The drawing as a ``cad.schema.CadDocument``, from the one reader."""
     schema, text_sem, block_sem, layer_sem = _cad()
     S = schema
@@ -181,6 +190,11 @@ def to_cad_document(cad: CadDrawing):
                     value=parsed.area_m2, confidence=0.97,
                     source=S.Source.CAD_METADATA))
 
+    # A ``HALL`` the plan as a whole shows to be the living room is one here too,
+    # though the word by itself says otherwise (``topology._settle_halls``).
+    halls = [r.polygon for l in (drawing.levels() if drawing is not None else ())
+             for r in l.rooms if r.room_type == "living"
+             and text_sem.room_type_from_label(r.label or "")[0] == "hallway"]
     for t in cad.labels:
         cleaned = text_sem.clean_text(t.text)
         if not cleaned:
@@ -190,11 +204,15 @@ def to_cad_document(cad: CadDrawing):
         if declared is None and cls.dimensions:
             declared = cls.dimensions[0] * cls.dimensions[1]
         pos = t.anchor or t.point
+        room_type = cls.room_type
+        if room_type == "hallway" and any(_in_ring(t.point, ring) or _in_ring(pos, ring)
+                                          for ring in halls):
+            room_type = "living_room"
         doc.texts.append(S.CadText(
             uid=S.make_uid("txt", t.layer, cleaned, round(pos[0], 4), round(pos[1], 4)),
             text=cleaned, normalised=text_sem.normalise(t.text), insert=pos,
             height=t.height, rotation=t.rotation, layer=t.layer,
-            role=cls.role, room_type=cls.room_type, value=declared,
+            role=cls.role, room_type=room_type, value=declared,
             confidence=cls.confidence))
 
     scale = units.scale_to_m if units else 1.0

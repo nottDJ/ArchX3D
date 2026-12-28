@@ -40,6 +40,11 @@ import re
 from dataclasses import dataclass
 from typing import Dict, Optional, Sequence, Tuple
 
+try:
+    from .room_names import room_type_named
+except ImportError:                    # loaded as a loose script by path
+    from room_names import room_type_named
+
 # ---------------------------------------------------------------------------
 # Room vocabulary
 # ---------------------------------------------------------------------------
@@ -369,13 +374,26 @@ def classify_text(raw: str) -> TextClassification:
     )
 
 
+_LIVING_RULES = dict(_COMPILED_ROOM_RULES)["living_room"]
+
+
 def _match_room(normalised_text: str) -> Tuple[str, str]:
     """First matching room vocabulary rule, as ``(room_type, matched_term)``."""
     for room_type, patterns in _COMPILED_ROOM_RULES:
         for pattern in patterns:
             match = pattern.search(normalised_text)
             if match:
+                # LIVING / DINING is one room for both, and the larger is living.
+                if room_type == "dining_room":
+                    for living in _LIVING_RULES:
+                        both = living.search(normalised_text)
+                        if both:
+                            return "living_room", both.group(0).strip()
                 return room_type, match.group(0).strip()
+    # Names from other drafting languages, asked only once English has none. A
+    # sentence is a note: room names are short in every language.
+    if len(normalised_text) <= 40 and len(normalised_text.split()) <= 5:
+        return room_type_named(normalised_text)
     return "", ""
 
 

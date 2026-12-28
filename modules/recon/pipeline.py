@@ -163,7 +163,7 @@ def reconstruct(path: str, *,
         # Of the storeys drawn: a copy rests on the same entities as its original.
         drawing.source_evidence = EV.source_evidence(cad, drawing.as_drawn())
         try:
-            drawing.semantic_document = EV.to_cad_document(cad).to_dict()
+            drawing.semantic_document = EV.to_cad_document(cad, drawing.as_drawn()).to_dict()
         except Exception as exc:  # enrichment must never cost the geometry
             drawing.warnings.append("semantic CAD document unavailable: %s" % exc)
         timings["evidence"] = round(time.perf_counter() - t, 3)
