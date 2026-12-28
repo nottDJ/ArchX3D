@@ -13,8 +13,6 @@ with open(os.path.join(HERE, "expected.json")) as f:
 #: Styles the engine does not handle yet, with what goes wrong. Strict: a fix
 #: must delete its line here, so the list can only shrink.
 KNOWN_GAPS = {
-    "02_all_layer0": "windows need a named layer",
-    "03_meaningless_layers": "windows need a named layer",
     "21_typical_1to9": "a typical floor is built once, as its own building",
     "22_typical_oddeven": "a typical floor is built once",
     "28_basement_mezz": "splits into two buildings",

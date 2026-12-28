@@ -1250,6 +1250,296 @@ def _jamb_evidence(drawing: CadDrawing) -> List[Evidence]:
     return out
 
 
+# ---------------------------------------------------------------------------
+# Windows known by their glass
+# ---------------------------------------------------------------------------
+
+#: Roles whose lines may be the glazing of a window nobody named: lines on a
+#: layer that says nothing, and lines left on the wall's own layer.
+_UNNAMED_GLASS_ROLES = frozenset({C.WALL, C.UNKNOWN, C.COLUMN, C.OPENING})
+
+#: Glazing lines stop this close to the end of the wall they are set in, in
+#: metres: at it, or at a frame standing in front of it.
+GLASS_REACH = 0.06
+
+#: A line closer than this to a wall's face runs along the face, in metres; it
+#: may be a sill or a threshold, and only one further in is glass.
+GLASS_INSET = 0.012
+
+#: The narrowest window known by its glass alone, in metres, and by how much it
+#: is wider than its wall is deep. A column cast in a wall is a short square
+#: figure in the wall's thickness, crossed by its own centre lines.
+GLASS_WIDTH = 0.4
+GLASS_SLENDER = 1.3
+
+#: More lines across the wall than this is a pattern, not a window.
+GLASS_LINES = 8
+
+
+@dataclass
+class _WallEnd:
+    """What of a wall stands where a line stops."""
+
+    along: float                  # how far beyond the line's own end it is
+    low: float                    # the wall's two faces, as offsets from
+    high: float                   # the line, or the crossing wall's reach
+    goes_on: bool                 # the wall carries on from here
+    crossing: bool = False        # it is the side of a wall that runs across
+
+
+class _Lines:
+    """The unnamed and wall line work of a drawing, to be asked what is where."""
+
+    def __init__(self, drawing: CadDrawing):
+        from shapely.geometry import LineString
+        from shapely.strtree import STRtree
+        self.rows: List[Tuple[Prim, XY, XY, float]] = []
+        self.of: Dict[str, List[int]] = {}
+        for p in drawing.prims:
+            if p.role not in _UNNAMED_GLASS_ROLES or p.dxftype == "ARC":
+                continue
+            for a, b in p.segments:
+                size = math.dist(a, b)
+                if size > 0.02:
+                    self.of.setdefault(p.id, []).append(len(self.rows))
+                    self.rows.append((p, a, b, size))
+        self.tree = STRtree([LineString([a, b]) for _p, a, b, _s in self.rows]) \
+            if self.rows else None
+
+    def near(self, p: XY, q: XY, pad: float) -> List[int]:
+        from shapely.geometry import box
+        return sorted(int(k) for k in self.tree.query(box(
+            min(p[0], q[0]) - pad, min(p[1], q[1]) - pad,
+            max(p[0], q[0]) + pad, max(p[1], q[1]) + pad)))
+
+    def local(self, k: int, o: XY, d: XY) -> Tuple[float, float, float, float]:
+        """A line's ends as ``(t0, c0, t1, c1)``: along ``d`` and across it from ``o``."""
+        _p, a, b, _s = self.rows[k]
+        (ta, ca), (tb, cb) = (((q[0] - o[0]) * d[0] + (q[1] - o[1]) * d[1],
+                               (q[1] - o[1]) * d[0] - (q[0] - o[0]) * d[1]) for q in (a, b))
+        return (ta, ca, tb, cb) if ta <= tb else (tb, cb, ta, ca)
+
+    def wall_end(self, p: XY, d: XY) -> Optional[_WallEnd]:
+        """The wall that a line running along ``d`` meets with its end at ``p``.
+
+        Three things say that a wall stands there. Its cut end, drawn across
+        as deep as the wall is. Its two faces, both beginning there, one on
+        each side of the line. Or the side of another wall running across,
+        which is where a window next to a corner stops.
+        """
+        deep = BAND_THICKNESS_BAND[1]
+        reach = GLASS_REACH + 0.01
+        faces: List[float] = []
+        caps: List[Tuple[float, float, float]] = []
+        side: Optional[Tuple[float, float, float]] = None
+        for k in self.near(p, p, deep):
+            t0, c0, t1, c1 = self.local(k, p, d)
+            if abs(c1 - c0) <= 0.05 * (t1 - t0):
+                # Runs the same way, and begins here going on.
+                if -0.01 <= t0 <= reach and t1 > 0.08 and GLASS_INSET < abs(c0) <= deep:
+                    faces.append((c0 + c1) / 2.0)
+            elif abs(t1 - t0) <= 0.05 * abs(c1 - c0) and -0.01 <= t0 <= reach:
+                lo, hi = min(c0, c1), max(c0, c1)
+                if lo < -GLASS_INSET and hi > GLASS_INSET:
+                    if hi - lo <= deep:
+                        caps.append((t0, lo, hi))
+                    elif side is None or t0 < side[0]:
+                        side = (t0, lo, hi)
+        below = [c for c in faces if c < 0]
+        above = [c for c in faces if c > 0]
+        if caps:
+            # The deepest is the wall's; a shallower one is the window's frame.
+            t, lo, hi = max(caps, key=lambda c: (round(c[2] - c[1], 2), c[0]))
+            on = any(abs(c - lo) <= 0.03 for c in below) and \
+                any(abs(c - hi) <= 0.03 for c in above)
+            return _WallEnd(t, lo, hi, on)
+        if side is not None:
+            return _WallEnd(side[0], side[1], side[2], True, crossing=True)
+        if below and above:
+            return _WallEnd(0.0, max(below), min(above), True)
+        return None
+
+
+def _glazing_evidence(drawing: CadDrawing, known: Sequence[Evidence]) -> List[Evidence]:
+    """Windows recognised by how they are drawn, whatever their layer is called.
+
+    A window is drawn as glass standing in the thickness of a wall: one line or
+    more from one cut end of the wall to the other, between its two faces. That
+    is a statement no other thing in a plan makes, once its near neighbours are
+    told apart:
+
+    * a **threshold** lies along the faces of the wall, with nothing between;
+    * the panels of a **sliding door** each cover half of the opening, and no
+      line runs from side to side;
+    * a **cavity** or a lining has the same lines, but in every stretch of the
+      wall: they are met again beyond the ends, or the stretch ends in the
+      open, at a doorway. Glass is set in plain wall;
+    * **stairs** and **shelves** run from the side of one wall to the side of
+      another, where no wall is cut;
+    * a **column** cast in a wall is square, or crossed corner to corner;
+    * and a **door** has its swing.
+
+    ``known`` is what the other rules have found. They read what the drafter
+    named, which is better evidence, so nothing is said where they have spoken.
+    """
+    lines = _Lines(drawing)
+    if lines.tree is None:
+        return []
+    swings = [a for a in drawing.arcs if a.role not in _NOT_SWING_ROLES
+              and 55.0 <= a.sweep_deg <= 190.0]
+    out: List[Evidence] = []
+    for prim, a, b, size in lines.rows:
+        if not (GLASS_WIDTH - 2 * GLASS_REACH <= size <= WIDTH_BAND[1]):
+            continue
+        d = ((b[0] - a[0]) / size, (b[1] - a[1]) / size)
+        far = lines.wall_end(b, d)
+        if far is None or not far.goes_on:
+            continue
+        near = lines.wall_end(a, (-d[0], -d[1]))
+        if near is None or not near.goes_on or (near.crossing and far.crossing):
+            continue
+        # Turned round, the near end's faces change sides.
+        n_lo, n_hi = -near.high, -near.low
+        if near.crossing:
+            lo, hi = far.low, far.high
+        elif far.crossing:
+            lo, hi = n_lo, n_hi
+        elif abs(n_lo - far.low) <= 0.05 and abs(n_hi - far.high) <= 0.05:
+            lo, hi = (n_lo + far.low) / 2.0, (n_hi + far.high) / 2.0
+        else:
+            continue
+        band, width = hi - lo, size + near.along + far.along
+        if not (BAND_THICKNESS_BAND[0] <= band <= BAND_THICKNESS_BAND[1]) or \
+                width < max(GLASS_WIDTH, GLASS_SLENDER * band):
+            continue
+        start = (a[0] - d[0] * near.along, a[1] - d[1] * near.along)
+        ids = _glass_between(lines, start, d, width, lo, hi)
+        if ids is None:
+            continue
+        mid = (lo + hi) / 2.0
+        e = Evidence(
+            id="e_gls_%s" % ids[0],
+            centre=(start[0] + d[0] * width / 2.0 - d[1] * mid,
+                    start[1] + d[1] * width / 2.0 + d[0] * mid),
+            angle=math.degrees(math.atan2(d[1], d[0])) % 180.0, width=width, band=band,
+            kind="window", confidence=0.8, source="band:glazing", layer=prim.layer,
+            source_ids=ids)
+        if not any(_same_opening(e, k) for k in (*known, *out)) and \
+                not _swung_across(e, swings):
+            out.append(e)
+    return out
+
+
+def _glass_between(lines: _Lines, start: XY, d: XY, width: float, lo: float, hi: float
+                   ) -> Optional[List[str]]:
+    """The lines standing in a gap of a wall, if they are glass.
+
+    ``start`` is one end of the gap on a line running along ``d``; the wall's
+    faces are at ``lo`` and ``hi`` across it. Returns the primitives that are the
+    window's own and not the wall's.
+    """
+    end = (start[0] + d[0] * width, start[1] + d[1] * width)
+    glass: List[float] = []
+    uncut = [False, False]                  # a face that runs on past both ends
+    held: Dict[str, bool] = {}
+    for k in lines.near(start, end, max(abs(lo), abs(hi)) + 0.05):
+        t0, c0, t1, c1 = lines.local(k, start, d)
+        c_lo, c_hi = min(c0, c1), max(c0, c1)
+        pid = lines.rows[k][0].id
+        held[pid] = held.get(pid, True) and t0 >= -0.02 and t1 <= width + 0.02 \
+            and c_lo >= lo - 0.12 and c_hi <= hi + 0.12
+        if t1 <= 0.05 or t0 >= width - 0.05 or c_hi <= lo - 0.02 or c_lo >= hi + 0.02:
+            continue
+        if abs(c1 - c0) <= 0.05 * (t1 - t0):
+            c = (c0 + c1) / 2.0
+            runs_on = t0 < -0.1 and t1 > width + 0.1
+            if min(c - lo, hi - c) <= GLASS_INSET:
+                uncut[c > (lo + hi) / 2.0] |= runs_on
+            elif runs_on:
+                return None                 # a line of the wall's own
+            elif min(t1, width) - max(t0, 0.0) >= width - 3 * GLASS_REACH:
+                glass.append(c)
+        elif t1 - t0 >= 0.5 * width and c_hi - c_lo >= 0.5 * (hi - lo):
+            return None                     # crossed out: a duct, a column, a beam
+    glass = _distinct(glass, 0.004)
+    if not glass or len(glass) > GLASS_LINES:
+        return None                         # an empty gap, or a pattern
+    if len(glass) == 1 and uncut[0] != uncut[1]:
+        return None                         # a shelf in a niche
+    # A cavity or a lining is met again beyond the wall's ends.
+    for p, out in ((start, -1.0), (end, 1.0)):
+        if not _plain_beyond(lines, p, (d[0] * out, d[1] * out), glass, lo, hi, out):
+            return None
+    # What only lies across the end of the gap is the wall's cut end.
+    own = [pid for pid, inside in held.items() if inside and _extent(
+        [lines.local(k, start, d) for k in lines.of[pid]]) >= 0.2 * width]
+    if len(glass) < 2 and len(own) < 2:
+        return None                         # one line and no more says too little
+    return sorted(own) or None
+
+
+def _plain_beyond(lines: _Lines, p: XY, u: XY, glass: Sequence[float],
+                  lo: float, hi: float, out: float) -> bool:
+    """Whether the wall past an end of a window is plain wall.
+
+    Windows coupled post to post repeat their lines, and so does a cavity. The
+    next window comes to an end in its turn with plain wall behind it, and the
+    lines of a cavity never do.
+    """
+    at, mid = p, (lo + hi) / 2.0 * out
+    for _post in range(12):
+        ends = []
+        for k in lines.near(at, at, max(abs(lo), abs(hi)) + 0.35):
+            t0, c0, t1, c1 = lines.local(k, at, u)
+            c = (c0 + c1) / 2.0 * out
+            if abs(c1 - c0) <= 0.05 * (t1 - t0) and -0.02 <= t0 <= 0.3 and \
+                    t1 > t0 + 0.2 and any(abs(c - g) <= GLASS_INSET for g in glass):
+                ends.append(t1)
+        if not ends:
+            return True
+        step = min(ends)
+        if step > WIDTH_BAND[1]:
+            return False
+        at = (at[0] + u[0] * step, at[1] + u[1] * step)
+        here = lines.wall_end((at[0] - u[1] * mid, at[1] + u[0] * mid), u)
+        if here is None or not here.goes_on:
+            return False
+        if here.crossing:
+            return False
+    return False
+
+
+def _extent(rows: Sequence[Tuple[float, float, float, float]]) -> float:
+    return max(r[2] for r in rows) - min(r[0] for r in rows)
+
+
+def _distinct(values: Sequence[float], tol: float) -> List[float]:
+    out: List[float] = []
+    for v in sorted(values):
+        if not out or v - out[-1] > tol:
+            out.append(v)
+    return out
+
+
+def _swung_across(e: Evidence, arcs: Sequence[Arc]) -> bool:
+    """Whether a door swings shut across this opening, alone or as one of a pair."""
+    ends = e.span()
+    reach = max(SWING_HINGE_REACH, e.band * 0.75 + 0.1)
+    for a in arcs:
+        if not (0.4 * e.width <= max(a.end_radii) <= 1.2 * e.width):
+            continue
+        for hinge, far in (ends, ends[::-1]):
+            if math.dist(a.centre, hinge) > reach:
+                continue
+            for tip in (a.start_point, a.end_point):
+                # Shut, the leaf lies along the opening.
+                along = ((tip[0] - a.centre[0]) * (far[0] - hinge[0])
+                         + (tip[1] - a.centre[1]) * (far[1] - hinge[1]))
+                if along >= 0.95 * math.dist(tip, a.centre) * e.width:
+                    return True
+    return False
+
+
 def collect_evidence(drawing: CadDrawing) -> List[Evidence]:
     """All positive opening evidence in the drawing, merged where it coincides.
 
@@ -1260,7 +1550,13 @@ def collect_evidence(drawing: CadDrawing) -> List[Evidence]:
     ev = (_band_evidence(drawing, skip=leaves) + symbols
           + _arc_evidence(drawing, skip=used_arcs)
           + _block_evidence(drawing) + _jamb_evidence(drawing))
-    return _merge_evidence(ev)
+    glass = _glazing_evidence(drawing, ev)
+    if glass:
+        drawing.warnings.append(
+            "%d window%s recognised by the glazing drawn in the wall, because no layer or block "
+            "names %s: check them" % (len(glass), " was" if len(glass) == 1 else "s were",
+                                      "it" if len(glass) == 1 else "them"))
+    return _merge_evidence(ev + glass)
 
 
 def symbol_lines(drawing: CadDrawing, evidence: Sequence[Evidence]) -> set:
@@ -1272,10 +1568,17 @@ def symbol_lines(drawing: CadDrawing, evidence: Sequence[Evidence]) -> set:
     leaf lies along the other's doorway and reads as wall drawn across it.
     Only lines nothing else has classified are claimed; a line on a wall
     layer stays a wall's.
+
+    The glass of a window found by its shape is taken out of a wall layer too.
+    It is known to stand *in* a wall, and left there it pairs with the wall's
+    faces into two walls half as thick.
     """
     ids = {sid for e in evidence if "symbol" in e.source.split("+")
            for sid in e.source_ids}
-    return {p.id for p in drawing.prims if p.id in ids and p.role == C.UNKNOWN}
+    glass = {sid for e in evidence if "band:glazing" in e.source.split("+")
+             for sid in e.source_ids}
+    return {p.id for p in drawing.prims
+            if (p.id in ids and p.role == C.UNKNOWN) or p.id in glass}
 
 
 #: Two door symbols whose doorways lie on parallel lines further apart than
