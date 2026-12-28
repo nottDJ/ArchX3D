@@ -56,8 +56,10 @@ MIN_TOTAL_WALL_LENGTH = 8.0
 #: that got through, expressed as a multiple of the plan's diagonal.
 MAX_WALL_LENGTH_RATIO = 1.05
 
-#: Wall thickness must stay inside this band, in metres.
-THICKNESS_BAND = (0.04, 0.75)
+#: Wall thickness must stay inside this band, in metres: from a cubicle
+#: partition to a stone or party wall, which are read only where the drawing
+#: outlines them (``walls.THIN_BAND``, ``walls.THICK_BAND``).
+THICKNESS_BAND = (0.018, 1.26)
 
 #: Rooms may overlap by at most this fraction of the smaller room's area.
 MAX_ROOM_OVERLAP = 0.06
