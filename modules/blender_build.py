@@ -591,9 +591,8 @@ def build_floors(building: dict, material=None, *, name: str = "Floor", edge=Non
             # The part a hole is in, which need not be the first. One that a
             # stairwell's cut has already left out is not cut out twice.
             inner = list(inner or ()) + [
-                h for h in through for p in [outline.within(h)]
-                if outline.inside(p, outer) and
-                not any(outline.inside(p, done) for done in inner or ())]
+                h for h in through if details.encloses(outer, h) and
+                not any(outline.inside(outline.within(h), done) for done in inner or ())]
             made += _slab_less(mesh, outer, inner, voids, banded)
     for k, ring in enumerate(rings + holes):
         if ring:
@@ -1089,7 +1088,8 @@ def _roofed_area(shell: Shell, level: dict, above: Sequence[Sequence[XY]],
     reach = max([float(w.get("thickness", 0.15)) for w in shell.walls] or [0.2]) + 0.02
     layers: Dict[str, List[Sequence[XY]]] = {
         "envelope": _envelope(level), "above": list(above),
-        "court": details.openings_through(level), "sky": list(sky), "rooms": [],
+        "court": details.openings_through(level), "island": details.islands(level),
+        "sky": list(sky), "rooms": [],
         "outdoor": [r["polygon"] for r in level.get("rooms", [])
                     if r.get("is_exterior") and r.get("polygon")],
         "well": [s["void"] for s in level.get("stairs") or () if s.get("void")]}
@@ -1106,9 +1106,11 @@ def _roofed_area(shell: Shell, level: dict, above: Sequence[Sequence[XY]],
                                     (b[0] + dx + dy, b[1] + dy - dx), (b[0] + dx, b[1] + dy)])
     if not layers["rooms"] or not layers["envelope"]:
         return None
-    not_here = {"outdoor", "court", "well"}
-    return outline.region(layers, lambda s: "rooms" in s and "envelope" in s
-                          and not s & not_here and ("above" not in s or "sky" in s))
+
+    def bare(s: frozenset) -> bool:
+        return "rooms" in s and "envelope" in s and not s & {"outdoor", "well"} and \
+            ("court" not in s or "island" in s) and ("above" not in s or "sky" in s)
+    return outline.region(layers, bare)
 
 
 def build_roof(shell: Shell, level: dict, materials: Dict[str, object], *,
@@ -1178,12 +1180,16 @@ def build_ground(model: dict, material=None):
     courts = [[(x + dx, y + dy) for x, y in ring]
               for _b, l in storeys for dx, dy, z in [level_transform(l)]
               if abs(z - datum) < 0.5 for ring in details.openings_through(l)]
+    islands = [[(x + dx, y + dy) for x, y in ring]
+               for _b, l in storeys for dx, dy, z in [level_transform(l)]
+               if abs(z - datum) < 0.5 for ring in details.islands(l)]
     if not standing:
         return None
     around = outline.region({"site": [[(x0 - margin, y0 - margin), (x1 + margin, y0 - margin),
                                        (x1 + margin, y1 + margin), (x0 - margin, y1 + margin)]],
-                             "house": standing, "court": courts},
-                            lambda s: "site" in s and ("house" not in s or "court" in s))
+                             "house": standing, "court": courts, "island": islands},
+                            lambda s: "site" in s and "island" not in s and
+                            ("house" not in s or "court" in s))
     if around is None:
         return None
     mesh = fills.Mesh()

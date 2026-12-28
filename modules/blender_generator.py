@@ -122,7 +122,7 @@ DEFAULT_CONFIG = {
     "generate_floor": True
 }
 
-DEFAULT_WALL_COLOR = "#B0BEC5"   # Blue-grey
+DEFAULT_WALL_COLOR = "#ECE9E2"   # Off-white
 DEFAULT_FLOOR_COLOR = "#D7CCC8"  # Warm taupe
 DEFAULT_CEILING_COLOR = "#FAFAFA"  # Near-white
 

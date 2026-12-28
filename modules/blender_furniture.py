@@ -165,8 +165,8 @@ def build_sofa(part: Part, w: float, d: float, h: float, params: Dict) -> None:
     back_d = min(0.18, d * 0.22)
     seat_h = h * 0.42
 
-    # Seat block
-    part.box_base((0, 0), (w, d - back_d, seat_h - leg_h), leg_h, slot=0)
+    # Seat block, out to the front between the arms
+    part.box_base((0, back_d / 2.0), (w - arm_w * 2, d - back_d, seat_h - leg_h), leg_h, slot=0)
     # Backrest, at the rear (−Y is the back; front faces +Y)
     part.box_base((0, -(d - back_d) / 2.0), (w, back_d, h * back_ratio), leg_h, slot=0)
     # Arms
@@ -232,7 +232,7 @@ def build_armchair(part: Part, w: float, d: float, h: float, params: Dict) -> No
     arm_w = w * 0.14
     back_d = d * 0.18
 
-    part.box_base((0, 0), (w, d - back_d, seat_h - leg_h), leg_h, slot=0)
+    part.box_base((0, back_d / 2.0), (w - arm_w * 2, d - back_d, seat_h - leg_h), leg_h, slot=0)
     part.box_base((0, -(d - back_d) / 2.0), (w, back_d, h * 0.80 * back_ratio), leg_h, slot=0)
     for sign in (-1.0, 1.0):
         part.box_base(

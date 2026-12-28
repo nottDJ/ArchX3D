@@ -87,11 +87,38 @@ def openings_through(level: dict) -> List[Sequence[Sequence[float]]]:
     """Every hole in a storey's outline: its courtyards and light wells.
 
     ``footprint_holes`` has them. A courtyard listed only among the spaces is
-    one all the same.
+    one all the same; and a hole with an indoor room standing in it is a mistake
+    in the outline, not a hole: the room has a floor and a roof.
     """
-    holes = [h for h in level.get("footprint_holes") or () if len(h) >= 3]
+    indoors = Areas((r["polygon"], r.get("id")) for r in level.get("rooms") or ()
+                    if not r.get("is_exterior") and len(r.get("polygon") or ()) >= 3)
+
+    def lived_in(hole) -> bool:
+        # Most of it, not some: a yard can have a building standing in it.
+        ring, middle = clean(hole), within(hole)
+        points = [middle] + [((3 * q[0] + middle[0]) / 4, (3 * q[1] + middle[1]) / 4)
+                             for q in ring]
+        points = [p for p in points if inside(p, hole)]
+        return 2 * sum(bool(indoors.at(p)) for p in points) > len(points)
+
+    holes = [h for h in level.get("footprint_holes") or ()
+             if len(h) >= 3 and not lived_in(h)]
     return holes + [c["polygon"] for c in spaces(level, COURTYARD)
                     if not any(inside(within(c["polygon"]), h) for h in holes)]
+
+
+def encloses(outer: Sequence[Sequence[float]], hole: Sequence[Sequence[float]]) -> bool:
+    """Whether a hole is in an outline, rather than the outline in the hole."""
+    middle = within(hole)
+    return all(inside((q[0] + (middle[0] - q[0]) * 1e-3, q[1] + (middle[1] - q[1]) * 1e-3),
+                      outer) for q in clean(hole))
+
+
+def islands(level: dict) -> List[Sequence[Sequence[float]]]:
+    """The parts of a storey that stand inside one of its own courtyards."""
+    holes = openings_through(level)
+    return [p for p in level.get("footprint_parts") or ()
+            if len(p) >= 3 and any(encloses(h, p) for h in holes)]
 
 
 class Setting:
@@ -150,7 +177,7 @@ class Setting:
         if found is not None:
             return found
         where = self.envelope.at(p)
-        return UNROOMED if "in" in where and "hole" not in where else OUTSIDE
+        return UNROOMED if where.count("in") > where.count("hole") else OUTSIDE
 
     def along(self, place, u0: float, u1: float, v: float, wall_id: str
               ) -> List[Tuple[float, float, str]]:
