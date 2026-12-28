@@ -37,6 +37,7 @@ import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { KTX2Loader } from "three/examples/jsm/loaders/KTX2Loader.js";
 import { MeshoptDecoder } from "three/examples/jsm/libs/meshopt_decoder.module.js";
 
+import { disposeScene } from "@/lib/viewer/dispose";
 import { toViewerLightUnits } from "@/lib/viewer/lights";
 import { simplifyMaterials } from "@/lib/viewer/materials";
 import { API_BASE_URL } from "@/lib/api";
@@ -123,33 +124,6 @@ function createLoader(): { loader: GLTFLoader; dispose: () => void } {
 }
 
 // ---------------------------------------------------------------------------
-// Disposal
-// ---------------------------------------------------------------------------
-
-function disposeMaterial(material: THREE.Material): void {
-  for (const value of Object.values(material)) {
-    // Every map on a material is a Texture, whatever the slot is called;
-    // enumerating beats maintaining a list that a three.js release will outgrow.
-    if (value instanceof THREE.Texture) value.dispose();
-  }
-  material.dispose();
-}
-
-/** Release every GPU resource the model holds. */
-export function disposeScene(root: THREE.Object3D): void {
-  root.traverse((object) => {
-    const mesh = object as Partial<THREE.Mesh>;
-    mesh.geometry?.dispose();
-    // A batch also holds its matrices, in textures of its own.
-    if ((object as THREE.BatchedMesh).isBatchedMesh) (object as THREE.BatchedMesh).dispose();
-
-    const material = mesh.material;
-    if (Array.isArray(material)) material.forEach(disposeMaterial);
-    else if (material) disposeMaterial(material);
-  });
-}
-
-// ---------------------------------------------------------------------------
 // The hook
 // ---------------------------------------------------------------------------
 
@@ -171,7 +145,8 @@ export function useGLTFModel(url: string | null): UseGLTFModel {
     }
 
     let cancelled = false;
-    let loaded: THREE.Group | null = null;
+    // The last model must not be drawn while the next one loads.
+    setModel(null);
 
     const { loader, dispose } = createLoader();
     setState({ ...IDLE, phase: "downloading" });
@@ -186,8 +161,6 @@ export function useGLTFModel(url: string | null): UseGLTFModel {
           disposeScene(gltf.scene);
           return;
         }
-        loaded = gltf.scene;
-
         // The file's lamps are in candela; the viewer's rig is not. Converted
         // once, here, so nothing downstream ever sees the file's scale.
         toViewerLightUnits(gltf.scene);
@@ -249,8 +222,8 @@ export function useGLTFModel(url: string | null): UseGLTFModel {
     return () => {
       cancelled = true;
       dispose();
-      // The scene may have arrived after unmount; dispose whichever exists.
-      if (loaded) disposeScene(loaded);
+      // A scene that arrives after this is released on arrival, above; one that
+      // has arrived belongs to the effect below, which outlives its last frame.
     };
   }, [url, attempt]);
 

@@ -1,4 +1,4 @@
-# ArchX3D — unreleased changes (target: 2.2.0)
+# ArchX3D — unreleased changes (target: 2.2.1)
 
 Changes made during the release-readiness work that began on 2026-11-14.
 It was recorded as the local commit `dcc978c` (`checkpoint/2.1.0`) on
@@ -12,6 +12,13 @@ exists and is installed on the development machine, so anything lower would be
 a downgrade to the installer.
 
 ## Added
+
+### 2.2.1
+
+- **Leaving the 3D viewer crashed the app** ("a client-side exception has occurred")
+  when the model had doors or windows that open.
+- **The way out of the viewer** could not be clicked while "Click to look around"
+  was showing.
 
 ### Any house, any drafter, any number of floors (December 2026)
 

@@ -498,7 +498,7 @@ export function Viewer({
       </Canvas>
 
       {/* ---- Header ------------------------------------------------------ */}
-      <header className="pointer-events-none absolute inset-x-0 top-0 z-20 flex items-start justify-between gap-3 p-4">
+      <header className="pointer-events-none absolute inset-x-0 top-0 z-30 flex items-start justify-between gap-3 p-4">
         <div className="pointer-events-auto flex items-center gap-2.5 rounded-xl border border-line bg-raised/80 px-3 py-2 backdrop-blur-xl">
           <span className="flex h-6 w-6 items-center justify-center rounded-md border border-line bg-surface text-accent-text">
             <CubeIcon className="h-3.5 w-3.5" />

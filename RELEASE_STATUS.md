@@ -1,8 +1,8 @@
 # ArchX3D — release status
 
-> **2.2.0 is the version in the source now, and has no installer yet.** Build it
+> **2.2.1 is the version in the source now, and has no installer yet.** Build it
 > with `desktop\build.ps1`. Everything below describes the 2.1.0 build of
-> 2026-12-24 and has not been repeated for 2.2.0.
+> 2026-12-24 and has not been repeated for 2.2.1.
 
 **Target version:** 2.1.0  **Last updated:** 2026-12-24
 

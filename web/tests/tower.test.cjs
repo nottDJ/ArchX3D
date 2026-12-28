@@ -328,3 +328,18 @@ describe("drawing repeated floors together", () => {
     assert.equal(INACTIVE_LAYER, 31);
   });
 });
+
+describe("closing the viewer", () => {
+  it("releases a model with moving doors however often it is asked", () => {
+    const { disposeScene } = lib("dispose");
+    const scene = new THREE.Group();
+    const batch = new THREE.BatchedMesh(1, 24, 36, new THREE.MeshBasicMaterial());
+    batch.addInstance(batch.addGeometry(new THREE.BoxGeometry()));
+    scene.add(batch);
+
+    // What a second release did to the app: three.js itself does not allow it.
+    disposeScene(scene);
+    assert.throws(() => batch.dispose(), TypeError);
+    assert.doesNotThrow(() => disposeScene(scene));
+  });
+});
