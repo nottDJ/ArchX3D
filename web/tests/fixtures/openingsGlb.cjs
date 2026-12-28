@@ -18,6 +18,7 @@
  *
  *     node tests/fixtures/openingsGlb.cjs out.glb            the building
  *     node tests/fixtures/openingsGlb.cjs out.glb --large    240 doors, 260 windows
+ *     node tests/fixtures/openingsGlb.cjs out.glb --tower    40 storeys, 39 of them alike
  */
 
 const HEIGHT = 2.8;
@@ -325,9 +326,71 @@ function large() {
   return finish(glb, rooms);
 }
 
-module.exports = { building, large };
+/**
+ * A tower whose upper floors repeat one plan, the way a build writes it.
+ *
+ * Every mesh of a repeated storey is written once and placed by one node per
+ * storey, raised by the node alone. Storey 0 is a hall without the wall across,
+ * storeys 1 to `storeys - 1` are alike: two rooms, a wall across at x = 5 with a
+ * door at y 3.5 to 4.4, a table and a lamp-less ceiling. Over them all, a roof.
+ * With `odd`, that storey has a wall of its own as well.
+ */
+function tower(storeys = 10, { odd = null } = {}) {
+  const glb = new Glb();
+  const look = looks(glb);
+  const rooms = [];
+  const half = THICK / 2;
+  for (let level = 0; level < storeys; level += 1) {
+    const up = level * STOREY;
+    const extras = (kind) => ({
+      archx3d_kind: kind, archx3d_building: "b1", archx3d_level: `b1.l${level}`, archx3d_elevation: up,
+    });
+    const put = (name, kind, boxes, material) => glb.node({
+      name: `${name}.b1.l${level}`, mesh: glb.boxes(boxes, material), translation: [0, up, 0], extras: extras(kind),
+    });
+    put("Floor", "floor", [[[0, -0.12, -8], [10, 0, 0]]], look.floor);
+    put("Ceiling", "roof", [[[0, HEIGHT, -8], [10, HEIGHT + 0.05, 0]]], look.roof);
+    const walls = [
+      [[0, 0, -half], [10, HEIGHT, half]], [[0, 0, -8 - half], [10, HEIGHT, -8 + half]],
+      [[-half, 0, -8], [half, HEIGHT, 0]], [[10 - half, 0, -8], [10 + half, HEIGHT, 0]],
+    ];
+    const hall = level === 0;
+    if (!hall) {
+      walls.push([[5 - half, 0, -3.5], [5 + half, HEIGHT, 0]], [[5 - half, 0, -8], [5 + half, HEIGHT, -4.4]],
+        [[5 - half, 2.1, -4.4], [5 + half, HEIGHT, -3.5]]);
+    }
+    if (level === odd) walls.push([[7, 0, -8], [7.2, HEIGHT, -5]]);
+    put("Walls", "wall", walls, look.wall);
+    if (!hall) {
+      const door = glb.node({
+        name: `Door.mid.${level}`, translation: [5, up, -3.5], rotation: turn(Math.PI / 2),
+        extras: {
+          ...extras("opening"), archx3d_part: "door_leaf", archx3d_opening: `mid.${level}`,
+          archx3d_motion: "swing", archx3d_motion_source: "drawn", archx3d_open_angle: 90,
+        },
+      });
+      glb.node({ name: "panel", mesh: glb.boxes([[[0, 0, -LEAF / 2], [0.9, 2.1, LEAF / 2]]], look.door) }, door);
+    }
+    // Furniture says its room and nothing about a storey.
+    glb.node({
+      name: `table_${level}`, mesh: glb.boxes([[[1, 0, -2], [2, 0.75, -1]]], look.metal), translation: [0, up, 0],
+      extras: { archx3d_kind: "furniture", archx3d_room: `a${level}` },
+    });
+    rooms.push(...(hall
+      ? [room("a0", "Hall", 0, 0, 0, 10, 8)]
+      : [room(`a${level}`, "Living Room", level, 0, 0, 5, 8), room(`b${level}`, "Bedroom", level, 5, 0, 10, 8)]));
+  }
+  glb.node({
+    name: "Roof", mesh: glb.boxes([[[-1, 0, -9], [11, 0.2, 1]]], look.roof), translation: [0, storeys * STOREY, 0],
+    extras: { archx3d_kind: "roof" },
+  });
+  return finish(glb, rooms);
+}
+
+module.exports = { building, large, tower };
 
 if (require.main === module) {
   const [out, flag] = process.argv.slice(2);
-  require("node:fs").writeFileSync(out, flag === "--large" ? large() : building());
+  const made = { "--large": large, "--tower": () => tower(40) }[flag] ?? building;
+  require("node:fs").writeFileSync(out, made());
 }

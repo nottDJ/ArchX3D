@@ -2,10 +2,12 @@
 
 import { useId, useState } from "react";
 
-import { Button, Select } from "@/components/ui";
+import { Button, Select, cn } from "@/components/ui";
+import { groupName } from "@/lib/floors";
 import {
   assignPlan,
   movePlan,
+  placePlan,
   sameStacks,
   type FloorPlanView,
   type FloorsView,
@@ -18,6 +20,9 @@ export interface FloorsPanelProps {
   /** Read the drawing again with these stacks, bottom floor first. */
   onApply: (stacks: Stacks) => void;
 }
+
+/** Above this many floors a stack scrolls, and a floor is chosen, not stepped to. */
+const TALL = 6;
 
 /**
  * Which plans are floors of which building.
@@ -58,7 +63,16 @@ export function FloorsPanel({ floors, busy, onApply }: FloorsPanelProps) {
         {stacks.map((stack, building) => (
           <div key={stack.join("-")} className="rounded-lg border border-line bg-raised p-3">
             <h4 className="text-[13px] font-medium text-secondary">Building {building + 1}</h4>
-            <ol className="mt-2 space-y-2" aria-label={`Building ${building + 1}, top floor first`}>
+            <ol
+              className={cn(
+                "mt-2 space-y-2",
+                // A tower's worth of floors must not push the plan off the page.
+                stack.length > TALL && "scroll-slim max-h-96 overflow-y-auto pr-1",
+              )}
+              // Focusable so that it scrolls by keyboard.
+              tabIndex={stack.length > TALL ? 0 : undefined}
+              aria-label={`Building ${building + 1}, top floor first`}
+            >
               {[...stack].reverse().map((id) => {
                 const plan = plans.get(id);
                 if (!plan) return null;
@@ -68,13 +82,39 @@ export function FloorsPanel({ floors, busy, onApply }: FloorsPanelProps) {
                   <li key={id} className="flex flex-wrap items-center gap-3">
                     <Outline plan={plan} />
                     <div className="min-w-0 flex-1">
-                      <p className="truncate text-sm text-primary">{label}</p>
+                      <p className="truncate text-sm text-primary" title={label}>{label}</p>
+                      {plan.copies && plan.copies.length > 0 && (
+                        <p className="text-xs text-secondary">
+                          {groupName([plan.name, ...plan.copies.map((c) => c.name)])} (same plan)
+                        </p>
+                      )}
                       <p className="text-xs text-tertiary">
                         {plan.size[0].toFixed(1)} × {plan.size[1].toFixed(1)} m, {plan.rooms}{" "}
                         {plan.rooms === 1 ? "room" : "rooms"}
                       </p>
                     </div>
-                    <div className="flex items-center gap-1">
+                    <div className="flex flex-wrap items-center gap-1">
+                      {stack.length > TALL && (
+                        <Select
+                          size="sm"
+                          aria-label={`Position of ${label}, counted from the bottom`}
+                          value={String(at)}
+                          disabled={busy}
+                          onChange={(event) => {
+                            const to = Number(event.target.value);
+                            change(
+                              placePlan(stacks, id, to),
+                              `${label} moved to position ${to + 1} from the bottom`,
+                            );
+                          }}
+                        >
+                          {stack.map((_, index) => (
+                            <option key={index} value={index}>
+                              {index + 1} of {stack.length}
+                            </option>
+                          ))}
+                        </Select>
+                      )}
                       <Button
                         variant="ghost"
                         size="sm"
@@ -94,6 +134,7 @@ export function FloorsPanel({ floors, busy, onApply }: FloorsPanelProps) {
                         Down
                       </Button>
                       <Select
+                        size="sm"
                         aria-label={`Building for ${label}`}
                         value={String(building)}
                         disabled={busy}
@@ -163,7 +204,7 @@ export function FloorsPanel({ floors, busy, onApply }: FloorsPanelProps) {
 
 /** What the drawing calls a plan. Not a floor's name, which its place decides. */
 function floorLabel(plan: FloorPlanView): string {
-  return plan.title ?? `Plan ${plan.id.replace(/^s/, "")}`;
+  return plan.title ?? plan.drawing ?? `Plan ${plan.id.replace(/^s/, "")}`;
 }
 
 function Outline({ plan }: { plan: FloorPlanView }) {

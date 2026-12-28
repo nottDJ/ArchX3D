@@ -57,6 +57,7 @@ from typing import Dict, List, Optional, Sequence, Tuple
 
 from . import levels as LV
 from . import read as RD
+from .explain import refusal
 
 try:                            # titles that stand for several storeys
     from . import storey_titles as ST
@@ -424,7 +425,8 @@ def settle(entries: Sequence[Entry]) -> List[Entry]:
             e.reason = "This is %s, not a floor plan, so it is not used." % _A_VIEW[e.found.kind]
         elif e.found.kind == "none":
             e.status = "problem"
-            e.reason = "No floor plan could be read from it: %s." % e.found.reason.rstrip(".")
+            e.reason = "No floor plan could be read from it. %s" % (
+                refusal([e.found.reason])["reason"])
         if e.found.unit_conflict and e.status == "used":
             e.notes.append("Its header states another unit; it was read in %s, which its "
                            "walls agree with." % e.found.unit)

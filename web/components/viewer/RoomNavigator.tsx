@@ -27,13 +27,23 @@
 
 import { useMemo } from "react";
 
-import { storeysOf } from "@/lib/viewer/manifest";
+import type { Floor, FloorView } from "@/lib/viewer/floors";
 import type { RoomInfo } from "@/types/viewer";
+import { FloorControls } from "./FloorControls";
 import { CloseIcon } from "./icons";
 
 export interface RoomNavigatorProps {
   readonly open: boolean;
   readonly rooms: readonly RoomInfo[];
+  readonly floors: readonly Floor[];
+  /** The floor whose rooms are listed. */
+  readonly floor: number;
+  readonly onFloor: (floor: number) => void;
+  readonly floorView: FloorView;
+  readonly onFloorView: (view: FloorView) => void;
+  /** Go down onto the floor and look around. */
+  readonly onStand: () => void;
+  readonly walking: boolean;
   readonly selected: string | null;
   /** The room the camera is physically inside, if any. */
   readonly occupied: string | null;
@@ -45,6 +55,13 @@ export interface RoomNavigatorProps {
 export function RoomNavigator({
   open,
   rooms,
+  floors,
+  floor,
+  onFloor,
+  floorView,
+  onFloorView,
+  onStand,
+  walking,
   selected,
   occupied,
   onSelect,
@@ -57,7 +74,8 @@ export function RoomNavigator({
     return { area, objects };
   }, [rooms]);
 
-  const storeys = useMemo(() => storeysOf(rooms), [rooms]);
+  // One floor's rooms at a time: those of forty floors are thousands of rows.
+  const shown = floors.length > 1 ? (floors[floor]?.rooms ?? []) : rooms;
 
   // Nothing to navigate: render nothing. See the note above.
   if (!open || rooms.length === 0) return null;
@@ -67,11 +85,15 @@ export function RoomNavigator({
       aria-label="Rooms"
       className="scroll-slim pointer-events-auto absolute top-0 bottom-0 left-0 z-30 w-[min(17rem,100vw)] overflow-y-auto border-r border-line bg-raised/95 backdrop-blur-xl"
     >
-      <header className="sticky top-0 z-10 flex items-center justify-between border-b border-line-subtle bg-raised/95 px-4 py-4 backdrop-blur-xl">
+      <header className="sticky top-0 z-10 border-b border-line-subtle bg-raised/95 px-4 py-4 backdrop-blur-xl">
+        <div className="flex items-center justify-between">
         <div>
-          <h2 className="text-sm font-semibold text-primary">Rooms</h2>
+          <h2 className="text-sm font-semibold text-primary">
+            {floors.length > 1 ? "Floors and rooms" : "Rooms"}
+          </h2>
           <p className="mt-0.5 font-mono text-[10px] text-tertiary tabular-nums">
-            {rooms.length} · {totals.area.toFixed(0)} m² · {totals.objects} objects
+            {floors.length > 1 && `${floors.length} floors · `}
+            {rooms.length} rooms · {totals.area.toFixed(0)} m² · {totals.objects} objects
           </p>
         </div>
         <button
@@ -82,15 +104,27 @@ export function RoomNavigator({
         >
           <CloseIcon className="h-4 w-4" />
         </button>
+        </div>
+        {floors.length > 1 && (
+          <div className="mt-3">
+            <FloorControls
+              floors={floors}
+              value={floor}
+              onChange={onFloor}
+              view={floorView}
+              onView={onFloorView}
+              onStand={onStand}
+              walking={walking}
+            />
+          </div>
+        )}
       </header>
 
-      {storeys.map((storey) => (
-      <section key={storey.label} aria-label={storey.label}>
-      {storeys.length > 1 && (
-        <h3 className="px-5 pt-3 text-[11px] font-medium text-tertiary">{storey.label}</h3>
+      {shown.length === 0 && (
+        <p className="px-5 py-4 text-xs text-tertiary">There are no rooms on this floor.</p>
       )}
-      <ul className="p-2">
-        {storey.rooms.map((room) => {
+      <ul className="p-2" aria-label={floors.length > 1 ? `Rooms on ${floors[floor]?.label}` : "Rooms"}>
+        {shown.map((room) => {
           const isSelected = selected === room.id;
           const isOccupied = occupied === room.id;
 
@@ -137,8 +171,6 @@ export function RoomNavigator({
           );
         })}
       </ul>
-      </section>
-      ))}
 
       {selected && (
         <div className="px-4 pb-4">

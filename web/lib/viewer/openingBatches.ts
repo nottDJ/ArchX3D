@@ -29,6 +29,8 @@ export interface LeafMeshes {
   readonly replaced: ReadonlySet<THREE.Object3D>;
   /** Everything that moves, batches included: never part of the fixed collision mesh. */
   readonly moving: ReadonlySet<THREE.Object3D>;
+  /** Draw only the leaves of openings that pass. One batch holds every floor's. */
+  show(shown: (opening: Opening) => boolean): void;
 }
 
 /** Parts can share a batch when their material and vertex layout are the same. */
@@ -119,7 +121,14 @@ export function batchLeaves(root: THREE.Object3D, openings: Openings): LeafMeshe
     }
   };
 
-  return { replaced, moving };
+  const show = (shown: (opening: Opening) => boolean) => {
+    for (const [opening, list] of slots) {
+      const visible = shown(opening);
+      for (const { batch, id } of list) batch.setVisibleAt(id, visible);
+    }
+  };
+
+  return { replaced, moving, show };
 }
 
 /** Triangles a mesh puts on screen; a batch draws its geometries many times over. */

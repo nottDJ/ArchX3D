@@ -40,7 +40,7 @@ import type { Collider } from "./CollisionManager";
 import { OrbitController } from "./OrbitController";
 import { WalkController } from "./WalkController";
 import type { Box } from "@/lib/viewer/bounds";
-import {
+import { datumOf,
   fitCameraToBox,
   floorProbeHeight,
   lookAngles,
@@ -476,7 +476,7 @@ export function CameraController({
     (room: RoomInfo) => {
       // The room's own storey, not the model's lowest point: flying to a
       // first-floor bedroom at ground level lands the camera under its floor.
-      const floorY = (bounds?.min[1] ?? 0) + room.elevation;
+      const floorY = datumOf(bounds, rooms) + room.elevation;
       const view =
         (collider && bestRoomView(room, collider, eyeHeight, floorY)) ||
         roomViewpoint(room.bounds_min, room.bounds_max, eyeHeight, floorY);
@@ -505,7 +505,7 @@ export function CameraController({
         centre,
       );
     },
-    [bounds, collider, eyeHeight, flyTo, groundedSpawn, mode],
+    [bounds, collider, eyeHeight, flyTo, groundedSpawn, mode, rooms],
   );
 
   useFrame((_, delta) => {
@@ -548,7 +548,7 @@ export function CameraController({
     const x = camera.position.x;
     const y = -camera.position.z;
 
-    const height = camera.position.y - (bounds?.min[1] ?? 0);
+    const height = camera.position.y - datumOf(bounds, rooms);
     const found = roomAt(rooms, x, y, height)?.id ?? null;
 
     if (found !== currentRoom.current) {

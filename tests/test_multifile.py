@@ -390,6 +390,7 @@ def test_a_file_without_a_plan_stops_the_build_and_is_named(name, plan):
     settled = MF.settle(entries([plan("GF.dxf"), bad]))
     told = MF.problems(settled)
     assert len(told) == 1 and told[0].startswith(name + ": No floor plan could be read")
+    assert "%" not in told[0] and "entities" not in told[0], "said for the person, not for us"
 
 
 # ---------------------------------------------------------------------------

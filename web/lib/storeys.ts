@@ -18,6 +18,10 @@ export interface FloorPlanView {
   elevation: number;
   rooms: number;
   size: [number, number];
+  /** The file it was drawn in, for a building issued as several. */
+  drawing?: string | null;
+  /** The storeys that repeat this plan, besides the one it names. */
+  copies?: Array<{ name: string; elevation: number }>;
   /** Outer rings, in metres, for a thumbnail. */
   outline: [number, number][][];
 }
@@ -46,6 +50,15 @@ export function movePlan(stacks: Stacks, id: string, by: 1 | -1): Stacks {
     const next = [...stack];
     [next[from], next[to]] = [next[to], next[from]];
     return next;
+  });
+}
+
+/** Put a plan at position `to` of its own building, 0 being the bottom floor. */
+export function placePlan(stacks: Stacks, id: string, to: number): Stacks {
+  return stacks.map((stack) => {
+    if (!stack.includes(id) || to < 0 || to >= stack.length) return stack;
+    const without = stack.filter((plan) => plan !== id);
+    return [...without.slice(0, to), id, ...without.slice(to)];
   });
 }
 

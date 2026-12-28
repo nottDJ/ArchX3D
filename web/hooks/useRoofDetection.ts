@@ -29,7 +29,9 @@ import { useMemo } from "react";
 import * as THREE from "three";
 
 import { classifyNode, type SceneExtent } from "@/lib/viewer/classify";
-import type { Box } from "@/lib/viewer/bounds";
+import { datumOf, type Box } from "@/lib/viewer/bounds";
+import { assignFloors, type Floors } from "@/lib/viewer/floors";
+import { repeatedDraws } from "@/lib/viewer/repeats";
 import { drawnTriangles, type LeafMeshes } from "@/lib/viewer/openingBatches";
 import type { Openings } from "@/lib/viewer/openings";
 import type {
@@ -37,6 +39,7 @@ import type {
   ClassificationSource,
   ElementKind,
   ModelStats,
+  RoomInfo,
 } from "@/types/viewer";
 import { ELEMENT_KINDS } from "@/types/viewer";
 
@@ -55,6 +58,12 @@ export interface ModelIndex {
   readonly openings: Openings | null;
   /** The meshes of those: drawn, but never part of the fixed building. */
   readonly moving: ReadonlySet<THREE.Object3D>;
+  /** The building's storeys, and which one each mesh is on. */
+  readonly floors: Floors;
+  /** Draws only some openings' leaves; nothing to do for a file without any. */
+  readonly showLeaves: LeafMeshes["show"];
+  /** The rooms the file describes. */
+  readonly rooms: readonly RoomInfo[];
   readonly bounds: Box;
   readonly stats: ModelStats;
 }
@@ -127,6 +136,7 @@ export interface MovingParts {
 }
 
 const NOTHING: ReadonlySet<THREE.Object3D> = new Set();
+const NO_ROOMS: readonly RoomInfo[] = [];
 
 /**
  * Index a loaded model.
@@ -137,12 +147,17 @@ const NOTHING: ReadonlySet<THREE.Object3D> = new Set();
 export function useModelIndex(
   scene: THREE.Group | null,
   parts: MovingParts | null = null,
+  rooms: readonly RoomInfo[] = NO_ROOMS,
 ): ModelIndex | null {
-  return useMemo(() => (scene ? buildIndex(scene, parts) : null), [scene, parts]);
+  return useMemo(() => (scene ? buildIndex(scene, parts, rooms) : null), [scene, parts, rooms]);
 }
 
 /** Exported for tests and for callers outside React. */
-export function buildIndex(scene: THREE.Group, parts: MovingParts | null = null): ModelIndex {
+export function buildIndex(
+  scene: THREE.Group,
+  parts: MovingParts | null = null,
+  rooms: readonly RoomInfo[] = NO_ROOMS,
+): ModelIndex {
   const moving = parts?.leaves.moving ?? NOTHING;
   const replaced = parts?.leaves.replaced ?? NOTHING;
 
@@ -222,8 +237,12 @@ export function buildIndex(scene: THREE.Group, parts: MovingParts | null = null)
     ELEMENT_KINDS.map((kind) => [kind, byKind.get(kind)?.length ?? 0]),
   ) as Record<ElementKind, number>;
 
+  const kinds = entries.map(({ object, classification }) => ({ object, kind: classification.kind }));
+  const floors = assignFloors(kinds, rooms, datumOf(bounds, rooms));
+
   const stats: ModelStats = {
     meshes,
+    draws: meshes - repeatedDraws(kinds, moving),
     triangles: Math.round(triangles),
     materials: materials.size,
     textures: textures.size,
@@ -245,6 +264,9 @@ export function buildIndex(scene: THREE.Group, parts: MovingParts | null = null)
     colliders,
     openings: parts && parts.openings.list.length > 0 ? parts.openings : null,
     moving,
+    floors,
+    showLeaves: parts?.leaves.show ?? (() => {}),
+    rooms,
     bounds,
     stats,
   };

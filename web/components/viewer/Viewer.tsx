@@ -49,6 +49,8 @@ import { cn } from "@/components/ui";
 import { useGLTFModel } from "@/hooks/useGLTFModel";
 import { detectionQuality, type ModelIndex } from "@/hooks/useRoofDetection";
 import { useViewerSettings } from "@/hooks/useViewerSettings";
+import { datumOf } from "@/lib/viewer/bounds";
+import type { Floor, FloorView } from "@/lib/viewer/floors";
 import { modelSettings } from "@/lib/viewer/lighting";
 import { openingName, type Opening } from "@/lib/viewer/openings";
 import { planQuality } from "@/lib/viewer/quality";
@@ -69,6 +71,9 @@ const MOVEMENT_CODES = new Set([
   "KeyW", "KeyA", "KeyS", "KeyD", "KeyQ", "KeyE", "Space",
   "ShiftLeft", "ShiftRight",
 ]);
+
+const NO_ROOMS: readonly RoomInfo[] = [];
+const NO_FLOORS: readonly Floor[] = [];
 
 export interface ViewerProps {
   readonly source: ViewerSource;
@@ -112,6 +117,11 @@ export function Viewer({
   } | null>(null);
   const [selectedRoom, setSelectedRoom] = useState<string | null>(null);
   const [occupiedRoom, setOccupiedRoom] = useState<string | null>(null);
+  /** The floor the lists are about, and the floors that are drawn. */
+  const [floor, setFloor] = useState(0);
+  const [floorView, setFloorView] = useState<FloorView>(null);
+  /** Going down onto a floor: it waits for walk mode to be there. */
+  const [standOn, setStandOn] = useState<RoomInfo | null>(null);
   const [pointerLocked, setPointerLocked] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [fps, setFps] = useState(0);
@@ -121,22 +131,23 @@ export function Viewer({
   } | null>(null);
   const [toast, setToast] = useState<string | null>(null);
 
-  const rooms = model?.manifest.rooms ?? [];
+  const rooms = model?.manifest.rooms ?? NO_ROOMS;
+  const floors = index?.floors.list ?? NO_FLOORS;
   const ready = state.phase === "ready" && model !== null;
   const hasRoof = (index?.roofs.length ?? 0) > 0;
   const openings = index?.openings ?? null;
-  const base = index?.bounds.min[1] ?? 0;
+  const base = datumOf(index?.bounds ?? null, rooms);
   const quality = useMemo(() => detectionQuality(index), [index]);
 
   // What the GPU is actually asked to do, from the model's object count.
   const renderQuality = useMemo(
     () =>
       planQuality({
-        meshes: index?.stats.meshes ?? null,
+        meshes: index?.stats.draws ?? null,
         shadows: settings.shadows,
         autoQuality: settings.autoQuality,
       }),
-    [index?.stats.meshes, settings.shadows, settings.autoQuality],
+    [index?.stats.draws, settings.shadows, settings.autoQuality],
   );
 
   // -- "As built" lighting ---------------------------------------------------
@@ -152,6 +163,44 @@ export function Viewer({
     if (!ready || !lightInventory || settings.lightingPreset !== "model") return;
     update(modelSettings(builtLighting, fileSun));
   }, [ready, lightInventory, builtLighting, fileSun, settings.lightingPreset, update]);
+
+  // -- Floors ------------------------------------------------------------
+  //
+  // Opens on the ground floor, which is not the lowest one of a building with
+  // a basement. The lists follow whoever is walking.
+  useEffect(() => {
+    const ground = floors.findIndex((f) => f.elevation > -0.75);
+    setFloor(Math.max(0, ground));
+    setFloorView(null);
+  }, [floors]);
+
+  useEffect(() => {
+    if (settings.cameraMode !== "walk" || !occupiedRoom) return;
+    const on = floors.find((f) => f.rooms.some((room) => room.id === occupiedRoom));
+    if (on) setFloor(on.index);
+  }, [floors, occupiedRoom, settings.cameraMode]);
+
+  const handleFloor = useCallback((next: number) => {
+    setFloor(next);
+    setFloorView((view) => (view ? { ...view, floor: next } : null));
+    // A room picked out on the floor just left would stay lit out of sight.
+    setSelectedRoom(null);
+  }, []);
+
+  const handleStand = useCallback(() => {
+    const room = floors[floor]?.rooms[0];
+    if (!room) return;
+    setStandOn(room);
+    update({ cameraMode: "walk" });
+  }, [floors, floor, update]);
+
+  // After the camera controller has taken up walk mode, or its own way in
+  // would be the last word.
+  useEffect(() => {
+    if (!standOn || settings.cameraMode !== "walk") return;
+    commandsRef.current?.flyToRoom(standOn);
+    setStandOn(null);
+  }, [standOn, settings.cameraMode]);
 
   // -- Toast -------------------------------------------------------------
   useEffect(() => {
@@ -425,6 +474,7 @@ export function Viewer({
             modelUrl={source.url}
             commandsRef={commandsRef}
             highlightRoom={selectedRoom}
+            floorView={floorView}
             onIndexed={setIndex}
             onLockChange={setPointerLocked}
             pointerLocked={pointerLocked}
@@ -485,6 +535,8 @@ export function Viewer({
           <div className="absolute top-20 right-0">
             <Minimap
               rooms={rooms}
+              floors={floors}
+              floor={floor}
               position={pose?.position ?? null}
               heading={pose?.heading ?? 0}
               selected={selectedRoom}
@@ -541,12 +593,25 @@ export function Viewer({
         openings={openings}
         rooms={rooms}
         base={base}
+        floors={floors}
+        floor={floor}
+        onFloor={handleFloor}
         onClose={() => setOpeningsOpen(false)}
       />
 
       <RoomNavigator
         open={roomsOpen}
         rooms={rooms}
+        floors={floors}
+        floor={floor}
+        onFloor={handleFloor}
+        floorView={floorView}
+        onFloorView={(view) => {
+          setFloorView(view);
+          setSelectedRoom(null);
+        }}
+        onStand={handleStand}
+        walking={settings.cameraMode === "walk"}
         selected={selectedRoom}
         occupied={occupiedRoom}
         onSelect={handleSelectRoom}
@@ -590,6 +655,7 @@ export function Viewer({
         roomsOpen={roomsOpen}
         hasRoof={hasRoof}
         hasRooms={rooms.length > 0}
+        hasFloors={floors.length > 1}
         disabled={!ready}
       />
 

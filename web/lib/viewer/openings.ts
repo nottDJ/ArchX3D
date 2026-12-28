@@ -42,6 +42,7 @@
 import * as THREE from "three";
 
 import type { RoomInfo } from "../../types/viewer";
+import { floorAt, floorsOf, type Floor } from "./floors";
 import { roomAt } from "./manifest";
 
 // ---------------------------------------------------------------------------
@@ -291,7 +292,13 @@ export class Leaf {
   /** Clear distance from the closed slab to a body's axis; `limit` or more is "far". */
   distance(top: THREE.Vector3, bottom: THREE.Vector3, limit: number): number {
     const span = this.reach + limit;
-    if (Math.abs(top.x - this.centre.x) > span || Math.abs(top.z - this.centre.z) > span) {
+    // Height too: in a tower the same door stands over itself on every floor.
+    if (
+      Math.abs(top.x - this.centre.x) > span ||
+      Math.abs(top.z - this.centre.z) > span ||
+      Math.min(top.y, bottom.y) - this.centre.y > span ||
+      this.centre.y - Math.max(top.y, bottom.y) > span
+    ) {
       return Infinity;
     }
     return this.separation(top, bottom, _push);
@@ -404,6 +411,8 @@ export class Openings {
   private readonly listeners = new Set<() => void>();
   /** Called after an opening's leaves have been posed; see `openingBatches.ts`. */
   onPosed: ((opening: Opening) => void) | null = null;
+  /** Whether an opening is drawn: one on a hidden floor cannot be pointed at. */
+  shown: (opening: Opening) => boolean = () => true;
 
   constructor(readonly list: readonly Opening[]) {}
 
@@ -548,6 +557,7 @@ export class Openings {
       let nearest: Pick | null = null;
       for (const opening of this.list) {
         if (where === "closed" && opening.progress === 0) continue;
+        if (!this.shown(opening)) continue;
         for (const leaf of opening.leaves) {
           const distance = leaf.hit(ray, where);
           if (distance !== null && distance <= (nearest?.distance ?? reach)) {
@@ -628,24 +638,23 @@ export function openingName(
   return { type, place };
 }
 
-/** Storeys closer than this are one, as for rooms; see `storeysOf`. */
-const STOREY_GAP = 1.5;
+/** Height of the floor an opening is on, above the model's datum. */
+export function openingElevation(opening: Opening): number {
+  const { node, fromClosed } = opening.leaves[0];
+  return finite(node.userData.archx3d_elevation) ?? fromClosed.elements[13];
+}
 
 /** Openings by storey, lowest first, each storey's in reading order of the file. */
 export function openingsByStorey(
   openings: readonly Opening[],
-): Array<{ readonly label: string; readonly openings: readonly Opening[] }> {
-  const floor = (opening: Opening): number => {
-    const { node, fromClosed } = opening.leaves[0];
-    return finite(node.userData.archx3d_elevation) ?? fromClosed.elements[13];
-  };
-  const groups: { base: number; openings: Opening[] }[] = [];
-  for (const opening of [...openings].sort((a, b) => floor(a) - floor(b))) {
-    const last = groups[groups.length - 1];
-    if (last && floor(opening) - last.base < STOREY_GAP) last.openings.push(opening);
-    else groups.push({ base: floor(opening), openings: [opening] });
-  }
-  return groups.map((group, i) => ({ label: `Level ${i + 1}`, openings: group.openings }));
+  floors: readonly Floor[] = floorsOf([], openings.map(openingElevation)),
+): Array<{ readonly label: string; readonly floor: number; readonly openings: readonly Opening[] }> {
+  const bases = floors.map((floor) => floor.elevation);
+  const on: Opening[][] = floors.map(() => []);
+  for (const opening of openings) on[floorAt(bases, openingElevation(opening))]?.push(opening);
+  return floors
+    .map((floor, i) => ({ label: floor.label, floor: floor.index, openings: on[i] }))
+    .filter((storey) => storey.openings.length > 0);
 }
 
 // ---------------------------------------------------------------------------

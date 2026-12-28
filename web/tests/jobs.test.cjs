@@ -122,6 +122,14 @@ describe("resuming a stored project", () => {
   it("a project with nothing starts at the beginning", () => {
     assert.equal(resumeStep({ stage: "created", dxf: null }), "plan");
   });
+
+  it("goes back to the drawings while a floor is in doubt, and to analysis once they changed", () => {
+    const several = { dxf, drawings: [{}, {}] };
+    assert.equal(resumeStep({ ...several, stage: "dxf_uploaded", drawings_ready: false }), "plan");
+    assert.equal(resumeStep({ ...several, stage: "dxf_uploaded", drawings_ready: true }), "images");
+    assert.equal(resumeStep({ ...several, stage: "analysed", drawings_changed: true }), "images");
+    assert.equal(resumeStep({ ...several, stage: "generated", drawings_changed: false }), "walkthrough");
+  });
 });
 
 describe("project names", () => {

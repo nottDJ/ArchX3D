@@ -13,6 +13,9 @@
 
 import { useMemo, useSyncExternalStore } from "react";
 
+import type { Floor } from "@/lib/viewer/floors";
+import { FloorSelect } from "./FloorControls";
+
 import { Button } from "@/components/ui";
 import { openingName, openingsByStorey, type Openings } from "@/lib/viewer/openings";
 import type { RoomInfo } from "@/types/viewer";
@@ -24,6 +27,10 @@ export interface OpeningsPanelProps {
   readonly rooms: readonly RoomInfo[];
   /** Height of the model's lowest point, which room elevations are measured from. */
   readonly base: number;
+  readonly floors: readonly Floor[];
+  /** The floor whose doors and windows are listed. */
+  readonly floor: number;
+  readonly onFloor: (floor: number) => void;
   readonly onClose: () => void;
 }
 
@@ -36,18 +43,24 @@ function Panel({
   openings,
   rooms,
   base,
+  floors,
+  floor,
+  onFloor,
   onClose,
 }: Omit<OpeningsPanelProps, "open" | "openings"> & { readonly openings: Openings }) {
   useSyncExternalStore(openings.subscribe, openings.getVersion, openings.getVersion);
 
-  const storeys = useMemo(
-    () =>
-      openingsByStorey(openings.list).map(({ label, openings: list }) => ({
-        label,
-        rows: list.map((opening) => ({ opening, name: openingName(opening, rooms, base) })),
-      })),
-    [openings, rooms, base],
-  );
+  // Named by the rooms either side, which takes a search each: a floor's worth
+  // at a time, among that floor's rooms.
+  const storeys = useMemo(() => openingsByStorey(openings.list, floors), [openings, floors]);
+  const listed = useMemo(() => {
+    const several = floors.length > 1;
+    const list = several
+      ? (storeys.find((storey) => storey.floor === floor)?.openings ?? [])
+      : openings.list;
+    const near = several ? (floors[floor]?.rooms ?? []) : rooms;
+    return list.map((opening) => ({ opening, name: openingName(opening, near, base) }));
+  }, [openings, storeys, floors, floor, rooms, base]);
 
   const total = openings.list.length;
   const openCount = openings.openCount;
@@ -74,6 +87,11 @@ function Panel({
             <CloseIcon className="h-4 w-4" />
           </button>
         </div>
+        {floors.length > 1 && (
+          <div className="mt-3">
+            <FloorSelect floors={floors} value={floor} onChange={onFloor} />
+          </div>
+        )}
         <div className="mt-3 grid grid-cols-2 gap-2">
           <Button size="sm" onClick={() => openings.setAll(true)} disabled={openCount === total}>
             Open all
@@ -84,13 +102,11 @@ function Panel({
         </div>
       </header>
 
-      {storeys.map((storey) => (
-        <section key={storey.label} aria-label={storey.label}>
-          {storeys.length > 1 && (
-            <h3 className="px-5 pt-3 text-[11px] font-medium text-tertiary">{storey.label}</h3>
-          )}
+      {listed.length === 0 && (
+        <p className="px-5 py-4 text-xs text-tertiary">Nothing on this floor opens.</p>
+      )}
           <ul className="p-2">
-            {storey.rows.map(({ opening, name }) => (
+            {listed.map(({ opening, name }) => (
               <li key={opening.key}>
                 <button
                   type="button"
@@ -122,8 +138,6 @@ function Panel({
               </li>
             ))}
           </ul>
-        </section>
-      ))}
     </aside>
   );
 }

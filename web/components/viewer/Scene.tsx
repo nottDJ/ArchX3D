@@ -33,10 +33,12 @@ import { Lighting } from "./Lighting";
 import { LightRig, type FileSun } from "./LightRig";
 import { Model } from "./Model";
 import { OpeningManager, type Aim } from "./OpeningManager";
+import { FloorManager } from "./FloorManager";
 import { RoofManager } from "./RoofManager";
 import { VisibilityManager, roofVisibleInMode } from "./VisibilityManager";
 import { useModelIndex, type ModelIndex, type MovingParts } from "@/hooks/useRoofDetection";
 import { Backdrop } from "./Backdrop";
+import type { FloorView } from "@/lib/viewer/floors";
 import type { Box } from "@/lib/viewer/bounds";
 import { boxCenter, boxRadius } from "@/lib/viewer/bounds";
 import { isVisibleInMode } from "@/lib/viewer/classify";
@@ -69,6 +71,8 @@ export interface SceneProps {
   readonly modelUrl: string;
   readonly commandsRef: React.MutableRefObject<ViewerCommands | null>;
   readonly highlightRoom: string | null;
+  /** The floors to draw. Not on foot, where the one above is up the stairs. */
+  readonly floorView: FloorView;
   readonly onIndexed?: (index: ModelIndex | null) => void;
   readonly onLockChange?: (locked: boolean) => void;
   readonly onRoomChange?: (roomId: string | null) => void;
@@ -96,6 +100,7 @@ export function Scene({
   modelUrl,
   commandsRef,
   highlightRoom,
+  floorView,
   onIndexed,
   onLockChange,
   onRoomChange,
@@ -107,7 +112,7 @@ export function Scene({
   builtLampScale,
   onLightInventory,
 }: SceneProps) {
-  const index = useModelIndex(scene, parts);
+  const index = useModelIndex(scene, parts, rooms);
   const collider = useCollider(settings.collisionEnabled ? index : null);
   const invalidate = useThree((state) => state.invalidate);
   const [flying, setFlying] = useState(false);
@@ -126,9 +131,10 @@ export function Scene({
    */
   useEffect(() => {
     invalidate();
-  }, [invalidate, settings, index, highlightRoom, scene]);
+  }, [invalidate, settings, index, highlightRoom, floorView, scene]);
 
   const bounds: Box | null = index?.bounds ?? null;
+  const drawnFloors = settings.cameraMode === "orbit" ? floorView : null;
   const roofVisible = roofVisibleInMode(settings.viewMode, settings.showRoof);
   const shows = (VIEW_MODES.find((mode) => mode.id === settings.viewMode) ?? VIEW_MODES[0]).shows;
 
@@ -156,7 +162,7 @@ export function Scene({
       {/* On foot, outside is a place: sky above, ground to the horizon. From
           an orbit the model stays on its dark drafting surface. */}
       {settings.cameraMode === "walk" && (
-        <Backdrop bounds={bounds} lighting={settings} shadows={quality.shadows} />
+        <Backdrop bounds={bounds} rooms={rooms} lighting={settings} shadows={quality.shadows} />
       )}
 
       {settings.showGrid && settings.cameraMode !== "walk" && <GroundGrid bounds={bounds} />}
@@ -171,6 +177,12 @@ export function Scene({
         highlightRoom={settings.cameraMode === "orbit" ? highlightRoom : null}
       />
       <RoofManager index={index} visible={roofVisible} />
+      {/* After the two above, whose `visible` it copies to repeated floors. */}
+      <FloorManager
+        index={index}
+        view={drawnFloors}
+        apart={settings.cameraMode === "orbit" && highlightRoom !== null}
+      />
 
       {/* Before the camera: a door decides whether it is solid, then the
           walker moves against it. */}
@@ -183,6 +195,7 @@ export function Scene({
           collider={collider}
           flying={flying}
           shown={isVisibleInMode("opening", shows, false)}
+          floorView={drawnFloors}
           onAim={onAim}
           onToggled={onToggled}
         />

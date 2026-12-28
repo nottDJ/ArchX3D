@@ -31,11 +31,13 @@
  */
 
 import { useFrame } from "@react-three/fiber";
-import { useMemo, useRef } from "react";
+import { useEffect, useMemo, useRef } from "react";
 import * as THREE from "three";
 
 import type { Box } from "@/lib/viewer/bounds";
+import { terrainFor, terrainGeometry } from "@/lib/viewer/collider";
 import { skyPalette, type SkyInputs } from "@/lib/viewer/sky";
+import type { RoomInfo } from "@/types/viewer";
 
 const VERTEX = /* glsl */ `
   varying vec3 vDirection;
@@ -63,12 +65,13 @@ const FRAGMENT = /* glsl */ `
 
 export interface BackdropProps {
   readonly bounds: Box | null;
+  readonly rooms: readonly RoomInfo[];
   readonly lighting: SkyInputs;
   /** Whether the ground should take the sun's shadow. */
   readonly shadows: boolean;
 }
 
-export function Backdrop({ bounds, lighting, shadows }: BackdropProps) {
+export function Backdrop({ bounds, rooms, lighting, shadows }: BackdropProps) {
   const dome = useRef<THREE.Mesh>(null);
 
   const palette = useMemo(
@@ -118,15 +121,12 @@ export function Backdrop({ bounds, lighting, shadows }: BackdropProps) {
 
   const ground = useMemo(() => {
     if (!bounds) return null;
-    const cx = (bounds.min[0] + bounds.max[0]) / 2;
-    const cz = (bounds.min[2] + bounds.max[2]) / 2;
-    const span = Math.max(bounds.max[0] - bounds.min[0], bounds.max[2] - bounds.min[2]);
-    return {
-      // A hair under the walkable terrain and the grid, so neither z-fights.
-      position: [cx, bounds.min[1] - 0.006, cz] as const,
-      radius: Math.max(60, span * 4),
-    };
-  }, [bounds]);
+    // The surface one walks on, with the basement left open; a hair under it
+    // and the grid, so neither z-fights.
+    const terrain = terrainFor(bounds, rooms);
+    return terrainGeometry({ ...terrain, y: terrain.y - 0.006 });
+  }, [bounds, rooms]);
+  useEffect(() => () => ground?.dispose(), [ground]);
 
   const groundColour = useMemo(
     () => new THREE.Color().setRGB(...palette.ground, THREE.SRGBColorSpace),
@@ -140,12 +140,7 @@ export function Backdrop({ bounds, lighting, shadows }: BackdropProps) {
       </mesh>
 
       {ground && (
-        <mesh
-          position={ground.position as unknown as THREE.Vector3Tuple}
-          rotation={[-Math.PI / 2, 0, 0]}
-          receiveShadow={shadows}
-        >
-          <circleGeometry args={[ground.radius, 48]} />
+        <mesh geometry={ground} receiveShadow={shadows}>
           <meshStandardMaterial color={groundColour} roughness={1} metalness={0} />
         </mesh>
       )}

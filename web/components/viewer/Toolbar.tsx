@@ -68,6 +68,8 @@ export interface ToolbarProps {
   readonly hasRoof: boolean;
   /** False when the model carries no room metadata. */
   readonly hasRooms: boolean;
+  /** More than one storey, so the same panel chooses floors. */
+  readonly hasFloors?: boolean;
   /** False when nothing in the model opens: a build from before doors moved. */
   readonly hasOpenings: boolean;
   readonly openingsOpen: boolean;
@@ -90,6 +92,7 @@ export function Toolbar({
   roomsOpen,
   hasRoof,
   hasRooms,
+  hasFloors = false,
   hasOpenings,
   openingsOpen,
   disabled,
@@ -198,7 +201,7 @@ export function Toolbar({
           active={roomsOpen}
           disabled={disabled || !hasRooms}
           onClick={onToggleRooms}
-          label={hasRooms ? "Rooms" : "No room data in this model"}
+          label={hasFloors ? "Floors and rooms" : hasRooms ? "Rooms" : "No room data in this model"}
           shortcut="M"
           icon={<RoomsIcon className="h-4 w-4" />}
         />

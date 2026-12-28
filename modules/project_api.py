@@ -764,6 +764,8 @@ def with_drawings(manifest: Dict[str, Any]) -> Dict[str, Any]:
     """A manifest for the client: each drawing beside what is made of it."""
     if not manifest.get("drawings"):
         return manifest
+    from recon import multifile
+
     project_id = manifest["project_id"]
     out = dict(manifest)
     by_name = {d["filename"]: d for d in manifest["drawings"]}
@@ -777,6 +779,7 @@ def with_drawings(manifest: Dict[str, Any]) -> Dict[str, Any]:
             "kind": found.kind, "chosen": stored.get("floors") is not None,
             "include": stored.get("include"), **entry.as_dict()})
     out["drawings"] = rows
+    out["drawings_can_repeat"] = multifile.ST is not None
     out["drawings_ready"] = all(r["status"] != "problem" for r in rows) and \
         any(r["status"] == "used" for r in rows)
     return out
