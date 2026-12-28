@@ -258,8 +258,7 @@ class Shell:
         self.holes: Dict[str, List["fills.Hole"]] = {}
         for o in self.openings:
             self.holes.setdefault(o["wall_id"], []).append(self.hole(o))
-        self.profiles = joints.end_profiles(
-            self.walls, {k: [(h.u0, h.u1) for h in v] for k, v in self.holes.items()})
+        self.profiles = self._end_profiles()
         self.profile_of = {w.get("id"): p for w, p in zip(self.walls, self.profiles)}
         self.shared = self._shared_holes()
         self.solids = {w.get("id"): self.place(w, joints.strip(p[0], p[1], -1e9, 1e9))
@@ -270,6 +269,20 @@ class Shell:
         self._sides: Dict[str, Dict[int, "details.Side"]] = {}
         self._plans: Optional[List[Tuple[dict, "fills.Fill"]]] = None
         self.around: Optional["fills.Surroundings"] = None
+
+    def _end_profiles(self) -> list:
+        """Each wall's ends, as the walls at least as tall as it leave them.
+
+        A corner shared out between a wall and the parapet that meets it is
+        open above the parapet. The wall has the corner to itself.
+        """
+        cuts = {k: [(h.u0, h.u1) for h in v] for k, v in self.holes.items()}
+        out: list = [None] * len(self.walls)
+        for height in sorted({self.height_of(w) for w in self.walls}):
+            tall = [i for i, w in enumerate(self.walls) if self.height_of(w) >= height]
+            for i, profile in zip(tall, joints.end_profiles([self.walls[i] for i in tall], cuts)):
+                out[i] = profile
+        return out
 
     def sides(self, wall: dict) -> Dict[int, "details.Side"]:
         """What each face of a wall looks at, along its whole length."""
