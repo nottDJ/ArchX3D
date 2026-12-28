@@ -27,6 +27,17 @@ moved the origin::
 
 Every key is optional; each metric is computed from whatever the document
 provides. The fixture generators write one beside every generated plan.
+
+Two readings of "room"
+----------------------
+A converted truth *lists* rooms the way its source did, and a source is not a
+wall model. ResPlan lists no closets, gives the whole flat as one "inner"
+room, and measures a room to the middle of its walls, so a perfect
+reconstruction scores 0.85 on the count and 7% on the area. A BIM truth lists
+the 100 mm void between two leaves of a wall as a room. ``rooms`` keeps scoring
+against that list, unchanged, so figures compare from one release to the next.
+``regions`` scores against what the truth's own *walls* close off
+(:func:`walled_regions`), which is the thing a wall model can be right about.
 """
 
 from __future__ import annotations
@@ -193,12 +204,193 @@ def _model_footprint(drawing: Drawing):
     return unary_union(parts) if parts else Polygon()
 
 
+def _solid(walls: Sequence[dict]):
+    """The union of the truth's wall polygons, holes and all.
+
+    A ring of walls round a room with no doorway in it is one polygon with a
+    hole. Taken without its hole it is a solid block, and the reconstruction is
+    marked down for not filling the room with wall.
+    """
+    from shapely.geometry import Polygon
+    from shapely.ops import unary_union
+    return unary_union([Polygon(w["polygon"], w.get("holes") or None).buffer(0)
+                        for w in walls if len(w["polygon"]) >= 3])
+
+
+#: A break in the truth's walls narrower than this is a seam, not a way out of
+#: a room, in metres (as in ``tools/corpus/ifc_to_dxf.py``).
+SEAM = 0.16
+
+#: What is left of a region after this much is taken off every side must be
+#: something, or it is the void inside a wall and not a room, in metres.
+CAVITY_HALF = 0.3
+
+
+def _closers(truth: dict, solid) -> List:
+    """A rectangle of wall across each opening the truth lists.
+
+    The truth gives an opening's centre and width but not which way it runs, so
+    each direction the walls are drawn in is tried until both its ends stand in
+    wall and its middle does not.
+    """
+    from shapely import prepare
+    from shapely.geometry import LineString, Point, Polygon
+    near = solid.buffer(0.03)
+    prepare(near)
+    weight: Dict[int, float] = {}
+    for w in truth["walls"]:
+        ring = w["polygon"]
+        for a, b in zip(ring, ring[1:] + ring[:1]):
+            k = int(round(math.degrees(math.atan2(b[1] - a[1], b[0] - a[0])) * 2.0)) % 360
+            weight[k] = weight.get(k, 0.0) + math.dist(a, b)
+    angles = sorted(weight, key=lambda k: -weight[k])[:24]
+    out = []
+    for o in truth.get("openings", []):
+        (cx, cy), half = o["centre"], float(o.get("width", 0.0)) / 2.0
+        if half <= 0.0:
+            continue
+        for k in angles:
+            r = math.radians(k / 2.0)
+            d, n = (math.cos(r), math.sin(r)), (-math.sin(r), math.cos(r))
+            ends = [(cx + d[0] * (half + 0.03) * s, cy + d[1] * (half + 0.03) * s)
+                    for s in (-1.0, 1.0)]
+            if not all(near.contains(Point(p)) for p in ends) or \
+                    near.contains(Point(cx, cy)):
+                continue
+            depth = []
+            for p in ends:
+                probe = LineString([(p[0] - n[0], p[1] - n[1]), (p[0] + n[0], p[1] + n[1])])
+                cut = probe.intersection(near)
+                pieces = [g for g in getattr(cut, "geoms", [cut])
+                          if g.distance(Point(p)) < 0.01]
+                depth.append(max((g.length for g in pieces), default=0.1))
+            # Beside a corner the probe runs down the length of the next wall.
+            most = 1.25 * float(truth.get("wall_thickness_m") or 0.8)
+            t = min(max(min(depth) - 0.06, 0.05), most) / 2.0
+            hs = half + 0.03
+            out.append(Polygon([(cx + d[0] * a + n[0] * b, cy + d[1] * a + n[1] * b)
+                                for a, b in ((-hs, -t), (hs, -t), (hs, t), (-hs, t))]))
+            break
+    return out
+
+
+def walled_regions(truth: dict) -> Optional[Tuple[List, List]]:
+    """``(rooms, voids)``: the spaces the truth's own walls and openings close.
+
+    A void is a region too narrow to stand in - the cavity of a wall, a
+    plumbing chase. Building it as one thick wall is as right as building the
+    two leaves, so it counts neither way.
+    """
+    from shapely.geometry import Polygon
+    from shapely.ops import unary_union
+    walls = truth.get("walls") or []
+    if not walls or "polygon" not in walls[0]:
+        return None
+    listed = [r for r in truth.get("rooms") or [] if r.get("polygon")]
+    if listed:
+        regions = [Polygon(r["polygon"]).buffer(0) for r in listed]
+    else:
+        solid = _solid(walls)
+        mass = unary_union([solid] + _closers(truth, solid))
+        mass = mass.buffer(SEAM / 2, join_style=2).buffer(-SEAM / 2, join_style=2)
+        parts = [mass] if mass.geom_type == "Polygon" else list(mass.geoms)
+        regions = []
+        for p in parts:
+            regions += [Polygon(h) for h in p.interiors]
+        # A ring of wall standing inside a region is not part of it.
+        regions = [q for r in regions
+                   for g in [r.difference(mass)]
+                   for q in ([g] if g.geom_type == "Polygon" else getattr(g, "geoms", []))]
+    rooms, voids = [], []
+    for r in regions:
+        if r.area < 1.0:
+            continue
+        (voids if r.buffer(-CAVITY_HALF).is_empty else rooms).append(r)
+    return rooms, voids
+
+
+def region_metrics(drawing: Drawing, truth: dict) -> Optional[dict]:
+    """The reconstructed rooms against the regions the truth's walls close.
+
+    A region is matched when the rooms lying in it cover it, and nothing else,
+    to an IoU of 0.6. A reported room is *supported* when it is one of those,
+    or when the truth names a room or a space inside it that its own outline
+    left open (``bsc_clinic_B`` omits its central waiting hall that way);
+    anything else was invented.
+    """
+    got = walled_regions(truth)
+    if got is None:
+        return None
+    from shapely.geometry import Point, Polygon
+    from shapely.ops import unary_union
+    from shapely.strtree import STRtree
+    regions, voids = got
+    if not regions:
+        return None
+    ox, oy = drawing.origin_offset
+    found = []
+    for r in drawing.rooms:
+        if r.is_exterior:
+            continue
+        poly = Polygon([(x + ox, y + oy) for x, y in r.polygon],
+                       [[(x + ox, y + oy) for x, y in h] for h in r.holes]).buffer(0)
+        if not poly.is_empty:
+            found.append(poly)
+    pool = regions + voids
+    tree = STRtree(pool)
+    inside: Dict[int, List[int]] = {}
+    for i, poly in enumerate(found):
+        share = [(poly.intersection(pool[int(k)]).area, int(k)) for k in tree.query(poly)]
+        share = [s for s in share if s[0] > 0.5 * poly.area]
+        if share:
+            inside.setdefault(max(share)[1], []).append(i)
+    matched, supported, neutral = 0, set(), 0
+    errors: List[float] = []
+    for k, region in enumerate(pool):
+        mine = inside.get(k, [])
+        if k >= len(regions):
+            neutral += len(mine)
+            continue
+        # A room may reach over from this region into one it swallowed.
+        whole = unary_union([found[i] for i in mine]) if mine else None
+        if whole is None or whole.intersection(region).area < 0.6 * whole.union(region).area:
+            continue
+        matched += 1
+        supported.update(mine)
+        errors.append(abs(whole.area - region.area) / region.area)
+    names = [Point(*s["point"]) for s in (truth.get("spaces") or []) + (truth.get("rooms") or [])
+             if s.get("point") and not s.get("polygon")]
+    closed = unary_union(pool)
+    for i, poly in enumerate(found):
+        if i not in supported and poly.intersection(closed).area < 0.1 * poly.area and \
+                any(poly.contains(p) for p in names):
+            supported.add(i)
+    reported = len(found) - neutral
+    errors.sort()
+    return {
+        "truth": len(regions), "voids": len(voids), "reported": reported,
+        "matched": matched, "supported": len(supported),
+        "recall": _ratio(matched, len(regions)),
+        "precision": _ratio(len(supported), reported),
+        "median_area_error": round(errors[len(errors) // 2], 5) if errors else None,
+        "p95_area_error": round(errors[min(len(errors) - 1, int(len(errors) * 0.95))], 5)
+        if errors else None,
+    }
+
+
 def footprint_metrics(drawing: Drawing, truth: dict) -> Optional[dict]:
-    """IoU of the reconstructed envelope with the true one, and the area ratio."""
+    """IoU of the reconstructed envelope with the true one, and the area ratio.
+
+    A converted truth takes its outline from its walls, so a gap in them loses
+    every room behind it from the outline, though the same document still names
+    those rooms. ``truth_omits_m2`` is the floor of the rooms found over a name
+    the truth's own outline leaves outside, and ``iou_with_named_rooms`` is the
+    IoU once they are given back to it.
+    """
     rings = truth.get("footprint")
     if not rings:
         return None
-    from shapely.geometry import Polygon
+    from shapely.geometry import Point, Polygon
     from shapely.ops import unary_union
     if rings and isinstance(rings[0][0], (int, float)):
         rings = [rings]
@@ -208,9 +400,30 @@ def footprint_metrics(drawing: Drawing, truth: dict) -> Optional[dict]:
         return None
     inter = real.intersection(found).area
     union = real.union(found).area
-    return {"iou": round(inter / union, 4) if union else 0.0,
-            "area_ratio": round(found.area / real.area, 4),
-            "truth_area_m2": round(real.area, 2), "found_area_m2": round(found.area, 2)}
+    out = {"iou": round(inter / union, 4) if union else 0.0,
+           "area_ratio": round(found.area / real.area, 4),
+           "truth_area_m2": round(real.area, 2), "found_area_m2": round(found.area, 2)}
+    names = [Point(*s["point"]) for s in (truth.get("spaces") or []) + (truth.get("rooms") or [])
+             if s.get("point") and not s.get("exterior_space")]
+    names = [p for p in names if not real.buffer(0.1).contains(p)]
+    if names:
+        ox, oy = drawing.origin_offset
+        omitted = []
+        for r in drawing.rooms:
+            poly = Polygon([(x + ox, y + oy) for x, y in r.polygon]).buffer(0)
+            if poly.intersection(real).area < 0.1 * poly.area and \
+                    any(poly.contains(p) for p in names):
+                omitted.append(poly)
+        if omitted:
+            walls = truth.get("walls") or []
+            solid = [_solid(walls)] if walls and "polygon" in walls[0] else []
+            whole = unary_union([real] + omitted + solid).buffer(0.2, join_style=2) \
+                .buffer(-0.2, join_style=2).buffer(0)
+            found = found.buffer(0)
+            out["truth_omits_m2"] = round(sum(p.area for p in omitted), 2)
+            out["iou_with_named_rooms"] = round(
+                whole.intersection(found).area / whole.union(found).area, 4)
+    return out
 
 
 def room_metrics(drawing: Drawing, truth: dict) -> Optional[dict]:
@@ -321,7 +534,7 @@ def wall_metrics(drawing: Drawing, truth: dict) -> Optional[dict]:
 
     outside = None
     if "polygon" in walls_t[0]:
-        solid = unary_union([Polygon(w["polygon"]).buffer(0) for w in walls_t])
+        solid = _solid(walls_t)
         thickness = truth.get("wall_thickness_m")
         # A centreline of the solid is not available, so position error is
         # distance *outside* the solid, and recall compares covered area.
@@ -418,6 +631,7 @@ def evaluate(drawing: Drawing, truth: dict) -> dict:
         "openings": opening_metrics(drawing, truth) if "openings" in truth else None,
         "footprint": footprint_metrics(drawing, truth),
         "rooms": room_metrics(drawing, truth),
+        "regions": region_metrics(drawing, truth),
         "walls": wall_metrics(drawing, truth),
         "scale": scale_metrics(drawing, truth),
     }

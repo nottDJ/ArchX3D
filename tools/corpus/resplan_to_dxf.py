@@ -180,7 +180,11 @@ def draw(plan, w: Writer) -> None:
         w.ring(p.exterior.coords, w.L_WALL, loose=(style == "B"))
         for hole in p.interiors:
             w.ring(hole.coords, w.L_WALL, loose=(style == "B"))
+    # A ring of wall round a room with no doorway keeps its hole: without it the
+    # truth says the room is solid wall, whatever its ``area_m2``.
     w.truth["walls"] = [{"polygon": [list(w.m(x, y)) for x, y in p.exterior.coords[:-1]],
+                         **({"holes": [[list(w.m(x, y)) for x, y in h.coords[:-1]]
+                                       for h in p.interiors]} if p.interiors else {}),
                          "area_m2": round(p.area, 4)} for p in polys(walls)]
     w.truth["wall_thickness_m"] = round(float(plan["wall_depth"]) * s, 4)
 
