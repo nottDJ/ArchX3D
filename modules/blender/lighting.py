@@ -296,18 +296,33 @@ def _build_fixtures(graph, style: str, gain: float, environment) -> int:
         daylight_damping = 1.0 - 0.45 * environment.window_contribution
 
     created = 0
+    shared: Dict[tuple, object] = {}
     for source in lights:
         prior = catalog.get_light_prior(source.kind)
 
-        bpy.ops.object.light_add(
-            type=prior.blender_type,
-            location=(source.position.x, source.position.y, source.position.z),
-        )
-        light_object = bpy.context.object
-        light_object.name = f"Light_{source.id}"
-        data = light_object.data
+        # Not bpy.ops, for the reason given in _build_room_lamps: with sixty
+        # rooms this one loop was three quarters of the whole build.
+        name = f"Light_{source.id}"
+        energy = max(0.0, source.power_w) * gain * daylight_damping
+        like = (prior.blender_type, energy, source.color_temperature_k, source.size,
+                source.length)
+        light_object = bpy.data.objects.new(
+            name, shared.get(like) or bpy.data.lights.new(name, prior.blender_type))
+        light_object.location = (source.position.x, source.position.y, source.position.z)
+        bpy.context.collection.objects.link(light_object)
+        if prior.blender_type == "SPOT":
+            light_object.rotation_euler = (math.pi, 0.0, 0.0)  # aimed at the floor
+        light_object["archx3d_id"] = source.id
+        light_object["archx3d_kind"] = source.kind
+        light_object["archx3d_confidence"] = round(source.confidence, 3)
+        created += 1
+        if like in shared:
+            continue
+        # One lamp's settings for all that are alike: a block of flats has the
+        # same ceiling light a hundred times over, and glTF can say so.
+        shared[like] = data = light_object.data
 
-        data.energy = max(0.0, source.power_w) * gain * daylight_damping
+        data.energy = energy
         data.color = colour.kelvin_to_rgb(source.color_temperature_k)
 
         if prior.blender_type == "AREA":
@@ -319,14 +334,8 @@ def _build_fixtures(graph, style: str, gain: float, environment) -> int:
             data.spot_size = math.radians(70.0)
             data.spot_blend = 0.35
             data.shadow_soft_size = max(0.01, source.size / 2.0)
-            light_object.rotation_euler = (math.pi, 0.0, 0.0)  # aimed at the floor
         else:
             data.shadow_soft_size = max(0.01, source.size / 2.0)
-
-        light_object["archx3d_id"] = source.id
-        light_object["archx3d_kind"] = source.kind
-        light_object["archx3d_confidence"] = round(source.confidence, 3)
-        created += 1
 
     return created
 
@@ -410,11 +419,8 @@ def build_from_settings(settings: Dict, building: Optional[Dict] = None, graph=N
         lit_rooms = set()
         if graph is not None:
             _, gain, _ = styles.lighting_bias(style)
-            before = {o.name for o in bpy.data.objects}
-            report.fixtures += _build_fixtures(graph, style, gain, None)
-            for obj in bpy.data.objects:
-                if obj.name not in before and obj.type == "LIGHT":
-                    obj.data.energy *= interior["power_scale"]
+            report.fixtures += _build_fixtures(
+                graph, style, gain * interior["power_scale"], None)
             lit_rooms = {lt.room_id for lt in graph.buildable_lights() if lt.room_id} \
                 if hasattr(graph, "buildable_lights") else set()
         report.fixtures += _build_room_lamps(building, lit_rooms, interior, ceiling_height)
@@ -438,6 +444,7 @@ def _build_room_lamps(building: Optional[Dict], lit_rooms, interior: Dict,
 
     rgb = colour.kelvin_to_rgb(interior["temperature_k"])
     created = 0
+    shared: Dict[float, object] = {}
     for _b, level in blender_build.iter_levels(building):
         height = float(blender_build.storey_height(level, ceiling_height)
                        or level.get("height") or 2.7)
@@ -457,12 +464,17 @@ def _build_room_lamps(building: Optional[Dict], lit_rooms, interior: Dict,
             # and two hundred lamps in a building of six hundred doors spent
             # longer on that than on everything else put together.
             name = "RoomLight_%s" % room.get("id", created)
-            lamp = bpy.data.objects.new(name, bpy.data.lights.new(name, "POINT"))
+            power = round(power, 1)
+            fresh = power not in shared
+            if fresh:
+                shared[power] = bpy.data.lights.new(name, "POINT")
+            lamp = bpy.data.objects.new(name, shared[power])
             lamp.location = (float(centroid[0]), float(centroid[1]), max(1.8, height - 0.35))
             bpy.context.collection.objects.link(lamp)
-            lamp.data.energy = power
-            lamp.data.color = rgb
-            lamp.data.shadow_soft_size = 0.15
+            if fresh:
+                lamp.data.energy = power
+                lamp.data.color = rgb
+                lamp.data.shadow_soft_size = 0.15
             lamp["archx3d_room"] = room.get("id", "")
             lamp["archx3d_role"] = "room_lamp"
             created += 1
