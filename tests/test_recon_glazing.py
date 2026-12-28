@@ -205,3 +205,92 @@ def test_the_flat_is_the_same_with_and_without_layer_names(name):
         return sorted((o.kind, *(round(v, 2) for v in o.position), round(o.width, 2))
                       for o in d.openings)
     assert openings(name) == openings("01_plain_mm")
+
+
+# ---------------------------------------------------------------------------
+# Doors that are not a quarter turn
+# ---------------------------------------------------------------------------
+
+INNER = SHELL + [(0, 2.9, 8, 3.1)]
+
+
+def only(d):
+    assert len(d.at) == 1, d.at
+    k, x, y, o = d.at[0]
+    return k, round(x, 2), round(y, 2), round(o.width, 1), o.operation, o.swing, len(o.leaves)
+
+
+@pytest.mark.parametrize("layer", ["A-DOOR", "0"], ids=["named", "unnamed"])
+class TestDoorsThatFoldSlideOrStandAjar:
+    def sheet(self, layer, walls, hole):
+        return (Sheet if layer == "A-DOOR" else Plain)(walls, holes=[hole])
+
+    def test_an_unequal_pair(self, tmp_path, layer):
+        s = self.sheet(layer, SHELL, (3.0, 0, 4.3, T))
+        s.swing((3.0, T), 0, 90, 0.9, layer), s.swing((4.3, T), 180, 90, 0.4, layer)
+        d = s.read(tmp_path)
+        assert only(d) == ("door", 3.65, 0.1, 1.3, "swing", "double", 2)
+        assert sorted(leaf["width"] for leaf in d.at[0][3].leaves) == [0.4, 0.9]
+
+    @pytest.mark.parametrize("angle", [30, 45, 60])
+    def test_a_leaf_standing_ajar(self, tmp_path, layer, angle):
+        s = self.sheet(layer, SHELL, (3.0, 0, 3.9, T))
+        s.swing((3.0, T), 0, angle, 0.9, layer)
+        d = s.read(tmp_path)
+        assert only(d) == ("door", 3.45, 0.1, 0.9, "swing", "left", 1)
+        assert d.at[0][3].leaves[0]["angle"] == pytest.approx(angle, abs=0.5)
+
+    def test_a_door_that_swings_both_ways(self, tmp_path, layer):
+        s = self.sheet(layer, INNER, (3.0, 2.9, 3.9, 3.1))
+        s.msp.add_arc((3.0, 3.0), 0.9, 270, 90, dxfattribs={"layer": layer})
+        s.line((3.0, 3.0), (3.0, 3.9), layer), s.line((3.0, 3.0), (3.0, 2.1), layer)
+        assert only(s.read(tmp_path))[:5] == ("door", 3.45, 3.0, 0.9, "swing")
+
+    def test_one_folding_pair(self, tmp_path, layer):
+        s = self.sheet(layer, SHELL, (3.0, 0, 3.9, T))
+        s.line((3.0, T), (3.2, T + 0.4), layer), s.line((3.2, T + 0.4), (3.4, T), layer)
+        assert only(s.read(tmp_path)) == ("door", 3.45, 0.1, 0.9, None, "bifold", 0)
+
+    def test_two_folding_pairs(self, tmp_path, layer):
+        s = self.sheet(layer, SHELL, (3.0, 0, 4.8, T))
+        for foot, apex, far in ((3.0, 3.2, 3.4), (4.8, 4.6, 4.4)):
+            s.line((foot, T), (apex, T + 0.4), layer), s.line((apex, T + 0.4), (far, T), layer)
+        assert only(s.read(tmp_path)) == ("door", 3.9, 0.1, 1.8, None, "bifold", 0)
+
+    def test_two_panels_that_pass(self, tmp_path, layer):
+        s = self.sheet(layer, SHELL, (3.0, 0, 4.8, T))
+        s.rect(3.0, 0.06, 3.95, 0.10, layer), s.rect(3.85, 0.10, 4.8, 0.14, layer)
+        assert only(s.read(tmp_path)) == ("door", 3.9, 0.1, 1.8, "slide", "slide", 0)
+
+    def test_a_panel_run_back_into_the_wall(self, tmp_path, layer):
+        s = self.sheet(layer, INNER, (3.0, 2.9, 3.9, 3.1))
+        s.rect(3.9, 2.98, 4.8, 3.02, layer)
+        assert only(s.read(tmp_path)) == ("door", 3.45, 3.0, 0.9, "slide", "slide", 0)
+
+    def test_the_same_marks_in_the_room_are_nothing(self, tmp_path, layer):
+        """A chair back, an arrow, a pair of trays and an arc with a line to it."""
+        s = (Sheet if layer == "A-DOOR" else Plain)(SHELL)
+        s.line((3.0, 3.0), (3.2, 3.4), layer), s.line((3.2, 3.4), (3.4, 3.0), layer)
+        s.rect(5.0, 3.0, 5.9, 3.04, layer), s.rect(5.8, 3.04, 6.7, 3.08, layer)
+        s.swing((2.0, 4.5), 0, 45, 0.9, layer)
+        assert s.read(tmp_path).at == []
+
+
+def test_sashes_over_a_sill_are_a_window_and_a_shut_panel_is_not_named(tmp_path):
+    s = Plain(SHELL, holes=[(3.0, 0, 4.8, T)])
+    s.rect(3.0, 0.06, 3.95, 0.10, "0"), s.rect(3.85, 0.10, 4.8, 0.14, "0")
+    s.across(0.0, T, x1=4.8)
+    assert only(s.read(tmp_path))[:4] == ("window", 3.9, 0.1, 1.8)
+    s = Plain(SHELL, holes=[(3.0, 0, 5.7, T)])
+    s.rect(3.0, 0.08, 5.7, 0.12, "0")
+    assert only(s.read(tmp_path))[:4] == ("unknown_opening", 4.35, 0.1, 2.7)
+
+
+@pytest.mark.parametrize("name, operation", [
+    ("PUERTA CORREDERA", "slide"), ("Schiebetür", "slide"), ("推拉门", "slide"),
+    ("ДВЕРЬ РАЗДВИЖНАЯ", "slide"), ("Falttür", "bifold"), ("卷帘门", "overhead"),
+    ("PORTE BATTANTE", "swing"), ("PUERTA", ""),
+])
+def test_how_a_door_works_in_other_languages(name, operation):
+    from modules.cad.blocks import door_operation
+    assert door_operation(name) == operation
