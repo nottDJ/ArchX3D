@@ -109,6 +109,7 @@ _MARKS = re.compile(
     % (_LEVEL_WORD, _FIGURE, _LEVEL_WORD))
 _NOISE = (
     re.compile(r"\b(?:SCALE|SCALA|ESCALA|ECHELLE|MASSSTAB|SCHAAL|MOOTKAVA)\b.*$"),
+    re.compile(r"(?:\b\d+ )?\b\d+(?:\s*/\s*\d+)?\s*(?:\"|''?|\bIN\b|\bINCH\b)?\s*=.*$"),   # 1/8" = 1'-0"
     re.compile(r"\b\d{1,2}[-/.]\d{1,2}[-/.](?:\d{4}|\d{2})\b"),       # a date
     re.compile(r"\b(?:19|20)\d\d[-/.]\d{1,2}(?:[-/.]\d{1,2})?\b"),
     re.compile(r"\b\d+\s*:\s*\d+\b"),                                 # 1:100
@@ -245,7 +246,7 @@ def _phrase(tokens, at: int) -> Optional[_Phrase]:
             p.after, p.many = True, p.many or bool(tokens[i][1])
             i += 1
             if i + 1 < len(tokens) and tokens[i][2] in _PLAN and tokens[i + 1][0] in ("S", "R") \
-                    and i + 2 < len(tokens) and tokens[i + 2][0] == "N":
+                    and [t[0] for t in tokens[i + 2:i + 4]] == ["N", "F"]:
                 p.between_plans = True
                 i += 1
         return (-value if below else value), i, strong

@@ -389,7 +389,7 @@ def parse_level(text: str) -> Optional[LevelTag]:
 
     number = _number_of(s, has_plan, words)
     if number is not None and not re.search(r"\bBASEMENT\b", s) and \
-            _roof_word(s, has_plan) is None:
+            (_roof_word(s, has_plan) is None or _WITH_TERRACE.search(T.fold(text))):
         placed = _place_word(s, has_plan)
         if placed is None or placed[3] in ("stilt", "podium", "parking"):
             return tag(number)          # "PODIUM FLOOR PLAN (2ND FLOOR)"
@@ -430,6 +430,10 @@ def parse_level(text: str) -> Optional[LevelTag]:
         key, name, kind = foreign
         return tag(key, name, kind, slot="attic" if key == ATTIC else "")
     return None
+
+
+#: A floor drawn together with its terrace is that floor, not the roof.
+_WITH_TERRACE = re.compile(r"(?:&|/|,|\+|\bAND\b)\s*(?:OPEN )?(?:TERRACE|ROOF)\b")
 
 
 def _number_of(s: str, has_plan: bool, words: Sequence[str]) -> Optional[float]:

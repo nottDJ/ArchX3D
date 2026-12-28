@@ -1160,6 +1160,12 @@ _FLOOR_QUESTIONS = {
     "LOW_LEVEL_REGISTRATION":
         "Some floors could not be lined up reliably with the floor below. Check that they "
         "belong to the same building.",
+    "TYPICAL_STOREYS_INFERRED":
+        "A typical floor plan does not say which floors it is, so it was used for the ones "
+        "the other plans leave open. Check how many floors were built.",
+    "TYPICAL_FLOOR_COUNT_UNKNOWN":
+        "A typical floor plan does not say how many floors it is, so it was built once. "
+        "Naming them in its title, as in TYPICAL FLOOR PLAN (1ST TO 9TH FLOOR), builds them all.",
 }
 
 

@@ -87,7 +87,8 @@ class TestWhatATitleStandsFor:
         "TYPICAL FLOOR PLAN 1-100", "TYPE 1-4 TYPICAL FLOOR PLAN",
         "SHEET 3-12 TYPICAL FLOOR PLAN", "TYPICAL FLOOR PLAN A-101",
         "TOWER 1 & 2 TYPICAL FLOOR PLAN", "TYPICAL FLOOR PLAN 12-03-2024",
-        "TYPICAL FLOOR PLAN LVL +3000",
+        "TYPICAL FLOOR PLAN LVL +3000", "TYPICAL FLOOR PLAN 1/8\"=1'-0\"",
+        "TYPICAL FLOOR PLAN (G+9)",
     ])
     def test_a_typical_plan_that_names_no_floor(self, text):
         assert ST.read(text).storeys == () and ST.read(text).typical
@@ -98,7 +99,9 @@ class TestWhatATitleStandsFor:
         "UNIT 1-4 PLAN", "A-101", "UP TO 9TH FLOOR", "STAIR FROM 1ST TO 9TH FLOOR",
         "1ST TO 9TH FLOOR SLAB", "1ST TO 9TH FLOOR AREA", "LIFT 1ST TO 9TH FLOOR",
         "TYPICAL DOOR DETAIL", "TYPICAL TOILET PLAN", "TYPICAL UNIT PLAN", "BEDROOM 1",
-        "12'-0\" X 10'-6\"", "3000 - 4500", "FFL +3.150",
+        "12'-0\" X 10'-6\"", "3000 - 4500", "FFL +3.150", "SCHNITT 1-1", "GRID 1-9 LEVEL 2",
+        "2ND FLOOR PLAN, 1/8\" = 1'-0\"", "FIRST FLOOR PLAN 1/4\" = 1'-0\"",
+        "SECOND FLOOR PLAN - 2ND STAGE", "LEVEL 2 PLAN - UNITS 201-212", "UNITS 101-112 FLOOR PLAN",
     ])
     def test_numbers_that_are_not_storeys(self, text):
         assert ST.read(text) is None, ST.read(text)
@@ -124,6 +127,9 @@ class TestWhatATitleStandsFor:
         ("LEVEL - 1", 1.0, "First floor"), ("13TH FLOOR PLAN", 13.0, "13th floor"),
         ("TWENTY FIRST FLOOR PLAN", 21.0, "21st floor"), ("NIVEL 3", 3.0, "Third floor"),
         ("FIRST FLOOR ROOF PLAN", 99.0, "Roof"),
+        ("3RD FLOOR & TERRACE PLAN", 3.0, "Third floor"),
+        ("2ND FLOOR PLAN, 1/8\" = 1'-0\"", 2.0, "Second floor"),
+        ("SECOND FLOOR PLAN - 2ND STAGE", 2.0, "Second floor"),
     ])
     def test_storeys_named_by_a_word(self, text, key, name):
         tag = LV.parse_level(text)
