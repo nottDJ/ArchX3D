@@ -304,11 +304,16 @@ def normalise_block_name(name: str) -> str:
 #: Checked in order: ``GARAGE SLIDING DOOR`` slides, ``FOLDING SLIDER`` folds.
 _OPERATION_WORDS: Tuple[Tuple[str, re.Pattern], ...] = tuple(
     (operation, re.compile(pattern)) for operation, pattern in (
-        ("bifold", r"\bBI ?FOLD(S|ING)?\b|\bFOLDING\b|\bCONCERTINA\b"),
-        ("slide", r"\bSLID(E|ER|ERS|ING)\b|\bPOCKET\b|\bBARN ?DOORS?\b|\bBY ?PASS\b"),
+        ("bifold", r"\bBI ?FOLD(S|ING)?\b|\bFOLDING\b|\bCONCERTINA\b|\bPLEGABLE|\bPLIANTE"
+                   r"|\bFALTT[UÜ]R|\bVOUWDEUR|СКЛАДН|折叠|折戸|접이"),
+        ("slide", r"\bSLID(E|ER|ERS|ING)\b|\bPOCKET\b|\bBARN ?DOORS?\b|\bBY ?PASS\b"
+                  r"|\bCORREDERA|\bCORREDIZA|\bDE CORRER\b|\bCOULISSANT|\bSCORREVOL|\bSCHIEBE"
+                  r"|\bSCHUIF|\bSURGULU|\bSÜRGÜLÜ|\bPRZESUWN|\bGESER\b|РАЗДВИЖН|推拉|引戸|引き戸|미닫이"),
         ("overhead", r"\bOVER ?HEAD\b|\bOHD\b|\bROLL(ER|ING)? ?(UP|SHUTTERS?)\b"
-                     r"|\bUP ?(AND|&) ?OVER\b|\bSECTIONAL\b|\bGARAGE\b"),
-        ("swing", r"\bSWING(ING)?\b|\bHINGED\b|\bCASEMENTS?\b"),
+                     r"|\bUP ?(AND|&) ?OVER\b|\bSECTIONAL\b|\bGARAGE\b"
+                     r"|\bROLLTOR|\bSEKTIONALTOR|\bROLDEUR|卷帘|シャッター|셔터"),
+        ("swing", r"\bSWING(ING)?\b|\bHINGED\b|\bCASEMENTS?\b|\bABATIBLE|\bBATIENTE"
+                  r"|\bBATTANT|\bDREHT|РАСПАШН|平开|開き戸|여닫이"),
         ("fixed", r"\bFIXED\b"),
     ))
 

@@ -12,15 +12,7 @@ with open(os.path.join(HERE, "expected.json")) as f:
 
 #: Styles the engine does not handle yet, with what goes wrong. Strict: a fix
 #: must delete its line here, so the list can only shrink.
-KNOWN_GAPS = {
-    "02_all_layer0": "windows need a named layer",
-    "03_meaningless_layers": "windows need a named layer",
-    "04_chinese": "windows need a named layer",
-    "05_spanish": "windows need a named layer",
-    "07_russian": "windows need a named layer",
-    "11_mline": "MLINE walls are not read",
-    "29_paperspace_floors": "only one layout tab is read",
-}
+KNOWN_GAPS = {}
 
 
 def measure(name):

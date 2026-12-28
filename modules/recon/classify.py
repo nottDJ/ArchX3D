@@ -31,7 +31,8 @@ identifies it as one, not because nothing ruled it out.
    usually right. This must survive xref binding, which mangles ``A-WALL``
    into ``xref-Bishop-Overland-08$0$A-WALL``, and must recognise the AIA
    convention (``A-WALL``, ``A-GLAZ``, ``S-STEM-WALL``), the ISO 13567
-   convention, and the loose vernacular (``WALLS``, ``MUR``, ``MURO``).
+   convention, and the loose vernacular (``WALLS``, ``MUR``, ``MURO``) — in
+   the drafter's own language, whichever it is (:mod:`modules.cad.vocabulary`).
 3. Block semantics. Geometry inside a block named ``P-Toilet`` or
    ``FIXT-SNGREF30`` is a fixture wherever it sits.
 4. Geometry, only as a fallback for drawings with no usable layers: paired
@@ -50,7 +51,13 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from typing import Dict, List, Optional, Sequence, Tuple
+from functools import lru_cache
+from typing import Dict, FrozenSet, List, Optional, Sequence, Tuple
+
+try:        # imported as ``recon`` by the pipeline, ``modules.recon`` elsewhere
+    from cad import vocabulary as VOCABULARY
+except ImportError:
+    from modules.cad import vocabulary as VOCABULARY
 
 # ---------------------------------------------------------------------------
 # Roles
@@ -67,6 +74,8 @@ FURNITURE = "furniture"
 FIXTURE = "fixture"
 CASEWORK = "casework"
 STAIR = "stair"
+COLUMN = "column"
+RAILING = "railing"
 STRUCTURE_BELOW = "structure_below"
 STRUCTURE_ABOVE = "structure_above"
 FOOTPRINT = "footprint"
@@ -148,6 +157,8 @@ _RULES: Sequence[Tuple[str, Tuple[str, ...]]] = (
     (TITLE_BLOCK, ("VIEWPORT",)),
     (DIMENSION, ("DIM",)),
     (DIMENSION, ("DIMS",)),
+    (DIMENSION, ("DIMENSION",)),
+    (DIMENSION, ("DIMENSIONS",)),
     (DIMENSION, ("MEASURE",)),
     (ANNOTATION, ("ANNO",)),
     (ANNOTATION, ("ANNOT",)),
@@ -158,6 +169,7 @@ _RULES: Sequence[Tuple[str, Tuple[str, ...]]] = (
     (ANNOTATION, ("SYMBOL",)),
     (ANNOTATION, ("SYMBOLS",)),
     (ANNOTATION, ("LEGEND",)),
+    (ANNOTATION, ("IDEN",)),            # AIA: tags and room numbers
     (ANNOTATION, ("KEY",)),
     (ANNOTATION, ("REVISION",)),
     (ANNOTATION, ("REV",)),
@@ -165,6 +177,9 @@ _RULES: Sequence[Tuple[str, Tuple[str, ...]]] = (
     (ANNOTATION, ("NORTH",)),
     (GRID, ("GRID",)),
     (GRID, ("AXIS",)),
+    # AIA: the hatching of a wall is filed under the wall, as A-WALL-PATT.
+    (HATCH, ("PATT",)),
+    (HATCH, ("HATCH",)),
     (GRID, ("CENTERLINE",)),
     (GRID, ("CENTRELINE",)),
     (CONSTRUCTION, ("CONSTRUCTION",)),
@@ -205,7 +220,20 @@ _RULES: Sequence[Tuple[str, Tuple[str, ...]]] = (
     (STRUCTURE_ABOVE, ("CEILING",)),
 
     # --- openings ---
+    # One layer for both says only that each is an opening; which is which is
+    # for the drawing itself to say.
+    (OPENING, ("DOOR", "WINDOW")),
+    (OPENING, ("DOORS", "WINDOWS")),
+    (OPENING, ("DOOR", "WINDOWS")),
+    (OPENING, ("DOORS", "WINDOW")),
+    (OPENING, ("DOOR", "WIN")),
+    (OPENING, ("DOORS", "WIN")),
+    (OPENING, ("DOOR", "GLAZ")),
+    (WINDOW, ("CURTAIN", "WALL")),
+    (WINDOW, ("CURTAINWALL",)),
+    (WINDOW, ("STOREFRONT",)),
     (DOOR, ("DOOR",)),
+    (DOOR, ("DOORS",)),
     (DOOR, ("DR",)),
     (DOOR, ("PORTE",)),
     (WINDOW, ("GLAZ",)),
@@ -216,6 +244,7 @@ _RULES: Sequence[Tuple[str, Tuple[str, ...]]] = (
     (WINDOW, ("WDW",)),
     (WINDOW, ("FENSTER",)),
     (OPENING, ("OPENING",)),
+    (OPENING, ("OPENINGS",)),
     (OPENING, ("OPNG",)),
     (OPENING, ("OPEN",)),
 
@@ -226,6 +255,7 @@ _RULES: Sequence[Tuple[str, Tuple[str, ...]]] = (
     (FIXTURE, ("FIXTURE",)),
     (FIXTURE, ("FIXT",)),
     (FIXTURE, ("SANIT",)),
+    (FIXTURE, ("PFIX",)),
     (CASEWORK, ("CASE",)),
     (CASEWORK, ("CABINET",)),
     (CASEWORK, ("CASEWORK",)),
@@ -238,6 +268,13 @@ _RULES: Sequence[Tuple[str, Tuple[str, ...]]] = (
     (STAIR, ("STAIR",)),
     (STAIR, ("STAIRS",)),
     (STAIR, ("STR", "TREAD")),
+    (STAIR, ("STRS",)),
+    (RAILING, ("HRAL",)),
+    (RAILING, ("RAILING",)),
+    (RAILING, ("RAILINGS",)),
+    (RAILING, ("HANDRAIL",)),
+    (RAILING, ("HANDRAILS",)),
+    (RAILING, ("BALUSTRADE",)),
     (ELECTRICAL, ("ELEC",)),
     (ELECTRICAL, ("POWR",)),
     (ELECTRICAL, ("LITE",)),
@@ -270,7 +307,38 @@ _RULES: Sequence[Tuple[str, Tuple[str, ...]]] = (
     (WALL, ("MASONRY",)),
     (WALL, ("BRICK",)),
     (WALL, ("BLOCK", "WORK")),
+
+    # --- columns after walls: a shear wall is often filed with the columns ---
+    (COLUMN, ("COLUMN",)),
+    (COLUMN, ("COLUMNS",)),
+    (COLUMN, ("COLS",)),
+    (COLUMN, ("PILLAR",)),
+    (COLUMN, ("PILLARS",)),
+
+    # --- a section mark, unless the layer names what is being cut ---
+    (ANNOTATION, ("SECT",)),
+    (ANNOTATION, ("SECTION",)),
+    (ANNOTATION, ("SECTIONS",)),
 )
+
+#: Whole words that contain a layer word by accident. The run-together search
+#: looks inside words, and would find ``PLANT`` in a Spanish plan, ``STEM`` in
+#: ``SYSTEM`` and ``TREE`` in ``STREET``.
+_ACCIDENTS = frozenset({
+    "PLANTA", "PLANTAS", "PLANTE", "SYSTEM", "SYSTEMS", "PAPIER", "STREET",
+    "STREETS", "TEXTURE", "TEXTURES", "WINDER", "WINDERS", "WINDING", "WINDMILL",
+    "OPENAREA", "WALLPAPER", "KEYNOTE", "CASEMENT", "BRIDGEHEAD", "SUITCASE",
+})
+
+#: What a word from :mod:`modules.cad.vocabulary` means here.
+_SPOKEN_ROLES = {
+    "wall": WALL, "door": DOOR, "window": WINDOW, "opening": OPENING,
+    "column": COLUMN, "stair": STAIR, "dimension": DIMENSION,
+    "annotation": ANNOTATION, "section": ANNOTATION, "title_block": TITLE_BLOCK,
+    "grid": GRID, "hatch": HATCH, "furniture": FURNITURE, "fixture": FIXTURE,
+    "casework": CASEWORK, "electrical": ELECTRICAL, "landscape": LANDSCAPE,
+    "structure_below": STRUCTURE_BELOW, "structure_above": STRUCTURE_ABOVE,
+}
 
 #: Layer names that mean "the drafter put it on the default layer", which tells
 #: us nothing. Kept separate so they are reported as genuinely unclassified
@@ -278,8 +346,19 @@ _RULES: Sequence[Tuple[str, Tuple[str, ...]]] = (
 _NEUTRAL = frozenset({"0", "", "DEFAULT", "MISC", "GENERAL"})
 
 
-def layer_role(layer_name: str) -> Tuple[str, float, str]:
-    """Classify a layer by name. Returns ``(role, confidence, reason)``."""
+def languages_of(layer_names: Sequence[str]) -> FrozenSet[str]:
+    """The languages a drawing's layers are named in; see :func:`layer_role`."""
+    return VOCABULARY.languages(layer_names)
+
+
+@lru_cache(maxsize=8192)
+def layer_role(layer_name: str, languages: FrozenSet[str] = frozenset()
+               ) -> Tuple[str, float, str]:
+    """Classify a layer by name. Returns ``(role, confidence, reason)``.
+
+    ``languages`` are those the drawing's other layers are named in. They only
+    settle words that are also English ones, such as the Dutch ``TRAP``.
+    """
     normalised = normalise_layer(layer_name)
     tokens = set(_tokens(normalised))
     if not tokens or normalised.upper() in _NEUTRAL:
@@ -290,11 +369,21 @@ def layer_role(layer_name: str) -> Tuple[str, float, str]:
             return role, 0.9, "layer %r matches %s by %s" % (
                 layer_name, role, "+".join(needed))
 
-    # Substring fallback for run-together names like "INTERIORWALLS".
-    flat = normalised.upper().replace("-", "").replace("_", "")
+    spoken = VOCABULARY.lookup(normalised, languages)
+    if spoken:
+        role = _SPOKEN_ROLES[spoken[0]]
+        return role, 0.85, "layer %r says %s: %r" % (layer_name, role, spoken[1])
+
+    # Substring fallback for run-together names like "INTERIORWALLS". The
+    # longest word found is the one meant: a STAIRCASE is a stair, not a case.
+    flat = "".join(t for t in _tokens(normalised) if t not in _ACCIDENTS)
+    best: Optional[Tuple[str, str]] = None
     for role, needed in _RULES:
-        if len(needed) == 1 and len(needed[0]) >= 4 and needed[0] in flat:
-            return role, 0.65, "layer %r contains %r" % (layer_name, needed[0])
+        if len(needed) == 1 and len(needed[0]) >= 4 and needed[0] in flat and \
+                (best is None or len(needed[0]) > len(best[1])):
+            best = (role, needed[0])
+    if best:
+        return best[0], 0.65, "layer %r contains %r" % (layer_name, best[1])
 
     return UNKNOWN, 0.0, "layer %r matches no known convention" % layer_name
 
@@ -326,6 +415,7 @@ _BLOCK_RULES: Sequence[Tuple[str, Tuple[str, ...]]] = (
 )
 
 
+@lru_cache(maxsize=8192)
 def block_role(block_name: str) -> Tuple[str, float, str]:
     """Classify a block by name — a fixture is a fixture wherever it is drawn."""
     normalised = normalise_layer(block_name)
@@ -339,6 +429,13 @@ def block_role(block_name: str) -> Tuple[str, float, str]:
         if all(t in flat for t in needed):
             return role, 0.85, "block %r matches %s by %s" % (
                 block_name, role, "+".join(needed))
+    spoken = VOCABULARY.lookup(normalised, objects=True)
+    # A block is a thing. What a word says about a layer's purpose — text,
+    # dimensions, a storey's slab — says nothing about what a block is.
+    if spoken and spoken[0] in ("door", "window", "stair", "furniture", "fixture",
+                                "casework", "column", "title_block"):
+        role = _SPOKEN_ROLES[spoken[0]]
+        return role, 0.8, "block %r says %s: %r" % (block_name, role, spoken[1])
     return UNKNOWN, 0.0, "block %r matches no known convention" % block_name
 
 
@@ -392,6 +489,7 @@ def classify_entity(
     block_name: Optional[str] = None,
     is_frozen: bool = False,
     is_off: bool = False,
+    languages: FrozenSet[str] = frozenset(),
 ) -> Classification:
     """Classify one entity by type, then layer, then block name.
 
@@ -417,7 +515,7 @@ def classify_entity(
                    "drawing as issued" % layer,
         )
 
-    role, confidence, reason = layer_role(layer)
+    role, confidence, reason = layer_role(layer, languages)
     if role != UNKNOWN:
         return Classification(role=role, confidence=confidence,
                               reason=reason, source="layer")
@@ -451,6 +549,7 @@ def survey_layers(
     """
     frozen_set = {normalise_layer(n).upper() for n in frozen}
     off_set = {normalise_layer(n).upper() for n in off}
+    spoken = languages_of(list(layer_entity_counts))
     out: Dict[str, Classification] = {}
     for name in layer_entity_counts:
         key = normalise_layer(name).upper()
@@ -459,7 +558,7 @@ def survey_layers(
                 role=CONSTRUCTION, confidence=0.9, source="layer",
                 reason="layer %r is frozen or off" % name)
             continue
-        role, confidence, reason = layer_role(name)
+        role, confidence, reason = layer_role(name, spoken)
         out[name] = Classification(role=role, confidence=confidence,
                                    reason=reason, source="layer")
     return out

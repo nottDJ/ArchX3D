@@ -19,6 +19,15 @@ What this stage is responsible for
 * **Coordinate correctness.** Entities carry an extrusion vector; an entity
   drawn on a flipped OCS has coordinates that mean nothing until the OCS->WCS
   transform is applied. Skipping this is how a plan comes out mirrored.
+* **Every kind of drawn line.** Multilines are expanded into the lines they
+  show, wide polylines into the outline they fill, hatches into their boundary
+  however it is stored, and objects of add-on programs into the picture the
+  file keeps of them. What cannot be read is named in a warning, never dropped
+  in silence.
+* **What is shown, and only that.** A dynamic block carries every state it can
+  take, all but one hidden; and a frozen insert hides all of its contents.
+* **Sheets.** A plan drawn on layout tabs instead of in model space is read
+  from them, one floor to a tab, laid out side by side under the tabs' names.
 * **Classification.** Every entity is labelled by :mod:`modules.recon.classify`
   before anything looks at its geometry, and the label travels with it.
 * **Units and normalisation.** One scale factor, resolved from evidence, is
@@ -44,8 +53,13 @@ from __future__ import annotations
 import math
 import os
 import time
-from dataclasses import dataclass, field
-from typing import Dict, List, Optional, Sequence, Tuple
+from dataclasses import dataclass, field, replace
+from typing import Dict, FrozenSet, Iterator, List, Optional, Sequence, Set, Tuple
+
+try:        # imported as ``recon`` by the pipeline, ``modules.recon`` elsewhere
+    from cad.text import room_type_from_label
+except ImportError:
+    from modules.cad.text import room_type_from_label
 
 from . import classify as C
 from . import units as U
@@ -91,6 +105,9 @@ class Prim:
     layer: str
     block: Optional[str] = None
     depth: int = 0
+    #: How wide the line itself is drawn. A wall drawn as one polyline 230 mm
+    #: wide is a solid 230 mm thick; see :func:`_fill_out_wide_lines`.
+    width: float = 0.0
 
     @property
     def segments(self) -> List[Segment]:
@@ -108,7 +125,13 @@ class Prim:
 
 @dataclass
 class Arc:
-    """A preserved arc. Door swings are arcs and lose their meaning as chords."""
+    """A preserved arc. Door swings are arcs and lose their meaning as chords.
+
+    ``radii`` are the distances to its two ends where they differ. A door block
+    stretched to the width of its opening turns its quarter circle into a
+    quarter ellipse, as wide as the doorway one way and as deep as the
+    unstretched leaf the other, and it is a door swing all the same.
+    """
 
     id: str
     centre: XY
@@ -118,11 +141,23 @@ class Arc:
     role: str
     layer: str
     block: Optional[str] = None
+    radii: Optional[Tuple[float, float]] = None
 
     def point_at(self, deg: float) -> XY:
         r = math.radians(deg)
-        return (self.centre[0] + self.radius * math.cos(r),
-                self.centre[1] + self.radius * math.sin(r))
+        size = self.radius
+        if self.radii:
+            # Between the ends, which stand at right angles, an ellipse.
+            t = math.radians((deg - self.start_deg) % 360.0)
+            a, b = self.radii
+            size = a * b / max(math.hypot(b * math.cos(t), a * math.sin(t)), 1e-12)
+        return (self.centre[0] + size * math.cos(r),
+                self.centre[1] + size * math.sin(r))
+
+    @property
+    def end_radii(self) -> Tuple[float, float]:
+        """How far the arc's start and its end lie from the centre."""
+        return self.radii or (self.radius, self.radius)
 
     @property
     def start_point(self) -> XY:
@@ -249,6 +284,9 @@ class CadDrawing:
     layer_survey: Dict[str, C.Classification] = field(default_factory=dict)
     layer_counts: Dict[str, int] = field(default_factory=dict)
     warnings: List[str] = field(default_factory=list)
+    #: The layout tabs the plan was read from, in order, when it was not in
+    #: model space.
+    sheets: List[str] = field(default_factory=list)
     #: Line work ``robust_bounds`` left outside the plan frame, when there is
     #: enough of it to be worth telling the user about. ``None`` when the
     #: drawing is a single coherent plan, which is the usual case. See
@@ -333,7 +371,8 @@ def _bulge_points(p1: XY, p2: XY, bulge: float) -> List[XY]:
         centre, start_a, end_a, radius = bulge_to_arc(p1, p2, bulge)
         pts = _arc_points(centre[0], centre[1], radius,
                           math.degrees(start_a), math.degrees(end_a))
-        return [(p[0], p[1]) for p in pts[1:-1]]
+        pts = [(p[0], p[1]) for p in pts[1:-1]]
+        return pts if bulge > 0 else pts[::-1]
     except Exception:
         return []
 
@@ -478,6 +517,44 @@ def _mtext_extent(e, text: str) -> Optional[Tuple[float, float, float, float]]:
         return None
 
 
+def _room_kind(text: str) -> str:
+    """The kind of room a string names, or nothing."""
+    try:
+        return room_type_from_label(text)[0]
+    except Exception:
+        return ""
+
+
+def _circle_of(pts: Sequence[XY]) -> Optional[Tuple[XY, float]]:
+    """The circle a run of points lies on, if it does lie on one."""
+    (ax, ay), (bx, by), (cx, cy) = pts[0], pts[len(pts) // 2], pts[-1]
+    d = 2.0 * (ax * (by - cy) + bx * (cy - ay) + cx * (ay - by))
+    size = max(math.dist(pts[0], pts[-1]), 1e-12)
+    if abs(d) < 1e-6 * size * size:
+        return None
+    # Measured from the first point: far from the origin the squares lose the
+    # digits that matter.
+    bx, by, cx, cy = bx - ax, by - ay, cx - ax, cy - ay
+    d = 2.0 * (bx * cy - by * cx)
+    ux = (cy * (bx * bx + by * by) - by * (cx * cx + cy * cy)) / d
+    uy = (bx * (cx * cx + cy * cy) - cx * (bx * bx + by * by)) / d
+    centre, r = (ax + ux, ay + uy), math.hypot(ux, uy)
+    if any(abs(math.dist(p, centre) - r) > 0.01 * r for p in pts):
+        return None
+    return centre, r
+
+
+def _turn(centre: XY, p: XY, q: XY) -> float:
+    """Degrees turned about ``centre`` from ``p`` to ``q``, counter-clockwise."""
+    a = math.atan2(p[1] - centre[1], p[0] - centre[0])
+    b = math.atan2(q[1] - centre[1], q[0] - centre[0])
+    return (math.degrees(b - a) + 180.0) % 360.0 - 180.0
+
+
+#: A drawn curve this many degrees round may be a door swing.
+_QUARTER = (75.0, 105.0)
+
+
 def _dedupe_points(pts: Sequence[XY], tol: float) -> List[XY]:
     out: List[XY] = []
     for p in pts:
@@ -498,7 +575,7 @@ class _Reader:
     state table do not have to be threaded through every function.
     """
 
-    def __init__(self, doc):
+    def __init__(self, doc, languages: Optional[FrozenSet[str]] = None):
         self.doc = doc
         self.prims: List[Prim] = []
         self.arcs: List[Arc] = []
@@ -511,7 +588,20 @@ class _Reader:
         #: Entity types seen and not read — 3D solids, meshes, images.
         self.unsupported: Dict[str, int] = {}
         self.layer_counts: Dict[str, int] = {}
+        #: What could not be read, by kind and by the layers it lies on.
+        self.unread: Dict[str, Dict[str, int]] = {}
+        #: External drawings referred to but not part of the file.
+        self.missing_refs: Dict[str, str] = {}
+        #: Entities hidden by a switched-off layer, by layer.
+        self.hidden: Dict[str, int] = {}
+        #: Role lent by an enclosing symbol to nested parts that say nothing.
+        self._symbol: Optional[C.Classification] = None
+        self._frozen = False
+        self._plans: Dict[str, bool] = {}
         self._n = 0
+        #: What the drawing's layers are named in.
+        self.languages: FrozenSet[str] = C.languages_of(_layer_names(doc)) \
+            if languages is None else languages
         self._layer_state: Dict[str, Tuple[bool, bool]] = {}
         for layer in doc.layers:
             try:
@@ -532,8 +622,11 @@ class _Reader:
     def _classify(self, e, block: Optional[str]) -> C.Classification:
         layer = getattr(e.dxf, "layer", "0")
         off, frozen = self._state(layer)
+        if block and self._holds_a_plan(block):
+            block = None        # "2 BED FLAT" is not a bed
         cls = C.classify_entity(e.dxftype(), layer, block_name=block,
-                                is_off=off, is_frozen=frozen)
+                                is_off=off, is_frozen=frozen or self._frozen,
+                                languages=self.languages)
         # Geometry inside a block whose *own* name is a fixture or furniture
         # symbol is that symbol even when the block sits on a wall layer —
         # drafters routinely leave a toilet block on A-WALL. The block name is
@@ -544,7 +637,53 @@ class _Reader:
             if brole not in (C.UNKNOWN, C.WALL) and bconf >= 0.7:
                 return C.Classification(role=brole, confidence=bconf,
                                         reason=breason, source="block")
+        # A part inside a symbol is part of the symbol, though it be a block
+        # of its own whose name says nothing.
+        if self._symbol is not None and cls.role == C.UNKNOWN:
+            return self._symbol
         return cls
+
+    def _holds_a_plan(self, name: str) -> bool:
+        """Whether a block is a piece of building rather than a single thing.
+
+        Apartment blocks are drawn once per flat type and inserted, and the
+        block is called after the flat: ``2 BED TYPE A``, ``KITCHEN WING``. Its
+        name matches a bed or a kitchen, and taken for one the whole flat is
+        furniture. A thing has no walls with doors in them and no rooms.
+        """
+        if name not in self._plans:
+            self._plans[name] = False       # a block inside itself holds nothing
+            role = C.block_role(name)[0]
+            self._plans[name] = role in (C.FURNITURE, C.FIXTURE, C.CASEWORK) \
+                and self._is_a_plan(name)
+        return self._plans[name]
+
+    def _is_a_plan(self, name: str) -> bool:
+        roles: Set[str] = set()
+        rooms: Set[str] = set()
+        todo, seen = [name], {name}
+        while todo:
+            try:
+                content = self.doc.blocks.get(todo.pop()) or ()
+            except Exception:
+                continue
+            for e in content:
+                t = e.dxftype()
+                if t in ("TEXT", "MTEXT"):
+                    text = e.dxf.text if t == "TEXT" else e.plain_text()
+                    kind = _room_kind(text)
+                    if kind:
+                        rooms.add(kind)
+                    continue
+                roles.add(C.layer_role(getattr(e.dxf, "layer", "0"), self.languages)[0])
+                if t == "INSERT":
+                    child = str(e.dxf.name)
+                    roles.add(C.block_role(child)[0])
+                    if child not in seen:
+                        seen.add(child)
+                        todo.append(child)
+        return len(rooms) >= 2 or (C.WALL in roles and bool(
+            roles & {C.DOOR, C.WINDOW, C.OPENING}))
 
     def _count(self, e) -> str:
         layer = getattr(e.dxf, "layer", "0")
@@ -552,7 +691,8 @@ class _Reader:
         return layer
 
     def _emit(self, e, pts: Sequence[XY], closed: bool, block: Optional[str],
-              depth: int, cls: Optional[C.Classification] = None) -> None:
+              depth: int, cls: Optional[C.Classification] = None,
+              kind: Optional[str] = None, width: float = 0.0) -> None:
         pts = _dedupe_points(pts, 1e-9)
         if len(pts) < 2:
             return
@@ -561,27 +701,94 @@ class _Reader:
         self.prims.append(Prim(
             id=self._next_id("p"), points=list(pts), closed=closed,
             role=cls.role, confidence=cls.confidence, reason=cls.reason,
-            source=cls.source, dxftype=e.dxftype(), layer=layer,
-            block=block, depth=depth,
+            source=cls.source, dxftype=kind or e.dxftype(), layer=layer,
+            block=block, depth=depth, width=width,
         ))
+        off, frozen = self._state(layer)
+        if off or frozen or self._frozen:
+            self.hidden[layer] = self.hidden.get(layer, 0) + 1
+
+    def _keep_arc(self, e, centre: XY, start: XY, end: XY, block: Optional[str],
+                  cls: C.Classification) -> None:
+        """Record a curve that runs counter-clockwise from ``start`` to ``end``."""
+        r0, r1 = math.dist(centre, start), math.dist(centre, end)
+        if min(r0, r1) <= 0:
+            return
+        self.arcs.append(Arc(
+            id=self._next_id("a"), centre=centre, radius=(r0 + r1) / 2.0,
+            start_deg=math.degrees(math.atan2(start[1] - centre[1], start[0] - centre[0])),
+            end_deg=math.degrees(math.atan2(end[1] - centre[1], end[0] - centre[0])),
+            role=cls.role, layer=getattr(e.dxf, "layer", "0"), block=block,
+            radii=(r0, r1) if abs(r0 - r1) > 0.01 * max(r0, r1) else None,
+        ))
+
+    def _curve(self, e, pts: List[XY], closed: bool, block, depth,
+               width: float = 0.0) -> None:
+        """A freely drawn curve, kept as an arc too when it is a quarter circle.
+
+        Programs that write splines, or polylines of short chords, for every
+        curve draw their door swings that way as well.
+        """
+        cls = self._classify(e, block)
+        kind = None
+        if not closed and len(pts) >= 5:
+            found = _circle_of(pts)
+            if found:
+                centre, _r = found
+                turn = sum(_turn(centre, p, q) for p, q in zip(pts, pts[1:]))
+                if _QUARTER[0] <= abs(turn) <= _QUARTER[1]:
+                    s, t = (pts[0], pts[-1]) if turn > 0 else (pts[-1], pts[0])
+                    self._keep_arc(e, centre, s, t, block, cls)
+                    kind = "ARC"
+        self._emit(e, pts, closed, block, depth, cls, kind=kind, width=width)
+
+    def _unread(self, kind: str, e) -> None:
+        self._count(e)
+        layer = getattr(e.dxf, "layer", "0")
+        by = self.unread.setdefault(kind, {})
+        by[layer] = by.get(layer, 0) + 1
 
     # -- dispatch -----------------------------------------------------------
 
     def entity(self, e, block: Optional[str] = None, depth: int = 0) -> None:
         t = e.dxftype()
         try:
+            if getattr(e.dxf, "invisible", 0):
+                # A dynamic block holds the parts of every state it can be put
+                # in, and hides all but the current one: the left-hand and the
+                # right-hand leaf, the single and the double door.
+                return
             handler = getattr(self, "_do_" + t.lower(), None)
             if handler is not None:
                 handler(e, block, depth)
-            else:
+            elif not self._picture(e, block, depth):
                 # Unhandled types are still counted, so diagnostics can show
                 # that something was seen and ignored rather than silently
                 # vanishing.
-                self._count(e)
+                self._unread(t, e)
                 self.unsupported[t] = self.unsupported.get(t, 0) + 1
         except Exception as exc:  # one bad entity must not lose the drawing
             self.warnings.append("skipped %s on %r: %s" % (
                 t, getattr(e.dxf, "layer", "?"), exc))
+
+    def _picture(self, e, block, depth) -> bool:
+        """Read the picture a file keeps of an object it cannot describe.
+
+        An object of an add-on program — an AutoCAD Architecture wall, a door
+        from a national standard's toolset — is stored with a drawing of
+        itself, for programs that do not have the add-on. That drawing is lines
+        and arcs like any other.
+        """
+        if depth >= MAX_BLOCK_DEPTH or not getattr(e, "proxy_graphic", None):
+            return False
+        from ezdxf.proxygraphic import ProxyGraphic
+        parts = list(ProxyGraphic(e.proxy_graphic, doc=self.doc).virtual_entities())
+        layer = getattr(e.dxf, "layer", "0")
+        for part in parts:
+            if getattr(part.dxf, "layer", "0") == "0":
+                part.dxf.layer = layer
+            self.entity(part, block=block, depth=depth + 1)
+        return bool(parts)
 
     # -- per-type handlers --------------------------------------------------
 
@@ -590,39 +797,132 @@ class _Reader:
         self._emit(e, [(s.x, s.y), (en.x, en.y)], False, block, depth)
 
     def _do_lwpolyline(self, e, block, depth) -> None:
-        pts: List[XY] = []
-        raw = list(e.get_points("xyb"))
+        const = float(getattr(e.dxf, "const_width", 0.0) or 0.0)
+        raw = [(x, y, b, (s, t) if s or t else (const, const))
+               for x, y, s, t, b in e.get_points("xyseb")]
+        self._polyline(e, raw, bool(e.closed),
+                       float(getattr(e.dxf, "elevation", 0.0) or 0.0), block, depth)
+
+    def _polyline(self, e, raw: List[tuple], closed: bool, elevation: float,
+                  block, depth) -> None:
+        """A flat polyline: ``(x, y, bulge, (start width, end width))`` vertices.
+
+        Drawn with its curves, and in pieces where one piece is not the same
+        kind of thing as the next: where the width changes, because a wall 230
+        wide may run on as a partition 115 wide in the same polyline, and at a
+        quarter circle in a short polyline, which is a door swing with its leaf.
+        """
         n = len(raw)
-        closed = bool(e.closed)
-        for i, (x, y, b) in enumerate(raw):
-            pts.append((x, y))
-            if i + 1 < n:
-                nxt = raw[i + 1]
-            elif closed and n > 2:
-                nxt = raw[0]
-            else:
-                nxt = None
-            if nxt is not None and abs(b) > 1e-9:
-                pts.extend(_bulge_points((x, y), (nxt[0], nxt[1]), b))
-        # Vertices and bulges are in the polyline's own OCS; the arcs are
-        # interpolated there and the result carried to world coordinates.
-        elevation = float(getattr(e.dxf, "elevation", 0.0) or 0.0)
-        self._emit(e, _to_wcs(_ocs(e), pts, elevation), closed, block, depth)
+        closed = closed and n > 2
+        ocs = _ocs(e)
+        spans = []              # (points, width, quarter circle or None)
+        for i in range(n if closed else n - 1):
+            x, y, b, (w0, w1) = raw[i]
+            x2, y2 = raw[(i + 1) % n][:2]
+            pts = [(x, y), (x2, y2)]
+            quarter = None
+            if abs(b) > 1e-9:
+                pts[1:1] = _bulge_points((x, y), (x2, y2), b)
+                if _QUARTER[0] <= abs(math.degrees(4.0 * math.atan(b))) <= _QUARTER[1]:
+                    quarter = _circle_of(pts)
+            # Vertices and bulges are in the polyline's own OCS; the arcs are
+            # interpolated there and the result carried to world coordinates.
+            pts = _to_wcs(ocs, pts, elevation)
+            if quarter:
+                quarter = (_to_wcs(ocs, [quarter[0]], elevation)[0], quarter[1])
+            # A span that tapers is an arrowhead.
+            spans.append((pts, w0 if abs(w0 - w1) <= 0.01 * max(w0, w1) else 0.0, quarter))
+        if not spans:
+            return
+        quarters = [s for s in spans if s[2]]
+        if len(quarters) == 1 and n <= 8:
+            cls = self._classify(e, block)
+            for pts, _w, quarter in spans:
+                if quarter:
+                    centre = quarter[0]
+                    s, t = pts[0], pts[-1]
+                    if _turn(centre, s, pts[len(pts) // 2]) < 0:
+                        s, t = t, s
+                    self._keep_arc(e, centre, s, t, block, cls)
+                self._emit(e, pts, False, block, depth, cls,
+                           kind="ARC" if quarter else None)
+            return
+        if len({round(w, 9) for _p, w, _q in spans}) == 1:
+            pts = [p for span, _w, _q in spans for p in span[:-1]]
+            if not closed:
+                pts.append(spans[-1][0][-1])
+                if not any(b for _x, _y, b, _w in raw):
+                    self._curve(e, pts, False, block, depth, spans[0][1])
+                    return
+            self._emit(e, pts, closed, block, depth, width=spans[0][1])
+            return
+        run: List[XY] = []
+        for i, (span, w, _q) in enumerate(spans):
+            run.extend(span if not run else span[1:])
+            if i + 1 == len(spans) or abs(spans[i + 1][1] - w) > 1e-9:
+                self._emit(e, run, False, block, depth, width=w)
+                run = []
 
     def _do_polyline(self, e, block, depth) -> None:
         try:
             mode = e.get_mode()
         except Exception:
             mode = "AcDb2dPolyline"
-        if mode in ("AcDb3dPolyline", "AcDb2dPolyline"):
-            verts = list(e.vertices)
-            pts = [(v.dxf.location.x, v.dxf.location.y) for v in verts]
-            if mode == "AcDb2dPolyline" and verts:
-                pts = _to_wcs(_ocs(e), pts, float(verts[0].dxf.location.z))
-            self._emit(e, pts, bool(e.is_closed), block, depth)
+        # Vertices that only steer a fitted curve are not on it.
+        verts = [v for v in e.vertices if not int(getattr(v.dxf, "flags", 0) or 0) & 16]
+        if mode == "AcDb2dPolyline" and verts:
+            const = (float(getattr(e.dxf, "default_start_width", 0.0) or 0.0),
+                     float(getattr(e.dxf, "default_end_width", 0.0) or 0.0))
+            raw = []
+            for v in verts:
+                w = (float(getattr(v.dxf, "start_width", 0.0) or 0.0),
+                     float(getattr(v.dxf, "end_width", 0.0) or 0.0))
+                raw.append((v.dxf.location.x, v.dxf.location.y,
+                            float(getattr(v.dxf, "bulge", 0.0) or 0.0),
+                            w if any(w) else const))
+            self._polyline(e, raw, bool(e.is_closed),
+                           float(verts[0].dxf.location.z), block, depth)
+        elif mode == "AcDb3dPolyline":
+            self._emit(e, [(v.dxf.location.x, v.dxf.location.y) for v in verts],
+                       bool(e.is_closed), block, depth)
         else:
             # Mesh and polyface polylines are 3D shapes, never plan walls.
-            self._count(e)
+            self._unread("3D mesh", e)
+
+    def _do_mline(self, e, block, depth) -> None:
+        """A multiline: every wall in one stroke, as parallel lines.
+
+        The entity stores the line it was drawn along, a scale and a style that
+        spaces the lines; ``virtual_entities`` works out where each line then
+        lies, its mitres at corners and the caps at its ends. Hatched or filled
+        styles add nothing but colour. Without a readable style the lines are
+        laid out from the offsets stored at each vertex.
+        """
+        layer = getattr(e.dxf, "layer", "0")
+        parts = []
+        try:
+            parts = [p for p in e.virtual_entities() if p.dxftype() in ("LINE", "ARC")]
+        except Exception:
+            pass
+        if not parts:
+            rows: List[List[XY]] = []
+            for v in e.vertices:
+                for i, params in enumerate(v.line_params):
+                    if not params:
+                        continue
+                    while len(rows) <= i:
+                        rows.append([])
+                    q = v.location + v.miter_direction * float(params[0])
+                    rows[i].append((q.x, q.y))
+            for row in rows:
+                if len(row) >= 2:
+                    self._emit(e, row, bool(e.is_closed), block, depth)
+            if not rows:
+                self._unread("MLINE", e)
+            return
+        for part in parts:
+            part.dxf.layer = layer
+            self.entity(part, block=block, depth=depth)
 
     def _do_arc(self, e, block, depth) -> None:
         c = e.dxf.center
@@ -661,15 +961,50 @@ class _Reader:
             tol = float(e.minor_axis.magnitude) * CURVE_SAGITTA_RATIO + 1e-9
             pts = [(p.x, p.y) for p in e.flattening(distance=tol)]
         except Exception:
+            self._unread("ELLIPSE", e)
             return
-        self._emit(e, pts, bool(e.is_closed), block, depth)
+        closed = math.isclose(abs(e.dxf.end_param - e.dxf.start_param), 2.0 * math.pi,
+                              rel_tol=1e-6)
+        cls = self._classify(e, block)
+        kind = None
+        if not closed and len(pts) >= 3:
+            centre = (e.dxf.center.x, e.dxf.center.y)
+            turn = sum(_turn(centre, p, q) for p, q in zip(pts, pts[1:]))
+            if _QUARTER[0] <= abs(turn) <= _QUARTER[1] and e.dxf.ratio >= 0.4:
+                s, t = (pts[0], pts[-1]) if turn > 0 else (pts[-1], pts[0])
+                self._keep_arc(e, centre, s, t, block, cls)
+                kind = "ARC"
+        self._emit(e, pts, closed, block, depth, cls, kind=kind)
 
     def _do_spline(self, e, block, depth) -> None:
         try:
-            pts = [(p.x, p.y) for p in e.flattening(distance=0.5, segments=4)]
+            # As fine as the curve is large: half a unit is a hair in a
+            # millimetre drawing and a door leaf in a metre one.
+            ctrl = list(e.control_points) or list(e.fit_points)
+            size = max(max(p[i] for p in ctrl) - min(p[i] for p in ctrl) for i in (0, 1))
+            pts = [(p.x, p.y) for p in e.flattening(distance=max(size * 0.002, 1e-9),
+                                                    segments=4)]
         except Exception:
+            self._unread("SPLINE", e)
             return
-        self._emit(e, pts, bool(e.closed), block, depth)
+        self._curve(e, pts, bool(e.closed), block, depth)
+
+    def _do_3dface(self, e, block, depth) -> None:
+        """A face of a 3D model, as it looks from above.
+
+        An upright face — the side of a wall — is a line in plan, and a level
+        one its outline.
+        """
+        pts = [(v.x, v.y) for v in e.wcs_vertices()]
+        size = max((math.dist(p, q) for p in pts for q in pts), default=0.0)
+        if size <= 0:
+            return
+        a, b = max(((p, q) for p in pts for q in pts), key=lambda s: math.dist(*s))
+        area = abs(sum(p[0] * q[1] - q[0] * p[1] for p, q in zip(pts, pts[1:] + pts[:1]))) / 2.0
+        if area < 1e-6 * size * size:
+            self._emit(e, [a, b], False, block, depth)
+        else:
+            self._emit(e, pts, True, block, depth)
 
     def _do_solid(self, e, block, depth) -> None:
         corners = []
@@ -696,8 +1031,17 @@ class _Reader:
             elevation = 0.0
         try:
             for path in e.paths:
-                pts = [(v[0], v[1]) for v in (getattr(path, "vertices", None) or [])]
-                pts = _to_wcs(ocs, pts, elevation)
+                raw = getattr(path, "vertices", None)
+                if raw is None:
+                    pts = self._edge_boundary(e, path, elevation)
+                else:
+                    pts = []
+                    for i, v in enumerate(raw):
+                        pts.append((v[0], v[1]))
+                        if len(v) > 2 and abs(v[2]) > 1e-9:
+                            pts.extend(_bulge_points((v[0], v[1]),
+                                                     tuple(raw[(i + 1) % len(raw)][:2]), v[2]))
+                    pts = _to_wcs(ocs, pts, elevation)
                 if len(pts) >= 3:
                     self._emit(e, pts, True, block, depth)
                     if not boundary:
@@ -713,6 +1057,42 @@ class _Reader:
             solid=bool(getattr(e.dxf, "solid_fill", 0)),
             layer=getattr(e.dxf, "layer", "0"), boundary=boundary, block=block,
         ))
+
+    _do_mpolygon = _do_hatch
+
+    def _edge_boundary(self, e, path, elevation: float) -> List[XY]:
+        """A hatch boundary kept as loose edges, when it is the outline of a wall.
+
+        That is how a hatch picked by a point inside an area is stored, and on
+        a drawing whose walls are nothing but their hatching it is the walls.
+        A floor finish is stored the same way, and its boundary runs along
+        every wall face and straight across every doorway. So the boundary has
+        to be a wall's: named so by its layer, or a band many times longer than
+        it is thick.
+        """
+        from ezdxf.path import from_hatch_edge_path
+        role = self._classify(e, None).role
+        if role not in (C.WALL, C.COLUMN, C.UNKNOWN):
+            return []
+        ring = [(p.x, p.y) for p in from_hatch_edge_path(
+            path, ocs=_ocs(e), elevation=elevation).flattening(
+                distance=1e9 if all(k.type == 1 for k in path.edges)
+                else self._fineness(path))]
+        if len(ring) > 3 and math.dist(ring[0], ring[-1]) < 1e-9:
+            ring.pop()
+        if len(ring) < 3 or role != C.UNKNOWN:
+            return ring
+        area = abs(sum(p[0] * q[1] - q[0] * p[1]
+                       for p, q in zip(ring, ring[1:] + ring[:1]))) / 2.0
+        around = sum(math.dist(p, q) for p, q in zip(ring, ring[1:] + ring[:1]))
+        size = max(max(p[i] for p in ring) - min(p[i] for p in ring) for i in (0, 1))
+        return ring if around > 0 and 2.0 * area / around < 0.1 * size else []
+
+    @staticmethod
+    def _fineness(path) -> float:
+        """How closely to follow a boundary's curves: a hair of its own size."""
+        size = max((float(getattr(k, "radius", 0.0) or 0.0) for k in path.edges), default=0.0)
+        return max(size * 0.01, 1e-6)
 
     def _do_text(self, e, block, depth) -> None:
         ocs = _ocs(e)
@@ -806,8 +1186,14 @@ class _Reader:
     _do_tolerance = _do_leader
 
     def _do_insert(self, e, block, depth) -> None:
-        name = str(e.dxf.name)
+        if getattr(e, "mcount", 1) > 1:
+            # A rectangular array placed in one stroke: a row of windows.
+            for one in e.multi_insert():
+                self._do_insert(one, block, depth)
+            return
+        name = self._block_name(e)
         cls = self._classify(e, name)
+        self._check_present(e)
         ins = e.dxf.insert
         attributes: Dict[str, str] = {}
         try:
@@ -833,6 +1219,17 @@ class _Reader:
             return
         before = len(self.prims)
         insert_layer = getattr(e.dxf, "layer", "0")
+        # Freezing the layer of an insert hides everything in it, whatever
+        # layers its parts are on. Switching it off hides only what is on it.
+        frozen, symbol = self._frozen, self._symbol
+        self._frozen = frozen or self._state(insert_layer)[1]
+        role = C.UNKNOWN if self._holds_a_plan(name) else C.block_role(name)[0]
+        if role in _SYMBOL_ROLES:
+            self._symbol = C.Classification(
+                role=role, confidence=0.7, source="block",
+                reason="part of block %r" % name)
+        elif role != C.UNKNOWN or self._holds_a_plan(name):
+            self._symbol = None
         try:
             # virtual_entities applies the insert's full transform (scale,
             # rotation, OCS) to every nested entity, including nested INSERTs.
@@ -849,6 +1246,8 @@ class _Reader:
                 self.entity(sub, block=name, depth=depth + 1)
         except Exception as exc:
             self.warnings.append("could not expand block %r: %s" % (name, exc))
+        finally:
+            self._frozen, self._symbol = frozen, symbol
         xs: List[float] = []
         ys: List[float] = []
         for p in self.prims[before:]:
@@ -858,20 +1257,189 @@ class _Reader:
         if xs:
             ref.extents = (min(xs), min(ys), max(xs), max(ys))
 
+    def _block_name(self, e) -> str:
+        """The name the drafter gave the block, not the one the program did.
+
+        A dynamic block set to anything but its default is inserted as an
+        anonymous copy, ``*U37``, which says nothing; the copy points back to
+        ``Door - Swing``.
+        """
+        name = str(e.dxf.name)
+        if name.startswith("*"):
+            try:
+                from ezdxf.dynblkhelper import get_dynamic_block_definition
+                original = get_dynamic_block_definition(e, self.doc)
+                if original is not None and not original.name.startswith("*"):
+                    return str(original.name)
+            except Exception:
+                pass
+        return name
+
+    def _check_present(self, e) -> None:
+        """Note an insert whose contents the file does not have."""
+        name = str(e.dxf.name)
+        if name in self.missing_refs:
+            return
+        layout = self.doc.blocks.get(name)
+        if layout is None:
+            self.missing_refs[name] = ""
+            return
+        try:
+            record = layout.block
+            if len(layout) == 0 and record is not None and \
+                    (record.is_xref or record.is_xref_overlay):
+                self.missing_refs[name] = str(record.dxf.get("xref_path", "") or name)
+        except Exception:
+            pass
+
     def _do_acad_proxy_entity(self, e, block, depth) -> None:
-        # Geometry from an application we do not have. Frequently AEC walls,
-        # but unreadable, so it is recorded as a warning rather than guessed at.
-        self._count(e)
-        self.warnings.append("ACAD_PROXY_ENTITY on %r could not be read"
-                             % getattr(e.dxf, "layer", "?"))
+        # Geometry from an application we do not have. Frequently AEC walls.
+        # Unless the file keeps a picture of it, it is unreadable, and is
+        # reported rather than guessed at.
+        if not self._picture(e, block, depth):
+            self._unread("ACAD_PROXY_ENTITY", e)
 
     def _do_viewport(self, e, block, depth) -> None:
         pass
+
+    # -- assembling several sheets ------------------------------------------
+
+    def take(self, other: "_Reader", dx: float, dy: float) -> None:
+        """Add everything another reader read, moved by ``(dx, dy)``."""
+        names: Dict[str, str] = {}
+
+        def fresh(old: str) -> str:
+            return names.setdefault(old, self._next_id(old.rstrip("0123456789")))
+
+        for p in other.prims:
+            p.id, p.points = fresh(p.id), [(x + dx, y + dy) for x, y in p.points]
+        for a in other.arcs:
+            a.id, a.centre = fresh(a.id), (a.centre[0] + dx, a.centre[1] + dy)
+        for t in other.labels:
+            t.id, t.point = fresh(t.id), (t.point[0] + dx, t.point[1] + dy)
+            if t.extent:
+                t.extent = (t.extent[0] + dx, t.extent[1] + dy,
+                            t.extent[2] + dx, t.extent[3] + dy)
+            if t.anchor:
+                t.anchor = (t.anchor[0] + dx, t.anchor[1] + dy)
+        for i in other.inserts:
+            i.id, i.point = fresh(i.id), (i.point[0] + dx, i.point[1] + dy)
+            if i.extents:
+                i.extents = (i.extents[0] + dx, i.extents[1] + dy,
+                             i.extents[2] + dx, i.extents[3] + dy)
+        for h in other.hatches:
+            h.id, h.boundary = fresh(h.id), [(x + dx, y + dy) for x, y in h.boundary]
+        for d in other.dim_refs:
+            d.id, d.position = fresh(d.id), (d.position[0] + dx, d.position[1] + dy)
+        for name in ("prims", "arcs", "labels", "inserts", "hatches", "dim_refs",
+                     "dimensions", "warnings"):
+            getattr(self, name).extend(getattr(other, name))
+        for name in ("layer_counts", "unsupported", "hidden"):
+            mine = getattr(self, name)
+            for k, n in getattr(other, name).items():
+                mine[k] = mine.get(k, 0) + n
+        for kind, by in other.unread.items():
+            for layer, n in by.items():
+                mine = self.unread.setdefault(kind, {})
+                mine[layer] = mine.get(layer, 0) + n
+        self.missing_refs.update(other.missing_refs)
+
+    def title(self, name: str, box: Tuple[float, float, float, float]) -> None:
+        """Write a tab's name under its plan, where a drafter writes a title.
+
+        Only a name that says which floor or building it is, and only where the
+        sheet does not say so itself: ``Layout1`` and ``A-101`` are not titles.
+        """
+        from .levels import parse_building, parse_level
+        x0, y0, x1, y1 = box
+        try:
+            tag = parse_level(name)
+            if tag is None and not parse_building(name):
+                return
+            reach = 0.35 * max(x1 - x0, y1 - y0)
+            for t in self.labels:
+                drawn = parse_level(t.text) if tag is not None else None
+                if drawn is not None and drawn.key == tag.key and \
+                        x0 - reach <= t.point[0] <= x1 + reach and \
+                        y0 - reach <= t.point[1] <= y0:
+                    return
+        except Exception:
+            return
+        h = 0.03 * max(x1 - x0, y1 - y0)
+        half = len(name) * h * _CHAR_ADVANCE / 2.0
+        at = ((x0 + x1) / 2.0, y0 - 3.0 * h)
+        self.labels.append(Label(
+            id=self._next_id("t"), text=name, point=(at[0] - half, at[1]), height=h,
+            layer="0", extent=(at[0] - half, at[1], at[0] + half, at[1] + h), anchor=at))
+
+    # -- what to tell the user ----------------------------------------------
+
+    def explain(self) -> List[str]:
+        """What was in the file and could not be used, and what to do about it."""
+        out: List[str] = []
+        external = {n: p for n, p in self.missing_refs.items() if p}
+        if external:
+            out.append(
+                "the drawing refers to %d other drawing%s that %s not part of this file (%s), "
+                "so anything drawn there is missing: bind the external references (XREF, "
+                "Bind) or export the drawing with them included"
+                % (len(external), "" if len(external) == 1 else "s",
+                   "is" if len(external) == 1 else "are", _some(external.values())))
+        undefined = [n for n, p in self.missing_refs.items() if not p]
+        if undefined:
+            out.append("%d block%s used in the drawing %s not defined in the file (%s) and could "
+                       "not be drawn" % (len(undefined), "" if len(undefined) == 1 else "s",
+                                         "is" if len(undefined) == 1 else "are", _some(undefined)))
+        for kind, by in sorted(self.unread.items()):
+            # AEC_WALL and its kin are AutoCAD Architecture's own objects.
+            advice = _UNREAD_ADVICE.get(
+                "ACAD_PROXY_ENTITY" if kind.startswith("AEC") else kind)
+            if advice is None:
+                continue
+            out.append("%d %s on %s could not be read: %s" % (
+                sum(by.values()), kind, _some(by, "layer"), advice))
+        return out
 
 
 # ---------------------------------------------------------------------------
 # Entry point
 # ---------------------------------------------------------------------------
+
+#: A model made of nothing but 3D faces has at least two sides to each of the
+#: four walls of a room. Fewer faces are loose surfaces, not a building.
+_FEWEST_FACES = 8
+
+#: Blocks that are one thing, whose nested parts are parts of that thing.
+_SYMBOL_ROLES = frozenset({C.FURNITURE, C.FIXTURE, C.CASEWORK, C.ELECTRICAL,
+                           C.ANNOTATION, C.TITLE_BLOCK, C.STAIR})
+
+_FLATTEN = ("it is a 3D object, not plan line work. Draw the plan as lines, or make a "
+            "2D drawing of it (FLATSHOT or SECTIONPLANE) and use that")
+
+#: What to do about line work of a kind no plan can be read from. A kind that is
+#: not here is not worth a warning: an image, a wipeout, a table.
+_UNREAD_ADVICE = {
+    "ACAD_PROXY_ENTITY": "it belongs to an add-on program and the file keeps no picture of it. "
+                         "Export the drawing from that program as plain AutoCAD "
+                         "(-EXPORTTOAUTOCAD, or AECTOACAD), or explode it",
+    "3DSOLID": _FLATTEN, "BODY": _FLATTEN, "SURFACE": _FLATTEN, "MESH": _FLATTEN,
+    "EXTRUDEDSURFACE": _FLATTEN, "LOFTEDSURFACE": _FLATTEN, "REVOLVEDSURFACE": _FLATTEN,
+    "SWEPTSURFACE": _FLATTEN, "PLANESURFACE": _FLATTEN, "3D mesh": _FLATTEN,
+    "REGION": "it is a filled region. Explode it to lines, or draw its outline (BOUNDARY)",
+    "MLINE": "its multiline style is missing. Explode it to lines",
+    "SPLINE": "its curve is not defined. Convert it to a polyline",
+    "ELLIPSE": "its curve is not defined. Convert it to a polyline",
+}
+
+
+def _some(names, what: str = "") -> str:
+    """The first few of some names, for a message."""
+    names = sorted(names)
+    text = ", ".join("%r" % n for n in names[:4])
+    if len(names) > 4:
+        text += " and %d more" % (len(names) - 4)
+    return "%s%s %s" % (what, "" if len(names) == 1 else "s", text) if what else text
+
 
 def _dwg_version(path: str) -> Optional[str]:
     """The AutoCAD version tag if ``path`` is really a DWG, whatever its name."""
@@ -883,6 +1451,274 @@ def _dwg_version(path: str) -> Optional[str]:
     if head.startswith(b"AC10") and head[4:6].isdigit():
         return head.decode("ascii")
     return None
+
+
+def _open(path: str):
+    """The parsed document, and whether it had to be repaired to be read."""
+    import ezdxf
+    from ezdxf import recover
+
+    size = os.path.getsize(path)
+    if size == 0:
+        raise ReconstructionError(
+            "the file is empty (0 bytes): export or upload the drawing again",
+            stage="read", failures=["the file is empty"])
+    recovered = False
+    try:
+        doc = ezdxf.readfile(path)
+    except Exception:
+        # Real-world DXFs are frequently slightly malformed. recover.readfile
+        # repairs what it can; refusing them outright would fail on files every
+        # CAD program opens without complaint.
+        try:
+            doc, _auditor = recover.readfile(path)
+        except Exception as exc:
+            raise ReconstructionError(
+                "the file is not a readable DXF: %s. Open it in the program it came "
+                "from, run AUDIT if it has that command, and save it again as DXF "
+                "(AutoCAD 2010 or later)" % exc, stage="read",
+                failures=["the file is not a readable DXF (%s)" % type(exc).__name__])
+        recovered = True
+        if len(doc.modelspace()) == 0:
+            doc = _cut_short(path) or doc
+    code = _wrong_encoding(doc)
+    if code and not recovered:
+        try:
+            doc = ezdxf.readfile(path, encoding=code)
+        except Exception:
+            pass                # the names stay garbled; the lines are the same
+    return doc, recovered
+
+
+def _cut_short(path: str):
+    """A file whose end is missing, read as far as it goes.
+
+    A broken download stops in the middle of an entity. Everything before that
+    is sound, but the section it is in has no end and is thrown away whole —
+    which is the section with the drawing in it. So it is given its end back,
+    after the last entity that is complete. ``None`` when the end is not what
+    is wrong.
+    """
+    import io
+    from ezdxf import recover
+    with open(path, "rb") as fh:
+        data = fh.read()
+    if data.startswith(b"AutoCAD Binary DXF") or data.rstrip().endswith(b"EOF"):
+        return None
+    eol = b"\r\n" if b"\r\n" in data[:4096] else b"\n"
+    lines = data.split(eol)
+    # Group code 0 starts an entity; codes stand on every other line.
+    last = next((i for i in range((len(lines) - 1) // 2 * 2, 0, -2)
+                 if lines[i].strip() == b"0"), None)
+    if last is None:
+        return None
+    whole = eol.join(lines[:last] + [b"  0", b"ENDSEC", b"  0", b"EOF", b""])
+    try:
+        doc, _auditor = recover.read(io.BytesIO(whole))
+    except Exception:
+        return None
+    return doc if len(doc.modelspace()) else None
+
+
+#: Encodings a drawing may be in without saying so, most telling first.
+_ENCODINGS = ("utf-8", "gbk", "big5", "cp932", "cp949", "cp1251", "cp1256",
+              "cp1254", "cp1258", "cp1250", "cp1252")
+
+
+def _wrong_encoding(doc) -> Optional[str]:
+    """The encoding the file's text is really in, when it states another.
+
+    Exporters write the code page of the machine they were written on into the
+    header and the user's own language into the text. The geometry is unharmed,
+    but ``墙`` comes out as ``Ç½`` and no layer is recognised. Bytes that decode
+    as UTF-8 are UTF-8, since nothing else does by accident; another encoding
+    is believed only when it turns more layer names into building words.
+    """
+    names = _layer_names(doc)
+    try:
+        names += [str(e.dxf.text) for e in doc.modelspace().query("TEXT")][:500]
+    except Exception:
+        pass
+    foreign = [n for n in names if any(ord(c) > 127 for c in n)]
+    if not foreign:
+        return None
+    stated = "utf-8" if doc.dxfversion >= "AC1021" else doc.encoding
+    raw = []
+    for n in foreign:
+        try:
+            raw.append(n.encode(stated, "surrogateescape"))
+        except (UnicodeError, LookupError):
+            return None         # characters the stated encoding does not have
+
+    def known(texts) -> int:
+        spoken = C.languages_of(texts)
+        return sum(1 for t in texts if C.layer_role(t, spoken)[0] != C.UNKNOWN)
+
+    here = 0 if any("\ud800" <= c <= "\udfff" for n in foreign for c in n) else known(foreign)
+    best: Optional[Tuple[int, str]] = None
+    for code in _ENCODINGS:
+        if code == stated.lower().replace("_", "-") or (code == "utf-8" and stated == "utf-8"):
+            continue
+        try:
+            texts = [r.decode(code) for r in raw]
+        except UnicodeDecodeError:
+            continue
+        if code == "utf-8":
+            return code
+        n = known(texts)
+        if n > max(here, best[0] if best else 0):
+            best = (n, code)
+    return best[1] if best else None
+
+
+def _layer_names(doc) -> List[str]:
+    """Every layer in the drawing: those it lists and those only used."""
+    names = {layer.dxf.name for layer in doc.layers}
+    for block in doc.blocks:            # model space and the sheets are blocks too
+        names.update(getattr(e.dxf, "layer", "0") for e in block)
+    return sorted(names)
+
+
+def _segments(reader: _Reader) -> int:
+    return sum(max(len(p.points) - 1, 1) for p in reader.prims)
+
+
+#: Fewer line segments than this in model space, with a plan's worth on the
+#: layout tabs, and model space is empty but for a leftover.
+_STRAY_SEGMENTS = 8
+
+
+def _with_layouts(doc, model: _Reader) -> Tuple[_Reader, List[str]]:
+    """Take the plan from the layout tabs when it is not in model space.
+
+    Some drawings — often ones exported from a PDF or a sheet-based program —
+    carry the plan in paper space and leave model space empty, and one with
+    several floors has a tab for each. Every tab that holds a plan is read, and
+    they are set out side by side as they would be on one sheet, each with its
+    tab's name for a title: ``Ground Floor`` on a tab says what the same words
+    under a plan say.
+
+    A normal drawing is never read from its sheets. Its tabs hold title blocks
+    and views onto model space, and the views are not geometry of their own.
+    """
+    own: List[Tuple[str, _Reader]] = []
+    for name in doc.layout_names_in_taborder():
+        if name == "Model":
+            continue
+        r = _Reader(doc, model.languages)
+        for e in doc.layouts.get(name):
+            if e.dxftype() != "VIEWPORT":
+                r.entity(e)
+        if r.prims:
+            own.append((name, r))
+    if not own:
+        return model, []
+    if _segments(model) >= _STRAY_SEGMENTS:
+        # A tab may still hold drawing of its own, of the same building again
+        # or of another floor. Which is not known, so it is said, not built.
+        extra = [n for n, r in own if sum(p.is_wall for p in r.prims) >= 4]
+        if extra:
+            model.warnings.append(
+                "the plan was read from model space; %s also %s walls of %s own, which were "
+                "not read. If a floor is drawn only there, copy it into model space beside "
+                "the others" % (_some(extra, "layout"), "has" if len(extra) == 1 else "have",
+                                "its" if len(extra) == 1 else "their"))
+        return model, []
+
+    named = any(sum(p.is_wall for p in r.prims) >= 4 for _n, r in own)
+    if named:
+        plans = [(n, r) for n, r in own if any(p.is_wall for p in r.prims)]
+    else:
+        most = max(_segments(r) for _n, r in own)
+        plans = [(n, r) for n, r in own if _segments(r) >= 0.3 * most]
+    if _segments(model) >= max(_segments(r) for _n, r in plans):
+        return model, []
+
+    kept: List[Tuple[str, _Reader, Tuple[float, float, float, float]]] = []
+    copies: List[str] = []
+    seen: Dict[tuple, List[str]] = {}
+    for name, r in plans:
+        box = robust_bounds([p for p in r.prims if p.is_wall] or r.prims)
+        shape = _shape_of(r, box)
+        # The same drawing on a second tab is a second print of it, unless the
+        # tabs say that they are different floors.
+        if any(_storey_word(name) == _storey_word(other) for other in seen.get(shape, ())):
+            copies.append(name)
+            continue
+        seen.setdefault(shape, []).append(name)
+        kept.append((name, r, box))
+    out = _Reader(doc, model.languages)
+    out.warnings.append(
+        "model space is empty; the plan was read from paper-space %s"
+        % _some([n for n, _r, _b in kept], "layout"))
+    if copies:
+        out.warnings.append("%s repeated the same drawing and %s read once" % (
+            _some(copies, "layout"), "was" if len(copies) == 1 else "were"))
+    if len(kept) == 1:
+        out.take(kept[0][1], 0.0, 0.0)
+        out.title(kept[0][0], kept[0][2])
+        return out, [kept[0][0]]
+    # In rows and columns rather than one long line, so that the sheet as a
+    # whole stays about as big as a sheet of plans is.
+    wide = max(b[2] - b[0] for _n, _r, b in kept)
+    deep = max(b[3] - b[1] for _n, _r, b in kept)
+    gap = 0.8 * max(wide, deep)
+    across = int(math.ceil(math.sqrt(len(kept))))
+    x0, y0 = kept[0][2][0], kept[0][2][1]
+    for i, (name, r, box) in enumerate(kept):
+        dx = x0 + (i % across) * (wide + gap) - box[0]
+        dy = y0 - (i // across) * (deep + gap) - box[1]
+        out.take(r, dx, dy)
+        out.title(name, (box[0] + dx, box[1] + dy, box[2] + dx, box[3] + dy))
+    return out, [n for n, _r, _b in kept]
+
+
+def _storey_word(name: str) -> Optional[object]:
+    """What storey a tab's name says it is, if it says."""
+    from .levels import parse_level
+    try:
+        tag = parse_level(name)
+    except Exception:
+        tag = None
+    return tag.key if tag is not None else None
+
+
+def _shape_of(reader: _Reader, box) -> tuple:
+    """What a tab draws, whatever its place on the paper."""
+    size = max(box[2] - box[0], box[3] - box[1], 1e-9)
+    return tuple(sorted(
+        tuple(int(round((v - o) / size * 2000)) for q in p.points[:3] for v, o in
+              ((q[0], box[0]), (q[1], box[1])))
+        for p in reader.prims))
+
+
+def _nothing_to_read(reader: _Reader) -> ReconstructionError:
+    """A refusal that says what the file holds instead, and what to do."""
+    held = "%d text, %d dimension entities" % (len(reader.labels), len(reader.dim_refs))
+    failures = ["the drawing contains no line work at all (%s)" % held]
+    if reader.unsupported:
+        failures.append("it holds only entity types a plan is not read from: %s"
+                        % ", ".join("%d %s" % (n, t) for t, n in
+                                    sorted(reader.unsupported.items())))
+    if {"IMAGE", "PDFUNDERLAY", "PDFREFERENCE", "OLE2FRAME", "DWFUNDERLAY",
+            "DGNUNDERLAY"} & set(reader.unsupported):
+        failures.append("the plan is a picture or a PDF placed in the drawing: import it as "
+                        "lines (PDFIMPORT for a PDF), or trace its walls, and save again")
+    failures += reader.explain()
+    unexplained = [w for w in reader.warnings if w.startswith("skipped")]
+    if unexplained:
+        failures.append("%d entities could not be read" % len(unexplained))
+    if len(failures) == 1:
+        failures.append("check that the plan was selected when the file was exported, and that "
+                        "it is drawn in this file rather than in one it refers to")
+    return ReconstructionError(
+        "the drawing contains no usable geometry", stage="read",
+        diagnostics={"warnings": reader.warnings,
+                     "labels": len(reader.labels),
+                     "dimensions": len(reader.dim_refs),
+                     "unsupported": dict(reader.unsupported),
+                     "layers": reader.layer_counts},
+        failures=failures)
 
 
 def _printed_text(e, override: str) -> str:
@@ -919,9 +1755,6 @@ def read(path: str, *, user_scale: Optional[float] = None) -> CadDrawing:
     ``user_scale`` overrides unit resolution entirely — the escape hatch for a
     drawing whose geometry is too unusual for the evidence to settle.
     """
-    import ezdxf
-    from ezdxf import recover
-
     t0 = time.perf_counter()
     if not os.path.exists(path):
         raise ReconstructionError("DXF not found: %s" % path, stage="read")
@@ -935,68 +1768,26 @@ def read(path: str, *, user_scale: Optional[float] = None) -> CadDrawing:
             "the file is a DWG (%s), not a DXF: convert it to DXF first, or "
             "upload it with a .dwg extension so ArchX3D converts it" % dwg,
             stage="read", failures=["the file is a DWG, not a DXF"])
-    try:
-        doc = ezdxf.readfile(path)
-        recovered = False
-    except Exception:
-        # Real-world DXFs are frequently slightly malformed. recover.readfile
-        # repairs what it can; refusing them outright would fail on files every
-        # CAD program opens without complaint.
-        try:
-            doc, _auditor = recover.readfile(path)
-        except Exception as exc:
-            raise ReconstructionError(
-                "the file is not a readable DXF: %s" % exc, stage="read",
-                failures=["the file is not a readable DXF (%s)" % type(exc).__name__])
-        recovered = True
+    doc, recovered = _open(path)
 
     reader = _Reader(doc)
     if recovered:
-        reader.warnings.append("file needed structural recovery before reading")
+        reader.warnings.append("file needed structural recovery before reading: it is damaged, "
+                               "so compare the result with the drawing")
 
     for e in doc.modelspace():
         reader.entity(e)
-
-    if not reader.prims:
-        # Some drawings — often ones exported from a PDF or a sheet-based
-        # program — carry the plan in a paper-space layout and leave model
-        # space empty. Read the layout with the most entities that yields line
-        # work. Only reached when model space has none at all, so a normal
-        # drawing (whose paper space is title blocks and viewports) is never
-        # read from the sheet instead of the model.
-        layouts = [lay for lay in doc.layouts if not lay.is_modelspace]
-        layouts.sort(key=lambda lay: -len(lay))
-        for layout in layouts:
-            candidate = _Reader(doc)
-            for e in layout:
-                if e.dxftype() != "VIEWPORT":
-                    candidate.entity(e)
-            if candidate.prims:
-                candidate.warnings.extend(reader.warnings)
-                candidate.warnings.append(
-                    "model space is empty; the plan was read from paper-space "
-                    "layout '%s'" % layout.name)
-                reader = candidate
-                break
+    reader, sheets = _with_layouts(doc, reader)
     t_read = time.perf_counter() - t0
+    reader.warnings.extend(reader.explain())
+    faces = [p for p in reader.prims if p.dxftype == "3DFACE"]
+    if len(faces) == len(reader.prims) < _FEWEST_FACES:
+        reader.prims = []
+        if faces:
+            reader.unsupported["3DFACE"] = len(faces)
 
     if not reader.prims:
-        failures = ["the drawing contains no line work at all (%d text, "
-                    "%d dimension entities)" % (len(reader.labels), len(reader.dim_refs))]
-        if reader.unsupported:
-            failures.append("it holds only entity types a plan is not read from: %s"
-                            % ", ".join("%d %s" % (n, t) for t, n in
-                                        sorted(reader.unsupported.items())))
-        if reader.warnings:
-            failures.append("%d entities could not be read" % len(reader.warnings))
-        raise ReconstructionError(
-            "the drawing contains no usable geometry", stage="read",
-            diagnostics={"warnings": reader.warnings,
-                         "labels": len(reader.labels),
-                         "dimensions": len(reader.dim_refs),
-                         "unsupported": dict(reader.unsupported),
-                         "layers": reader.layer_counts},
-            failures=failures)
+        raise _nothing_to_read(reader)
 
     drawing = CadDrawing(
         source_path=os.path.abspath(path),
@@ -1009,12 +1800,14 @@ def read(path: str, *, user_scale: Optional[float] = None) -> CadDrawing:
         insert_counts=_histogram_of(i.layer for i in reader.inserts if i.depth == 0),
         insunits=doc.header.get("$INSUNITS"),
         warnings=reader.warnings, layer_counts=reader.layer_counts,
+        sheets=sheets,
     )
     drawing.layer_survey = C.survey_layers(list(reader.layer_counts.keys()))
     drawing.north_deg = _north(doc)
 
     t1 = time.perf_counter()
     _resolve_units(drawing, doc, user_scale)
+    _fill_out_wide_lines(drawing)
     _normalise(drawing)
     _check_dimensions(drawing)
     drawing.timings = {
@@ -1221,6 +2014,18 @@ def survey_outlying(prims: Sequence[Prim],
     }
 
 
+def _written_lengths(drawing: CadDrawing) -> List[tuple]:
+    """What each dimension says it measures, and what it measures."""
+    from . import dimensions as DM
+    out = []
+    for ref in drawing.dimension_refs:
+        if ref.kind in ("linear", "aligned") and ref.measurement > 0:
+            w = DM.parse(ref.printed)
+            if w is not None and w.value > 0:
+                out.append((w.value, DM.UNITS.get(w.unit), ref.measurement))
+    return out
+
+
 def _resolve_units(drawing: CadDrawing, doc, user_scale: Optional[float]) -> None:
     """Decide metres-per-unit and apply it to every coordinate.
 
@@ -1243,9 +2048,10 @@ def _resolve_units(drawing: CadDrawing, doc, user_scale: Optional[float]) -> Non
     for p in candidates:
         for a, b in p.segments:
             if fx0 - mx <= a[0] <= fx1 + mx and fy0 - my <= a[1] <= fy1 + my:
-                segs.append((a, b))
+                segs.extend(_both_sides(a, b, p.width))
     if len(segs) < 4:
-        segs = [s for p in candidates for s in p.segments]
+        segs = [s for p in candidates for a, b in p.segments
+                for s in _both_sides(a, b, p.width)]
 
     # Door swings and room-name lettering carry scale independently of the
     # walls. Only arcs that could be swings count — a quarter circle on a
@@ -1266,6 +2072,8 @@ def _resolve_units(drawing: CadDrawing, doc, user_scale: Optional[float]) -> Non
         measurement=doc.header.get("$MEASUREMENT"),
         swing_radii=swings,
         text_heights=heights,
+        linear_format=doc.header.get("$LUNITS"),
+        written=_written_lengths(drawing),
     )
     drawing.units = decision
     if decision.conflict:
@@ -1276,9 +2084,12 @@ def _resolve_units(drawing: CadDrawing, doc, user_scale: Optional[float]) -> Non
         return
     for p in drawing.prims:
         p.points = [(x * s, y * s) for x, y in p.points]
+        p.width *= s
     for a in drawing.arcs:
         a.centre = (a.centre[0] * s, a.centre[1] * s)
         a.radius *= s
+        if a.radii:
+            a.radii = (a.radii[0] * s, a.radii[1] * s)
     for t in drawing.labels:
         t.point = (t.point[0] * s, t.point[1] * s)
         t.height *= s
@@ -1295,6 +2106,59 @@ def _resolve_units(drawing: CadDrawing, doc, user_scale: Optional[float]) -> Non
         if i.extents:
             i.extents = tuple(v * s for v in i.extents)
     drawing.dimensions = [d * s for d in drawing.dimensions]
+
+
+def _both_sides(a: XY, b: XY, width: float) -> List[Segment]:
+    """The two edges of a wide line, or the line itself when it has no width."""
+    length = math.dist(a, b)
+    if width <= 0 or length < 2.0 * width:
+        return [(a, b)]
+    nx, ny = -(b[1] - a[1]) / length * width / 2.0, (b[0] - a[0]) / length * width / 2.0
+    return [((a[0] + nx, a[1] + ny), (b[0] + nx, b[1] + ny)),
+            ((a[0] - nx, a[1] - ny), (b[0] - nx, b[1] - ny))]
+
+
+#: A polyline this wide, in metres, is a solid drawn in one stroke. Narrower,
+#: its width is how heavy the line prints.
+_SOLID_WIDTH = (0.05, 0.65)
+
+
+def _fill_out_wide_lines(drawing: CadDrawing) -> None:
+    """Replace each wall drawn as one wide polyline by the outline it fills.
+
+    The line runs down the middle of the wall and its width is the thickness,
+    so both faces are known exactly. Read as a bare line the wall is there and
+    its thickness is a guess, the same for the 230 and the 115 walls of one
+    drawing.
+    """
+    from shapely.geometry import LineString
+    lo, hi = _SOLID_WIDTH
+    out: List[Prim] = []
+    for p in drawing.prims:
+        if not (lo <= p.width <= hi) or p.role not in (C.WALL, C.COLUMN, C.UNKNOWN):
+            out.append(p)
+            continue
+        pts = p.points + (p.points[:1] if p.closed and len(p.points) > 2 else [])
+        try:
+            shape = LineString(pts).buffer(p.width / 2.0, cap_style=2, join_style=2,
+                                           mitre_limit=4.0)
+            shape = shape if shape.geom_type == "Polygon" else None
+        except Exception:
+            shape = None
+        if shape is None or shape.is_empty:
+            out.append(p)
+            continue
+        if p.closed and len(p.points) > 2:
+            # The stroke's own ends meet at the first corner and leave a notch.
+            shape = shape.union(LineString([pts[-2], pts[0], pts[1]]).buffer(
+                p.width / 2.0, cap_style=2, join_style=2, mitre_limit=4.0))
+            if shape.geom_type != "Polygon":
+                out.append(p)
+                continue
+        for i, ring in enumerate([shape.exterior, *shape.interiors]):
+            out.append(replace(p, id=p.id if i == 0 else "%s.%d" % (p.id, i), closed=True,
+                               points=[(x, y) for x, y in list(ring.coords)[:-1]]))
+    drawing.prims = out
 
 
 def _normalise(drawing: CadDrawing) -> None:
