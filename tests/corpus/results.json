@@ -8,26 +8,30 @@
     "VALID_WITH_WARNINGS": 18
    },
    "door_precision": 0.9973,
-   "door_recall": 0.9565,
+   "door_recall": 0.9573,
    "window_precision": 1.0,
    "window_recall": 0.9473,
    "doors_truth": 1172,
    "windows_truth": 1120,
-   "opening_position_error_m": 0.0021,
-   "room_recall": 0.9584,
-   "room_count_accuracy": 0.8765,
+   "opening_position_error_m": 0.0022,
+   "room_recall": 0.9643,
+   "room_count_accuracy": 0.8784,
    "room_area_error_median": 0.0707,
-   "footprint_iou_mean": 0.9802,
+   "region_recall": 0.9882,
+   "region_precision": 0.9878,
+   "region_area_error_median": 0.0,
+   "footprint_iou_with_named_rooms_median": 0.9995,
+   "footprint_iou_mean": 0.9806,
    "footprint_iou_median": 0.9995,
-   "wall_position_error_m": 0.04,
-   "wall_recall": 0.9854,
+   "wall_position_error_m": 0.0399,
+   "wall_recall": 0.9988,
    "wall_thickness_error_m": 0.0,
-   "wall_length_error": 0.2438,
+   "wall_length_error": 0.2542,
    "unit_accuracy": 1.0,
    "linear_scale_error_median": 0.0002,
    "structure_accuracy": 1.0,
-   "seconds_total": 34.19,
-   "seconds_max": 10.965
+   "seconds_total": 19.49,
+   "seconds_max": 6.403
   },
   "category:apartment": {
    "drawings": 14,
@@ -42,20 +46,24 @@
    "doors_truth": 433,
    "windows_truth": 491,
    "opening_position_error_m": 0.0042,
-   "room_recall": 0.9919,
-   "room_count_accuracy": 0.8814,
+   "room_recall": 0.9892,
+   "room_count_accuracy": 0.8879,
    "room_area_error_median": 0.0704,
+   "region_recall": 0.997,
+   "region_precision": 0.9894,
+   "region_area_error_median": 0.0,
+   "footprint_iou_with_named_rooms_median": 0.9997,
    "footprint_iou_mean": 0.9941,
-   "footprint_iou_median": 0.9994,
-   "wall_position_error_m": 0.0603,
-   "wall_recall": 0.9903,
+   "footprint_iou_median": 0.9997,
+   "wall_position_error_m": 0.0606,
+   "wall_recall": 0.9984,
    "wall_thickness_error_m": 0.0,
    "wall_length_error": 0.3022,
    "unit_accuracy": 1.0,
-   "linear_scale_error_median": 0.0003,
+   "linear_scale_error_median": 0.0002,
    "structure_accuracy": 1.0,
-   "seconds_total": 17.3,
-   "seconds_max": 10.965
+   "seconds_total": 9.53,
+   "seconds_max": 6.403
   },
   "category:commercial": {
    "drawings": 1,
@@ -63,26 +71,30 @@
     "VALID_WITH_WARNINGS": 1
    },
    "door_precision": 1.0,
-   "door_recall": 0.9833,
+   "door_recall": 0.9875,
    "window_precision": 1.0,
    "window_recall": 1.0,
    "doors_truth": 240,
    "windows_truth": 58,
-   "opening_position_error_m": 0.0042,
-   "room_recall": 0.8841,
+   "opening_position_error_m": 0.0105,
+   "room_recall": 0.9142,
    "room_count_accuracy": 1.0,
-   "room_area_error_median": 0.0027,
-   "footprint_iou_mean": 0.8911,
-   "footprint_iou_median": 0.8911,
-   "wall_position_error_m": 0.0242,
-   "wall_recall": 0.8981,
+   "room_area_error_median": 0.0003,
+   "region_recall": 0.9665,
+   "region_precision": 0.9958,
+   "region_area_error_median": 0.0003,
+   "footprint_iou_with_named_rooms_median": 0.9979,
+   "footprint_iou_mean": 0.8907,
+   "footprint_iou_median": 0.8907,
+   "wall_position_error_m": 0.0357,
+   "wall_recall": 0.9881,
    "wall_thickness_error_m": 0.0,
-   "wall_length_error": 0.2131,
+   "wall_length_error": 0.0184,
    "unit_accuracy": 1.0,
-   "linear_scale_error_median": 0.0592,
+   "linear_scale_error_median": 0.059,
    "structure_accuracy": 1.0,
-   "seconds_total": 6.71,
-   "seconds_max": 6.708
+   "seconds_total": 3.78,
+   "seconds_max": 3.782
   },
   "category:generated": {
    "drawings": 14,
@@ -100,6 +112,10 @@
    "room_recall": null,
    "room_count_accuracy": null,
    "room_area_error_median": null,
+   "region_recall": null,
+   "region_precision": null,
+   "region_area_error_median": null,
+   "footprint_iou_with_named_rooms_median": null,
    "footprint_iou_mean": null,
    "footprint_iou_median": null,
    "wall_position_error_m": 0.0,
@@ -109,8 +125,8 @@
    "unit_accuracy": 1.0,
    "linear_scale_error_median": null,
    "structure_accuracy": null,
-   "seconds_total": 0.92,
-   "seconds_max": 0.094
+   "seconds_total": 0.49,
+   "seconds_max": 0.049
   },
   "category:generated-doors": {
    "drawings": 4,
@@ -127,6 +143,10 @@
    "room_recall": null,
    "room_count_accuracy": null,
    "room_area_error_median": null,
+   "region_recall": null,
+   "region_precision": null,
+   "region_area_error_median": null,
+   "footprint_iou_with_named_rooms_median": null,
    "footprint_iou_mean": null,
    "footprint_iou_median": null,
    "wall_position_error_m": 0.0,
@@ -136,8 +156,8 @@
    "unit_accuracy": 1.0,
    "linear_scale_error_median": null,
    "structure_accuracy": null,
-   "seconds_total": 0.27,
-   "seconds_max": 0.1
+   "seconds_total": 0.14,
+   "seconds_max": 0.043
   },
   "category:generated-multi": {
    "drawings": 12,
@@ -156,6 +176,10 @@
    "room_recall": null,
    "room_count_accuracy": null,
    "room_area_error_median": null,
+   "region_recall": null,
+   "region_precision": null,
+   "region_area_error_median": null,
+   "footprint_iou_with_named_rooms_median": null,
    "footprint_iou_mean": null,
    "footprint_iou_median": null,
    "wall_position_error_m": 0.0,
@@ -165,8 +189,8 @@
    "unit_accuracy": 1.0,
    "linear_scale_error_median": null,
    "structure_accuracy": null,
-   "seconds_total": 1.36,
-   "seconds_max": 0.188
+   "seconds_total": 0.74,
+   "seconds_max": 0.109
   },
   "category:multi_building": {
    "drawings": 5,
@@ -183,18 +207,22 @@
    "opening_position_error_m": 0.0008,
    "room_recall": 0.9664,
    "room_count_accuracy": 0.9071,
-   "room_area_error_median": 0.0866,
-   "footprint_iou_mean": 0.9789,
-   "footprint_iou_median": 0.9769,
-   "wall_position_error_m": 0.0595,
-   "wall_recall": 0.9396,
+   "room_area_error_median": 0.0771,
+   "region_recall": 0.9894,
+   "region_precision": 0.969,
+   "region_area_error_median": 0.0001,
+   "footprint_iou_with_named_rooms_median": 0.9934,
+   "footprint_iou_mean": 0.9823,
+   "footprint_iou_median": 0.9934,
+   "wall_position_error_m": 0.0598,
+   "wall_recall": 0.997,
    "wall_thickness_error_m": 0.0,
-   "wall_length_error": 0.378,
+   "wall_length_error": 0.3865,
    "unit_accuracy": 1.0,
-   "linear_scale_error_median": 0.0116,
+   "linear_scale_error_median": 0.0026,
    "structure_accuracy": 1.0,
-   "seconds_total": 2.42,
-   "seconds_max": 0.706
+   "seconds_total": 1.55,
+   "seconds_max": 0.446
   },
   "category:residential": {
    "drawings": 24,
@@ -212,17 +240,21 @@
    "room_recall": 0.9947,
    "room_count_accuracy": 0.849,
    "room_area_error_median": 0.0724,
+   "region_recall": 0.993,
+   "region_precision": 0.9816,
+   "region_area_error_median": 0.0,
+   "footprint_iou_with_named_rooms_median": 0.9998,
    "footprint_iou_mean": 0.9723,
    "footprint_iou_median": 0.9998,
-   "wall_position_error_m": 0.0673,
-   "wall_recall": 0.976,
+   "wall_position_error_m": 0.0662,
+   "wall_recall": 0.9987,
    "wall_thickness_error_m": 0.0,
-   "wall_length_error": 0.3237,
+   "wall_length_error": 0.3279,
    "unit_accuracy": 1.0,
    "linear_scale_error_median": 0.0001,
    "structure_accuracy": 1.0,
-   "seconds_total": 3.28,
-   "seconds_max": 0.29
+   "seconds_total": 2.0,
+   "seconds_max": 0.165
   },
   "category:site_plan": {
    "drawings": 5,
@@ -240,17 +272,21 @@
    "room_recall": 0.9286,
    "room_count_accuracy": 0.9393,
    "room_area_error_median": 0.0654,
+   "region_recall": 1.0,
+   "region_precision": 1.0,
+   "region_area_error_median": 0.0002,
+   "footprint_iou_with_named_rooms_median": 0.9994,
    "footprint_iou_mean": 0.999,
    "footprint_iou_median": 0.9994,
-   "wall_position_error_m": 0.0603,
-   "wall_recall": 0.9985,
+   "wall_position_error_m": 0.0604,
+   "wall_recall": 0.9984,
    "wall_thickness_error_m": 0.0,
-   "wall_length_error": 0.2837,
+   "wall_length_error": 0.2821,
    "unit_accuracy": 1.0,
-   "linear_scale_error_median": 0.0003,
+   "linear_scale_error_median": 0.0002,
    "structure_accuracy": 1.0,
-   "seconds_total": 1.93,
-   "seconds_max": 0.487
+   "seconds_total": 1.26,
+   "seconds_max": 0.337
   },
   "style:A": {
    "drawings": 12,
@@ -267,18 +303,22 @@
    "opening_position_error_m": 0.007,
    "room_recall": 0.968,
    "room_count_accuracy": 0.8153,
-   "room_area_error_median": 0.0751,
-   "footprint_iou_mean": 0.9434,
-   "footprint_iou_median": 0.9978,
-   "wall_position_error_m": 0.0544,
-   "wall_recall": 0.974,
+   "room_area_error_median": 0.0749,
+   "region_recall": 1.0,
+   "region_precision": 0.9708,
+   "region_area_error_median": 0.0001,
+   "footprint_iou_with_named_rooms_median": 0.9979,
+   "footprint_iou_mean": 0.9448,
+   "footprint_iou_median": 0.9979,
+   "wall_position_error_m": 0.0546,
+   "wall_recall": 0.9978,
    "wall_thickness_error_m": 0.0,
-   "wall_length_error": 0.294,
+   "wall_length_error": 0.3182,
    "unit_accuracy": 1.0,
    "linear_scale_error_median": 0.0008,
    "structure_accuracy": 1.0,
-   "seconds_total": 2.15,
-   "seconds_max": 0.471
+   "seconds_total": 1.38,
+   "seconds_max": 0.294
   },
   "style:B": {
    "drawings": 12,
@@ -296,17 +336,21 @@
    "room_recall": 0.9496,
    "room_count_accuracy": 0.9523,
    "room_area_error_median": 0.0695,
-   "footprint_iou_mean": 0.9949,
+   "region_recall": 0.9907,
+   "region_precision": 1.0,
+   "region_area_error_median": 0.0,
+   "footprint_iou_with_named_rooms_median": 0.9996,
+   "footprint_iou_mean": 0.995,
    "footprint_iou_median": 0.9996,
    "wall_position_error_m": 0.0673,
-   "wall_recall": 0.9892,
+   "wall_recall": 0.9984,
    "wall_thickness_error_m": 0.0,
-   "wall_length_error": 0.2992,
+   "wall_length_error": 0.3095,
    "unit_accuracy": 1.0,
-   "linear_scale_error_median": 0.0003,
+   "linear_scale_error_median": 0.0002,
    "structure_accuracy": 1.0,
-   "seconds_total": 2.89,
-   "seconds_max": 0.706
+   "seconds_total": 1.78,
+   "seconds_max": 0.446
   },
   "style:C": {
    "drawings": 10,
@@ -324,17 +368,21 @@
    "room_recall": 0.9688,
    "room_count_accuracy": 0.8543,
    "room_area_error_median": 0.0768,
+   "region_recall": 1.0,
+   "region_precision": 0.9612,
+   "region_area_error_median": 0.0,
+   "footprint_iou_with_named_rooms_median": 0.9999,
    "footprint_iou_mean": 0.9943,
    "footprint_iou_median": 0.9999,
    "wall_position_error_m": 0.071,
-   "wall_recall": 0.9926,
+   "wall_recall": 0.9992,
    "wall_thickness_error_m": 0.0,
    "wall_length_error": 0.3396,
    "unit_accuracy": 1.0,
    "linear_scale_error_median": 0.0,
    "structure_accuracy": 1.0,
-   "seconds_total": 2.41,
-   "seconds_max": 0.878
+   "seconds_total": 1.31,
+   "seconds_max": 0.315
   },
   "style:D": {
    "drawings": 10,
@@ -352,17 +400,21 @@
    "room_recall": 0.9905,
    "room_count_accuracy": 0.847,
    "room_area_error_median": 0.0706,
-   "footprint_iou_mean": 0.999,
-   "footprint_iou_median": 0.9994,
-   "wall_position_error_m": 0.0585,
-   "wall_recall": 0.9981,
+   "region_recall": 0.9873,
+   "region_precision": 0.9832,
+   "region_area_error_median": 0.0002,
+   "footprint_iou_with_named_rooms_median": 0.9996,
+   "footprint_iou_mean": 0.9991,
+   "footprint_iou_median": 0.9996,
+   "wall_position_error_m": 0.0587,
+   "wall_recall": 0.998,
    "wall_thickness_error_m": 0.0,
-   "wall_length_error": 0.3327,
+   "wall_length_error": 0.3408,
    "unit_accuracy": 1.0,
    "linear_scale_error_median": 0.0002,
    "structure_accuracy": 1.0,
-   "seconds_total": 1.79,
-   "seconds_max": 0.49
+   "seconds_total": 1.07,
+   "seconds_max": 0.291
   },
   "style:IFC-A": {
    "drawings": 2,
@@ -376,20 +428,24 @@
    "doors_truth": 224,
    "windows_truth": 277,
    "opening_position_error_m": 0.0005,
-   "room_recall": 1.0,
+   "room_recall": 0.9957,
    "room_count_accuracy": 1.0,
-   "room_area_error_median": 0.0226,
+   "room_area_error_median": 0.0,
+   "region_recall": 0.9954,
+   "region_precision": 1.0,
+   "region_area_error_median": 0.0,
+   "footprint_iou_with_named_rooms_median": 0.999,
    "footprint_iou_mean": 0.9897,
    "footprint_iou_median": 0.9897,
-   "wall_position_error_m": 0.0693,
-   "wall_recall": 0.8696,
+   "wall_position_error_m": 0.0633,
+   "wall_recall": 0.9997,
    "wall_thickness_error_m": 0.0,
-   "wall_length_error": 0.1741,
+   "wall_length_error": 0.3206,
    "unit_accuracy": 1.0,
    "linear_scale_error_median": 0.0046,
    "structure_accuracy": 1.0,
-   "seconds_total": 11.2,
-   "seconds_max": 10.965
+   "seconds_total": 6.56,
+   "seconds_max": 6.403
   },
   "style:IFC-B": {
    "drawings": 1,
@@ -397,26 +453,30 @@
     "VALID_WITH_WARNINGS": 1
    },
    "door_precision": 1.0,
-   "door_recall": 0.9833,
+   "door_recall": 0.9875,
    "window_precision": 1.0,
    "window_recall": 1.0,
    "doors_truth": 240,
    "windows_truth": 58,
-   "opening_position_error_m": 0.0042,
-   "room_recall": 0.8841,
+   "opening_position_error_m": 0.0105,
+   "room_recall": 0.9142,
    "room_count_accuracy": 1.0,
-   "room_area_error_median": 0.0027,
-   "footprint_iou_mean": 0.8911,
-   "footprint_iou_median": 0.8911,
-   "wall_position_error_m": 0.0242,
-   "wall_recall": 0.8981,
+   "room_area_error_median": 0.0003,
+   "region_recall": 0.9665,
+   "region_precision": 0.9958,
+   "region_area_error_median": 0.0003,
+   "footprint_iou_with_named_rooms_median": 0.9979,
+   "footprint_iou_mean": 0.8907,
+   "footprint_iou_median": 0.8907,
+   "wall_position_error_m": 0.0357,
+   "wall_recall": 0.9881,
    "wall_thickness_error_m": 0.0,
-   "wall_length_error": 0.2131,
+   "wall_length_error": 0.0184,
    "unit_accuracy": 1.0,
-   "linear_scale_error_median": 0.0592,
+   "linear_scale_error_median": 0.059,
    "structure_accuracy": 1.0,
-   "seconds_total": 6.71,
-   "seconds_max": 6.708
+   "seconds_total": 3.78,
+   "seconds_max": 3.782
   },
   "style:IFC-C": {
    "drawings": 1,
@@ -431,19 +491,23 @@
    "windows_truth": 150,
    "opening_position_error_m": 0.0294,
    "room_recall": 1.0,
-   "room_count_accuracy": 0.7231,
+   "room_count_accuracy": 0.8154,
    "room_area_error_median": 0.0027,
+   "region_recall": 1.0,
+   "region_precision": 0.9753,
+   "region_area_error_median": 0.0024,
+   "footprint_iou_with_named_rooms_median": 0.9829,
    "footprint_iou_mean": 0.9685,
    "footprint_iou_median": 0.9685,
-   "wall_position_error_m": 0.0647,
-   "wall_recall": 0.9605,
+   "wall_position_error_m": 0.0653,
+   "wall_recall": 0.997,
    "wall_thickness_error_m": 0.0,
-   "wall_length_error": 0.1028,
+   "wall_length_error": 0.0489,
    "unit_accuracy": 1.0,
    "linear_scale_error_median": 0.0081,
    "structure_accuracy": 1.0,
-   "seconds_total": 4.2,
-   "seconds_max": 4.201
+   "seconds_total": 2.08,
+   "seconds_max": 2.075
   },
   "style:IFC-D": {
    "drawings": 1,
@@ -459,18 +523,22 @@
    "opening_position_error_m": 0.0,
    "room_recall": 1.0,
    "room_count_accuracy": 1.0,
-   "room_area_error_median": 0.0452,
+   "room_area_error_median": 0.0,
+   "region_recall": 1.0,
+   "region_precision": 1.0,
+   "region_area_error_median": 0.0,
+   "footprint_iou_with_named_rooms_median": 1.0,
    "footprint_iou_mean": 1.0,
    "footprint_iou_median": 1.0,
-   "wall_position_error_m": 0.0991,
-   "wall_recall": 0.8162,
+   "wall_position_error_m": 0.0857,
+   "wall_recall": 0.9999,
    "wall_thickness_error_m": 0.0,
-   "wall_length_error": 0.328,
+   "wall_length_error": 0.4667,
    "unit_accuracy": 1.0,
    "linear_scale_error_median": 0.0,
    "structure_accuracy": 1.0,
-   "seconds_total": 0.29,
-   "seconds_max": 0.29
+   "seconds_total": 0.17,
+   "seconds_max": 0.165
   },
   "dataset:ResPlan": {
    "drawings": 34,
@@ -488,17 +556,21 @@
    "room_recall": 0.9839,
    "room_count_accuracy": 0.8527,
    "room_area_error_median": 0.0728,
-   "footprint_iou_mean": 0.9795,
-   "footprint_iou_median": 0.9997,
-   "wall_position_error_m": 0.0634,
-   "wall_recall": 0.9933,
+   "region_recall": 0.9944,
+   "region_precision": 0.978,
+   "region_area_error_median": 0.0,
+   "footprint_iou_with_named_rooms_median": 0.9998,
+   "footprint_iou_mean": 0.9796,
+   "footprint_iou_median": 0.9998,
+   "wall_position_error_m": 0.0635,
+   "wall_recall": 0.9985,
    "wall_thickness_error_m": 0.0,
-   "wall_length_error": 0.3177,
+   "wall_length_error": 0.3237,
    "unit_accuracy": 1.0,
    "linear_scale_error_median": 0.0001,
    "structure_accuracy": 1.0,
-   "seconds_total": 4.89,
-   "seconds_max": 0.878
+   "seconds_total": 2.73,
+   "seconds_max": 0.315
   },
   "dataset:ResPlan + OpenStreetMap (composed)": {
    "drawings": 10,
@@ -516,17 +588,21 @@
    "room_recall": 0.9493,
    "room_count_accuracy": 0.9232,
    "room_area_error_median": 0.0662,
-   "footprint_iou_mean": 0.989,
+   "region_recall": 0.994,
+   "region_precision": 0.9824,
+   "region_area_error_median": 0.0002,
+   "footprint_iou_with_named_rooms_median": 0.9984,
+   "footprint_iou_mean": 0.9906,
    "footprint_iou_median": 0.9984,
-   "wall_position_error_m": 0.0599,
-   "wall_recall": 0.969,
+   "wall_position_error_m": 0.0601,
+   "wall_recall": 0.9977,
    "wall_thickness_error_m": 0.0,
-   "wall_length_error": 0.2893,
+   "wall_length_error": 0.3384,
    "unit_accuracy": 1.0,
-   "linear_scale_error_median": 0.0004,
+   "linear_scale_error_median": 0.0005,
    "structure_accuracy": 1.0,
-   "seconds_total": 4.35,
-   "seconds_max": 0.706
+   "seconds_total": 2.81,
+   "seconds_max": 0.446
   },
   "dataset:buildingSMART Community Sample Test Files": {
    "drawings": 5,
@@ -534,26 +610,30 @@
     "VALID_WITH_WARNINGS": 5
    },
    "door_precision": 0.9949,
-   "door_recall": 0.9327,
+   "door_recall": 0.9343,
    "window_precision": 1.0,
    "window_recall": 0.8918,
    "doors_truth": 624,
    "windows_truth": 499,
-   "opening_position_error_m": 0.0069,
-   "room_recall": 0.9504,
-   "room_count_accuracy": 0.9446,
-   "room_area_error_median": 0.0027,
-   "footprint_iou_mean": 0.9678,
+   "opening_position_error_m": 0.0082,
+   "room_recall": 0.9614,
+   "room_count_accuracy": 0.9631,
+   "room_area_error_median": 0.0,
+   "region_recall": 0.9842,
+   "region_precision": 0.9947,
+   "region_area_error_median": 0.0,
+   "footprint_iou_with_named_rooms_median": 0.998,
+   "footprint_iou_mean": 0.9677,
    "footprint_iou_median": 0.9794,
-   "wall_position_error_m": 0.0653,
-   "wall_recall": 0.8828,
+   "wall_position_error_m": 0.0627,
+   "wall_recall": 0.9969,
    "wall_thickness_error_m": 0.0,
-   "wall_length_error": 0.2131,
+   "wall_length_error": 0.1745,
    "unit_accuracy": 1.0,
    "linear_scale_error_median": 0.0081,
    "structure_accuracy": 1.0,
-   "seconds_total": 22.4,
-   "seconds_max": 10.965
+   "seconds_total": 12.58,
+   "seconds_max": 6.403
   },
   "dataset:generated": {
    "drawings": 30,
@@ -572,6 +652,10 @@
    "room_recall": null,
    "room_count_accuracy": null,
    "room_area_error_median": null,
+   "region_recall": null,
+   "region_precision": null,
+   "region_area_error_median": null,
+   "footprint_iou_with_named_rooms_median": null,
    "footprint_iou_mean": null,
    "footprint_iou_median": null,
    "wall_position_error_m": 0.0,
@@ -581,8 +665,8 @@
    "unit_accuracy": 1.0,
    "linear_scale_error_median": null,
    "structure_accuracy": null,
-   "seconds_total": 2.55,
-   "seconds_max": 0.188
+   "seconds_total": 1.37,
+   "seconds_max": 0.109
   },
   "tag:composed": {
    "drawings": 10,
@@ -600,17 +684,21 @@
    "room_recall": 0.9493,
    "room_count_accuracy": 0.9232,
    "room_area_error_median": 0.0662,
-   "footprint_iou_mean": 0.989,
+   "region_recall": 0.994,
+   "region_precision": 0.9824,
+   "region_area_error_median": 0.0002,
+   "footprint_iou_with_named_rooms_median": 0.9984,
+   "footprint_iou_mean": 0.9906,
    "footprint_iou_median": 0.9984,
-   "wall_position_error_m": 0.0599,
-   "wall_recall": 0.969,
+   "wall_position_error_m": 0.0601,
+   "wall_recall": 0.9977,
    "wall_thickness_error_m": 0.0,
-   "wall_length_error": 0.2893,
+   "wall_length_error": 0.3384,
    "unit_accuracy": 1.0,
-   "linear_scale_error_median": 0.0004,
+   "linear_scale_error_median": 0.0005,
    "structure_accuracy": 1.0,
-   "seconds_total": 4.35,
-   "seconds_max": 0.706
+   "seconds_total": 2.81,
+   "seconds_max": 0.446
   },
   "tag:ifc_section": {
    "drawings": 5,
@@ -618,26 +706,30 @@
     "VALID_WITH_WARNINGS": 5
    },
    "door_precision": 0.9949,
-   "door_recall": 0.9327,
+   "door_recall": 0.9343,
    "window_precision": 1.0,
    "window_recall": 0.8918,
    "doors_truth": 624,
    "windows_truth": 499,
-   "opening_position_error_m": 0.0069,
-   "room_recall": 0.9504,
-   "room_count_accuracy": 0.9446,
-   "room_area_error_median": 0.0027,
-   "footprint_iou_mean": 0.9678,
+   "opening_position_error_m": 0.0082,
+   "room_recall": 0.9614,
+   "room_count_accuracy": 0.9631,
+   "room_area_error_median": 0.0,
+   "region_recall": 0.9842,
+   "region_precision": 0.9947,
+   "region_area_error_median": 0.0,
+   "footprint_iou_with_named_rooms_median": 0.998,
+   "footprint_iou_mean": 0.9677,
    "footprint_iou_median": 0.9794,
-   "wall_position_error_m": 0.0653,
-   "wall_recall": 0.8828,
+   "wall_position_error_m": 0.0627,
+   "wall_recall": 0.9969,
    "wall_thickness_error_m": 0.0,
-   "wall_length_error": 0.2131,
+   "wall_length_error": 0.1745,
    "unit_accuracy": 1.0,
    "linear_scale_error_median": 0.0081,
    "structure_accuracy": 1.0,
-   "seconds_total": 22.4,
-   "seconds_max": 10.965
+   "seconds_total": 12.58,
+   "seconds_max": 6.403
   },
   "tag:multi_building": {
    "drawings": 10,
@@ -655,17 +747,21 @@
    "room_recall": 0.9493,
    "room_count_accuracy": 0.9232,
    "room_area_error_median": 0.0662,
-   "footprint_iou_mean": 0.989,
+   "region_recall": 0.994,
+   "region_precision": 0.9824,
+   "region_area_error_median": 0.0002,
+   "footprint_iou_with_named_rooms_median": 0.9984,
+   "footprint_iou_mean": 0.9906,
    "footprint_iou_median": 0.9984,
-   "wall_position_error_m": 0.0599,
-   "wall_recall": 0.969,
+   "wall_position_error_m": 0.0601,
+   "wall_recall": 0.9977,
    "wall_thickness_error_m": 0.0,
-   "wall_length_error": 0.2893,
+   "wall_length_error": 0.3384,
    "unit_accuracy": 1.0,
-   "linear_scale_error_median": 0.0004,
+   "linear_scale_error_median": 0.0005,
    "structure_accuracy": 1.0,
-   "seconds_total": 4.35,
-   "seconds_max": 0.706
+   "seconds_total": 2.81,
+   "seconds_max": 0.446
   },
   "tag:multi_storey": {
    "drawings": 5,
@@ -673,26 +769,30 @@
     "VALID_WITH_WARNINGS": 5
    },
    "door_precision": 0.9949,
-   "door_recall": 0.9327,
+   "door_recall": 0.9343,
    "window_precision": 1.0,
    "window_recall": 0.8918,
    "doors_truth": 624,
    "windows_truth": 499,
-   "opening_position_error_m": 0.0069,
-   "room_recall": 0.9504,
-   "room_count_accuracy": 0.9446,
-   "room_area_error_median": 0.0027,
-   "footprint_iou_mean": 0.9678,
+   "opening_position_error_m": 0.0082,
+   "room_recall": 0.9614,
+   "room_count_accuracy": 0.9631,
+   "room_area_error_median": 0.0,
+   "region_recall": 0.9842,
+   "region_precision": 0.9947,
+   "region_area_error_median": 0.0,
+   "footprint_iou_with_named_rooms_median": 0.998,
+   "footprint_iou_mean": 0.9677,
    "footprint_iou_median": 0.9794,
-   "wall_position_error_m": 0.0653,
-   "wall_recall": 0.8828,
+   "wall_position_error_m": 0.0627,
+   "wall_recall": 0.9969,
    "wall_thickness_error_m": 0.0,
-   "wall_length_error": 0.2131,
+   "wall_length_error": 0.1745,
    "unit_accuracy": 1.0,
    "linear_scale_error_median": 0.0081,
    "structure_accuracy": 1.0,
-   "seconds_total": 22.4,
-   "seconds_max": 10.965
+   "seconds_total": 12.58,
+   "seconds_max": 6.403
   },
   "tag:site_plan": {
    "drawings": 5,
@@ -710,62 +810,66 @@
    "room_recall": 0.9286,
    "room_count_accuracy": 0.9393,
    "room_area_error_median": 0.0654,
+   "region_recall": 1.0,
+   "region_precision": 1.0,
+   "region_area_error_median": 0.0002,
+   "footprint_iou_with_named_rooms_median": 0.9994,
    "footprint_iou_mean": 0.999,
    "footprint_iou_median": 0.9994,
-   "wall_position_error_m": 0.0603,
-   "wall_recall": 0.9985,
+   "wall_position_error_m": 0.0604,
+   "wall_recall": 0.9984,
    "wall_thickness_error_m": 0.0,
-   "wall_length_error": 0.2837,
+   "wall_length_error": 0.2821,
    "unit_accuracy": 1.0,
-   "linear_scale_error_median": 0.0003,
+   "linear_scale_error_median": 0.0002,
    "structure_accuracy": 1.0,
-   "seconds_total": 1.93,
-   "seconds_max": 0.487
+   "seconds_total": 1.26,
+   "seconds_max": 0.337
   }
  },
  "exactness": {
   "ALL": {
    "wall_face_mm": {
-    "n": 415386,
+    "n": 420204,
     "median": 0.0,
     "p95": 0.002,
     "max": 118.337
    },
    "wall_thickness_mm": {
-    "n": 198221,
+    "n": 200939,
     "median": 0.0,
     "p95": 0.003,
-    "max": 124.0
+    "max": 106.0
    },
    "opening_end_mm": {
-    "n": 4338,
+    "n": 4392,
     "median": 0.02,
     "p95": 22.5,
     "max": 248.033
    },
    "opening_width_mm": {
-    "n": 1989,
+    "n": 2001,
     "median": 0.005,
     "p95": 45.0,
     "max": 385.397
    },
    "opening_truth_position_mm": {
-    "n": 2189,
+    "n": 2190,
     "median": 0.0,
     "p95": 0.005,
     "max": 212.986
    },
    "opening_truth_width_mm": {
-    "n": 2189,
+    "n": 2190,
     "median": 0.0,
     "p95": 0.0,
     "max": 126.6
    },
    "room_edge_mm": {
-    "n": 131597,
+    "n": 134344,
     "median": 0.009,
-    "p95": 0.234,
-    "max": 119.987
+    "p95": 0.169,
+    "max": 119.994
    },
    "extent_mm": {
     "n": 238,
@@ -780,18 +884,18 @@
     "max": 0.1
    },
    "room_area_against_source_pct": {
-    "n": 739,
-    "median": 3.023,
-    "p95": 29.485,
-    "max": 8024.096
+    "n": 753,
+    "median": 2.459,
+    "p95": 12.257,
+    "max": 529.91
    },
    "room_area_against_outline_pct": {
-    "n": 413,
-    "median": 0.011,
-    "p95": 30.227,
-    "max": 8026.783
+    "n": 425,
+    "median": 0.003,
+    "p95": 10.442,
+    "max": 529.804
    },
-   "unsupported_share": 0.0034
+   "unsupported_share": 0.0029
   },
   "dataset:ResPlan": {
    "wall_face_mm": {
@@ -852,13 +956,13 @@
   },
   "dataset:ResPlan + OpenStreetMap (composed)": {
    "wall_face_mm": {
-    "n": 75403,
+    "n": 75475,
     "median": 0.0,
     "p95": 0.0,
     "max": 118.337
    },
    "wall_thickness_mm": {
-    "n": 35536,
+    "n": 35567,
     "median": 0.0,
     "p95": 0.0,
     "max": 90.851
@@ -866,7 +970,7 @@
    "opening_end_mm": {
     "n": 840,
     "median": 0.026,
-    "p95": 0.07,
+    "p95": 0.071,
     "max": 248.033
    },
    "opening_width_mm": {
@@ -888,9 +992,9 @@
     "max": 126.6
    },
    "room_edge_mm": {
-    "n": 19379,
+    "n": 19686,
     "median": 0.02,
-    "p95": 27.132,
+    "p95": 27.129,
     "max": 119.986
    },
    "extent_mm": {
@@ -900,55 +1004,55 @@
     "max": 18.354
    },
    "room_area_against_source_pct": {
-    "n": 158,
+    "n": 160,
     "median": 5.267,
-    "p95": 53.526,
+    "p95": 44.555,
     "max": 96.099
    },
    "unsupported_share": 0.0046
   },
   "dataset:buildingSMART Community Sample Test Files": {
    "wall_face_mm": {
-    "n": 191995,
+    "n": 196741,
     "median": 0.0,
     "p95": 0.003,
     "max": 111.0
    },
    "wall_thickness_mm": {
-    "n": 91399,
+    "n": 94086,
     "median": 0.0,
     "p95": 0.004,
-    "max": 124.0
+    "max": 106.0
    },
    "opening_end_mm": {
-    "n": 1953,
-    "median": 0.034,
-    "p95": 31.28,
+    "n": 2007,
+    "median": 0.035,
+    "p95": 31.3,
     "max": 235.004
    },
    "opening_width_mm": {
-    "n": 856,
+    "n": 868,
     "median": 0.0,
     "p95": 45.0,
     "max": 360.0
    },
    "opening_truth_position_mm": {
-    "n": 1028,
+    "n": 1029,
     "median": 0.001,
     "p95": 0.045,
     "max": 29.777
    },
    "opening_truth_width_mm": {
-    "n": 1028,
+    "n": 1029,
     "median": 0.0,
     "p95": 0.5,
     "max": 100.0
    },
    "room_edge_mm": {
-    "n": 70803,
-    "median": 0.007,
-    "p95": 0.059,
-    "max": 119.987
+    "n": 73242,
+    "median": 0.006,
+    "p95": 0.058,
+    "max": 119.994
    },
    "extent_mm": {
     "n": 30,
@@ -963,18 +1067,18 @@
     "max": 0.1
    },
    "room_area_against_source_pct": {
-    "n": 413,
-    "median": 0.026,
-    "p95": 30.276,
-    "max": 8024.096
+    "n": 425,
+    "median": 0.009,
+    "p95": 10.438,
+    "max": 529.91
    },
    "room_area_against_outline_pct": {
-    "n": 413,
-    "median": 0.011,
-    "p95": 30.227,
-    "max": 8026.783
+    "n": 425,
+    "median": 0.003,
+    "p95": 10.442,
+    "max": 529.804
    },
-   "unsupported_share": 0.0176
+   "unsupported_share": 0.0111
   },
   "dataset:generated": {
    "wall_face_mm": {
@@ -1014,7 +1118,7 @@
     "max": 0.0
    },
    "room_edge_mm": {
-    "n": 20363,
+    "n": 20364,
     "median": 0.0,
     "p95": 0.024,
     "max": 119.145
@@ -1036,7 +1140,7 @@
    "dataset": "ResPlan",
    "native_cad": false,
    "tags": [],
-   "seconds": 0.878,
+   "seconds": 0.315,
    "status": "VALID",
    "confidence": 0.98,
    "metrics": {
@@ -1086,6 +1190,17 @@
      "count_accuracy": 1.0,
      "mean_area_error": 0.1944,
      "median_area_error": 0.0728
+    },
+    "regions": {
+     "truth": 6,
+     "voids": 0,
+     "reported": 8,
+     "matched": 6,
+     "supported": 8,
+     "recall": 1.0,
+     "precision": 1.0,
+     "median_area_error": 0.00187,
+     "p95_area_error": 0.00939
     },
     "walls": {
      "reported": 18,
@@ -1249,7 +1364,7 @@
    "dataset": "ResPlan",
    "native_cad": false,
    "tags": [],
-   "seconds": 0.11,
+   "seconds": 0.069,
    "status": "VALID",
    "confidence": 0.98,
    "metrics": {
@@ -1297,6 +1412,17 @@
      "count_accuracy": 0.8571,
      "mean_area_error": 0.1572,
      "median_area_error": 0.068
+    },
+    "regions": {
+     "truth": 5,
+     "voids": 0,
+     "reported": 6,
+     "matched": 5,
+     "supported": 6,
+     "recall": 1.0,
+     "precision": 1.0,
+     "median_area_error": 1e-05,
+     "p95_area_error": 2e-05
     },
     "walls": {
      "reported": 14,
@@ -1460,7 +1586,7 @@
    "dataset": "ResPlan",
    "native_cad": false,
    "tags": [],
-   "seconds": 0.098,
+   "seconds": 0.07,
    "status": "VALID",
    "confidence": 0.98,
    "metrics": {
@@ -1510,6 +1636,17 @@
      "count_accuracy": 1.0,
      "mean_area_error": 0.1834,
      "median_area_error": 0.0776
+    },
+    "regions": {
+     "truth": 7,
+     "voids": 0,
+     "reported": 9,
+     "matched": 7,
+     "supported": 9,
+     "recall": 1.0,
+     "precision": 1.0,
+     "median_area_error": 2e-05,
+     "p95_area_error": 0.00322
     },
     "walls": {
      "reported": 20,
@@ -1673,7 +1810,7 @@
    "dataset": "ResPlan",
    "native_cad": false,
    "tags": [],
-   "seconds": 0.168,
+   "seconds": 0.093,
    "status": "VALID",
    "confidence": 0.98,
    "metrics": {
@@ -1724,14 +1861,25 @@
      "mean_area_error": 0.1691,
      "median_area_error": 0.0477
     },
+    "regions": {
+     "truth": 7,
+     "voids": 0,
+     "reported": 11,
+     "matched": 7,
+     "supported": 10,
+     "recall": 1.0,
+     "precision": 0.9091,
+     "median_area_error": 0.00531,
+     "p95_area_error": 0.14313
+    },
     "walls": {
      "reported": 29,
-     "mean_position_error_m": 0.053,
-     "position_error_outside_openings_m": 0.0106,
-     "within_0_1m": 0.8495,
-     "recall": 0.9828,
+     "mean_position_error_m": 0.0555,
+     "position_error_outside_openings_m": 0.0136,
+     "within_0_1m": 0.8276,
+     "recall": 0.9826,
      "thickness_error_m": 0.0,
-     "length_error": 0.3166
+     "length_error": 0.3328
     },
     "scale": {
      "unit_expected": "inches",
@@ -1828,8 +1976,8 @@
     "room_area_overlap_with_wall_pct": {
      "n": 11,
      "median": 0.001,
-     "p95": 8.502,
-     "max": 8.502
+     "p95": 8.501,
+     "max": 8.501
     },
     "unsupported_share": 0.0369,
     "openings_without_jamb": 0,
@@ -1886,7 +2034,7 @@
    "dataset": "ResPlan",
    "native_cad": false,
    "tags": [],
-   "seconds": 0.11,
+   "seconds": 0.07,
    "status": "VALID",
    "confidence": 0.98,
    "metrics": {
@@ -1922,10 +2070,10 @@
      }
     },
     "footprint": {
-     "iou": 0.9993,
-     "area_ratio": 0.9994,
+     "iou": 0.9999,
+     "area_ratio": 1.0,
      "truth_area_m2": 74.79,
-     "found_area_m2": 74.75
+     "found_area_m2": 74.79
     },
     "rooms": {
      "truth_enclosed": 7,
@@ -1936,6 +2084,17 @@
      "count_accuracy": 0.8571,
      "mean_area_error": 0.2542,
      "median_area_error": 0.0849
+    },
+    "regions": {
+     "truth": 4,
+     "voids": 0,
+     "reported": 8,
+     "matched": 4,
+     "supported": 7,
+     "recall": 1.0,
+     "precision": 0.875,
+     "median_area_error": 1e-05,
+     "p95_area_error": 1e-05
     },
     "walls": {
      "reported": 24,
@@ -1950,7 +2109,7 @@
      "unit_expected": "inches",
      "unit_found": "inches",
      "unit_correct": true,
-     "linear_scale_error": 0.0003
+     "linear_scale_error": 0.0
     },
     "structure": {
      "buildings_expected": 1,
@@ -2099,7 +2258,7 @@
    "dataset": "ResPlan",
    "native_cad": false,
    "tags": [],
-   "seconds": 0.079,
+   "seconds": 0.051,
    "status": "VALID",
    "confidence": 0.98,
    "metrics": {
@@ -2149,6 +2308,17 @@
      "count_accuracy": 0.6,
      "mean_area_error": 0.295,
      "median_area_error": 0.1621
+    },
+    "regions": {
+     "truth": 4,
+     "voids": 0,
+     "reported": 7,
+     "matched": 4,
+     "supported": 7,
+     "recall": 1.0,
+     "precision": 1.0,
+     "median_area_error": 3e-05,
+     "p95_area_error": 0.00472
     },
     "walls": {
      "reported": 13,
@@ -2312,7 +2482,7 @@
    "dataset": "ResPlan",
    "native_cad": false,
    "tags": [],
-   "seconds": 0.09,
+   "seconds": 0.061,
    "status": "VALID",
    "confidence": 0.98,
    "metrics": {
@@ -2362,6 +2532,17 @@
      "count_accuracy": 1.0,
      "mean_area_error": 0.2303,
      "median_area_error": 0.0647
+    },
+    "regions": {
+     "truth": 4,
+     "voids": 0,
+     "reported": 7,
+     "matched": 4,
+     "supported": 7,
+     "recall": 1.0,
+     "precision": 1.0,
+     "median_area_error": 3e-05,
+     "p95_area_error": 0.00911
     },
     "walls": {
      "reported": 15,
@@ -2525,7 +2706,7 @@
    "dataset": "ResPlan",
    "native_cad": false,
    "tags": [],
-   "seconds": 0.117,
+   "seconds": 0.055,
    "status": "VALID",
    "confidence": 0.98,
    "metrics": {
@@ -2575,6 +2756,17 @@
      "count_accuracy": 1.0,
      "mean_area_error": 0.1061,
      "median_area_error": 0.0765
+    },
+    "regions": {
+     "truth": 5,
+     "voids": 0,
+     "reported": 7,
+     "matched": 5,
+     "supported": 7,
+     "recall": 1.0,
+     "precision": 1.0,
+     "median_area_error": 2e-05,
+     "p95_area_error": 0.01167
     },
     "walls": {
      "reported": 13,
@@ -2738,7 +2930,7 @@
    "dataset": "ResPlan",
    "native_cad": false,
    "tags": [],
-   "seconds": 0.192,
+   "seconds": 0.103,
    "status": "VALID",
    "confidence": 0.98,
    "metrics": {
@@ -2789,6 +2981,17 @@
      "mean_area_error": 0.1991,
      "median_area_error": 0.0702
     },
+    "regions": {
+     "truth": 7,
+     "voids": 0,
+     "reported": 12,
+     "matched": 7,
+     "supported": 12,
+     "recall": 1.0,
+     "precision": 1.0,
+     "median_area_error": 0.00144,
+     "p95_area_error": 0.013
+    },
     "walls": {
      "reported": 39,
      "mean_position_error_m": 0.0481,
@@ -2796,7 +2999,7 @@
      "within_0_1m": 0.8765,
      "recall": 0.9985,
      "thickness_error_m": 0.0,
-     "length_error": 0.2908
+     "length_error": 0.2928
     },
     "scale": {
      "unit_expected": "inches",
@@ -2951,7 +3154,7 @@
    "dataset": "ResPlan",
    "native_cad": false,
    "tags": [],
-   "seconds": 0.127,
+   "seconds": 0.07,
    "status": "VALID",
    "confidence": 0.98,
    "metrics": {
@@ -3001,6 +3204,17 @@
      "count_accuracy": 1.0,
      "mean_area_error": 0.2239,
      "median_area_error": 0.0707
+    },
+    "regions": {
+     "truth": 4,
+     "voids": 0,
+     "reported": 7,
+     "matched": 4,
+     "supported": 7,
+     "recall": 1.0,
+     "precision": 1.0,
+     "median_area_error": 2e-05,
+     "p95_area_error": 0.00584
     },
     "walls": {
      "reported": 22,
@@ -3164,7 +3378,7 @@
    "dataset": "ResPlan",
    "native_cad": false,
    "tags": [],
-   "seconds": 0.082,
+   "seconds": 0.046,
    "status": "VALID",
    "confidence": 0.98,
    "metrics": {
@@ -3214,6 +3428,17 @@
      "count_accuracy": 1.0,
      "mean_area_error": 0.2514,
      "median_area_error": 0.0654
+    },
+    "regions": {
+     "truth": 4,
+     "voids": 0,
+     "reported": 6,
+     "matched": 4,
+     "supported": 6,
+     "recall": 1.0,
+     "precision": 1.0,
+     "median_area_error": 0.00379,
+     "p95_area_error": 0.00957
     },
     "walls": {
      "reported": 14,
@@ -3377,7 +3602,7 @@
    "dataset": "ResPlan",
    "native_cad": false,
    "tags": [],
-   "seconds": 0.081,
+   "seconds": 0.053,
    "status": "VALID",
    "confidence": 0.98,
    "metrics": {
@@ -3425,6 +3650,17 @@
      "count_accuracy": 0.8571,
      "mean_area_error": 0.0688,
      "median_area_error": 0.0914
+    },
+    "regions": {
+     "truth": 5,
+     "voids": 0,
+     "reported": 6,
+     "matched": 5,
+     "supported": 6,
+     "recall": 1.0,
+     "precision": 1.0,
+     "median_area_error": 1e-05,
+     "p95_area_error": 3e-05
     },
     "walls": {
      "reported": 12,
@@ -3591,7 +3827,7 @@
     "multi_building",
     "composed"
    ],
-   "seconds": 0.49,
+   "seconds": 0.291,
    "status": "VALID",
    "confidence": 0.98,
    "metrics": {
@@ -3627,10 +3863,10 @@
      }
     },
     "footprint": {
-     "iou": 0.9995,
-     "area_ratio": 0.9997,
+     "iou": 0.9996,
+     "area_ratio": 0.9998,
      "truth_area_m2": 549.61,
-     "found_area_m2": 549.45
+     "found_area_m2": 549.51
     },
     "rooms": {
      "truth_enclosed": 25,
@@ -3641,6 +3877,17 @@
      "count_accuracy": 0.96,
      "mean_area_error": 0.1452,
      "median_area_error": 0.0611
+    },
+    "regions": {
+     "truth": 22,
+     "voids": 0,
+     "reported": 26,
+     "matched": 22,
+     "supported": 26,
+     "recall": 1.0,
+     "precision": 1.0,
+     "median_area_error": 0.00041,
+     "p95_area_error": 0.00747
     },
     "walls": {
      "reported": 82,
@@ -3655,7 +3902,7 @@
      "unit_expected": "inches",
      "unit_found": "inches",
      "unit_correct": true,
-     "linear_scale_error": 0.0002
+     "linear_scale_error": 0.0001
     },
     "structure": {
      "buildings_expected": 3,
@@ -3807,7 +4054,7 @@
     "multi_building",
     "composed"
    ],
-   "seconds": 0.381,
+   "seconds": 0.294,
    "status": "VALID",
    "confidence": 0.98,
    "metrics": {
@@ -3843,10 +4090,10 @@
      }
     },
     "footprint": {
-     "iou": 0.9976,
-     "area_ratio": 1.0006,
+     "iou": 0.9978,
+     "area_ratio": 1.0008,
      "truth_area_m2": 391.25,
-     "found_area_m2": 391.49
+     "found_area_m2": 391.56
     },
     "rooms": {
      "truth_enclosed": 22,
@@ -3858,20 +4105,31 @@
      "mean_area_error": 0.2097,
      "median_area_error": 0.0866
     },
+    "regions": {
+     "truth": 18,
+     "voids": 0,
+     "reported": 24,
+     "matched": 18,
+     "supported": 24,
+     "recall": 1.0,
+     "precision": 1.0,
+     "median_area_error": 0.00028,
+     "p95_area_error": 0.0901
+    },
     "walls": {
      "reported": 69,
-     "mean_position_error_m": 0.0598,
-     "position_error_outside_openings_m": 0.0037,
-     "within_0_1m": 0.8379,
-     "recall": 0.807,
+     "mean_position_error_m": 0.0621,
+     "position_error_outside_openings_m": 0.0038,
+     "within_0_1m": 0.8287,
+     "recall": 0.9977,
      "thickness_error_m": 0.0,
-     "length_error": 0.1027
+     "length_error": 0.409
     },
     "scale": {
      "unit_expected": "millimetres",
      "unit_found": "millimetres",
      "unit_correct": true,
-     "linear_scale_error": 0.0003
+     "linear_scale_error": 0.0004
     },
     "structure": {
      "buildings_expected": 3,
@@ -3962,8 +4220,8 @@
     "room_area_overlap_with_wall_pct": {
      "n": 24,
      "median": 0.001,
-     "p95": 100.0,
-     "max": 100.0
+     "p95": 0.033,
+     "max": 0.067
     },
     "unsupported_share": 0.0121,
     "openings_without_jamb": 0,
@@ -4023,7 +4281,7 @@
     "multi_building",
     "composed"
    ],
-   "seconds": 0.471,
+   "seconds": 0.29,
    "status": "VALID_WITH_WARNINGS",
    "confidence": 0.98,
    "metrics": {
@@ -4060,10 +4318,10 @@
      }
     },
     "footprint": {
-     "iou": 0.9769,
-     "area_ratio": 1.0234,
+     "iou": 0.9934,
+     "area_ratio": 1.0052,
      "truth_area_m2": 526.5,
-     "found_area_m2": 538.85
+     "found_area_m2": 529.22
     },
     "rooms": {
      "truth_enclosed": 24,
@@ -4072,23 +4330,34 @@
      "matched": 23,
      "recall": 0.9583,
      "count_accuracy": 0.875,
-     "mean_area_error": 0.326,
-     "median_area_error": 0.0985
+     "mean_area_error": 0.2136,
+     "median_area_error": 0.0771
+    },
+    "regions": {
+     "truth": 13,
+     "voids": 0,
+     "reported": 27,
+     "matched": 13,
+     "supported": 25,
+     "recall": 1.0,
+     "precision": 0.9259,
+     "median_area_error": 0.00013,
+     "p95_area_error": 0.17431
     },
     "walls": {
-     "reported": 91,
-     "mean_position_error_m": 0.0565,
+     "reported": 92,
+     "mean_position_error_m": 0.0558,
      "position_error_outside_openings_m": 0.0019,
-     "within_0_1m": 0.8761,
-     "recall": 0.8965,
+     "within_0_1m": 0.8775,
+     "recall": 0.9928,
      "thickness_error_m": 0.0,
-     "length_error": 0.1031
+     "length_error": 0.2008
     },
     "scale": {
      "unit_expected": "millimetres",
      "unit_found": "millimetres",
      "unit_correct": true,
-     "linear_scale_error": 0.0116
+     "linear_scale_error": 0.0026
     },
     "structure": {
      "buildings_expected": 3,
@@ -4099,19 +4368,19 @@
    },
    "exactness": {
     "wall_face_mm": {
-     "n": 8971,
+     "n": 9047,
      "median": 0.0,
      "p95": 0.0,
      "max": 96.07
     },
     "wall_thickness_mm": {
-     "n": 4177,
+     "n": 4209,
      "median": 0.0,
      "p95": 0.0,
      "max": 41.532
     },
     "wall_centreline_mm": {
-     "n": 4177,
+     "n": 4209,
      "median": 0.0,
      "p95": 0.0,
      "max": 76.388
@@ -4119,7 +4388,7 @@
     "opening_end_mm": {
      "n": 92,
      "median": 0.027,
-     "p95": 35.29,
+     "p95": 95.989,
      "max": 160.006
     },
     "opening_position_mm": {
@@ -4135,10 +4404,10 @@
      "max": 159.987
     },
     "room_edge_mm": {
-     "n": 1849,
-     "median": 0.02,
+     "n": 2157,
+     "median": 0.019,
      "p95": 37.422,
-     "max": 117.529
+     "max": 119.492
     },
     "extent_mm": {
      "n": 6,
@@ -4147,16 +4416,16 @@
      "max": 0.478
     },
     "outline_model_to_drawing_mm": {
-     "n": 9968,
+     "n": 10099,
      "median": 0.0,
-     "p95": 0.028,
+     "p95": 0.033,
      "max": 992.164
     },
     "outline_drawing_to_model_mm": {
-     "n": 9849,
+     "n": 9926,
      "median": 0.0,
-     "p95": 0.031,
-     "max": 291.375
+     "p95": 0.028,
+     "max": 290.576
     },
     "opening_truth_position_mm": {
      "n": 45,
@@ -4171,18 +4440,18 @@
      "max": 0.0
     },
     "room_area_against_source_pct": {
-     "n": 14,
+     "n": 16,
      "median": 4.165,
-     "p95": 91.805,
-     "max": 91.805
+     "p95": 91.778,
+     "max": 91.778
     },
     "room_area_overlap_with_wall_pct": {
      "n": 27,
      "median": 0.001,
-     "p95": 4.712,
-     "max": 42.472
+     "p95": 1.82,
+     "max": 4.712
     },
-    "unsupported_share": 0.0072,
+    "unsupported_share": 0.0089,
     "openings_without_jamb": 0,
     "worst_walls": [
      [
@@ -4213,6 +4482,10 @@
      ],
      [
       "o46",
+      138.73
+     ],
+     [
+      "o47",
       138.71
      ],
      [
@@ -4222,10 +4495,6 @@
      [
       "o1",
       95.99
-     ],
-     [
-      "o16",
-      35.29
      ]
     ]
    }
@@ -4240,7 +4509,7 @@
     "multi_building",
     "composed"
    ],
-   "seconds": 0.706,
+   "seconds": 0.446,
    "status": "VALID_WITH_WARNINGS",
    "confidence": 0.98,
    "metrics": {
@@ -4290,6 +4559,17 @@
      "count_accuracy": 0.9677,
      "mean_area_error": 0.2098,
      "median_area_error": 0.0655
+    },
+    "regions": {
+     "truth": 27,
+     "voids": 0,
+     "reported": 32,
+     "matched": 26,
+     "supported": 32,
+     "recall": 0.963,
+     "precision": 1.0,
+     "median_area_error": 3e-05,
+     "p95_area_error": 0.00968
     },
     "walls": {
      "reported": 92,
@@ -4456,7 +4736,7 @@
     "multi_building",
     "composed"
    ],
-   "seconds": 0.371,
+   "seconds": 0.231,
    "status": "VALID_WITH_WARNINGS",
    "confidence": 0.98,
    "metrics": {
@@ -4506,6 +4786,17 @@
      "count_accuracy": 0.8235,
      "mean_area_error": 0.2207,
      "median_area_error": 0.0921
+    },
+    "regions": {
+     "truth": 14,
+     "voids": 0,
+     "reported": 20,
+     "matched": 14,
+     "supported": 18,
+     "recall": 1.0,
+     "precision": 0.9,
+     "median_area_error": 4e-05,
+     "p95_area_error": 0.03146
     },
     "walls": {
      "reported": 65,
@@ -4672,20 +4963,20 @@
     "multi_storey",
     "ifc_section"
    ],
-   "seconds": 6.708,
+   "seconds": 3.782,
    "status": "VALID_WITH_WARNINGS",
    "confidence": 0.98,
    "metrics": {
     "openings": {
      "door": {
       "truth": 240,
-      "reported": 236,
-      "true_positive": 236,
+      "reported": 237,
+      "true_positive": 237,
       "false_positive": 0,
-      "missed": 4,
+      "missed": 3,
       "precision": 1.0,
-      "recall": 0.9833,
-      "mean_position_error_m": 0.0083,
+      "recall": 0.9875,
+      "mean_position_error_m": 0.0105,
       "mean_width_error_m": 0.0
      },
      "window": {
@@ -4696,49 +4987,62 @@
       "missed": 0,
       "precision": 1.0,
       "recall": 1.0,
-      "mean_position_error_m": 0.0,
+      "mean_position_error_m": 0.0105,
       "mean_width_error_m": 0.0,
-      "on_curtain_wall": 8
+      "on_curtain_wall": 20
      },
      "door_outcomes": {
-      "door": 236,
-      "not found": 4
+      "door": 237,
+      "not found": 3
      },
-     "spurious_openings": 40,
+     "spurious_openings": 50,
      "spurious_by_class": {
-      "unknown_opening": 40
+      "unknown_opening": 50
      }
     },
     "footprint": {
-     "iou": 0.8911,
-     "area_ratio": 1.122,
+     "iou": 0.8907,
+     "area_ratio": 1.1214,
      "truth_area_m2": 4083.04,
-     "found_area_m2": 4581.36
+     "found_area_m2": 4578.85,
+     "truth_omits_m2": 490.17,
+     "iou_with_named_rooms": 0.9979
     },
     "rooms": {
      "truth_enclosed": 233,
      "truth_rooms_most": 277,
-     "reported": 253,
-     "matched": 206,
-     "recall": 0.8841,
+     "reported": 250,
+     "matched": 213,
+     "recall": 0.9142,
      "count_accuracy": 1.0,
-     "mean_area_error": 1.4191,
-     "median_area_error": 0.0027
+     "mean_area_error": 0.0804,
+     "median_area_error": 0.0003
+    },
+    "regions": {
+     "truth": 209,
+     "voids": 24,
+     "reported": 239,
+     "matched": 202,
+     "supported": 238,
+     "recall": 0.9665,
+     "precision": 0.9958,
+     "median_area_error": 0.00026,
+     "p95_area_error": 0.07718
     },
     "walls": {
-     "reported": 615,
-     "mean_position_error_m": 0.0242,
-     "position_error_outside_openings_m": 0.0017,
-     "within_0_1m": 0.9205,
-     "recall": 0.8981,
+     "reported": 681,
+     "mean_position_error_m": 0.0357,
+     "position_error_outside_openings_m": 0.0136,
+     "within_0_1m": 0.8772,
+     "recall": 0.9881,
      "thickness_error_m": 0.0,
-     "length_error": 0.2131
+     "length_error": 0.0184
     },
     "scale": {
      "unit_expected": "feet",
      "unit_found": "feet",
      "unit_correct": true,
-     "linear_scale_error": 0.0592
+     "linear_scale_error": 0.059
     },
     "structure": {
      "buildings_expected": 1,
@@ -4749,73 +5053,73 @@
    },
    "exactness": {
     "wall_face_mm": {
-     "n": 77362,
+     "n": 80426,
      "median": 0.0,
      "p95": 0.0,
      "max": 111.0
     },
     "wall_thickness_mm": {
-     "n": 36434,
+     "n": 38345,
      "median": 0.0,
      "p95": 0.0,
-     "max": 124.0
+     "max": 106.0
     },
     "wall_centreline_mm": {
-     "n": 36434,
+     "n": 38345,
      "median": 0.0,
      "p95": 0.0,
-     "max": 52.5
+     "max": 53.0
     },
     "opening_end_mm": {
-     "n": 683,
-     "median": 0.0,
-     "p95": 0.04,
-     "max": 136.0
-    },
-    "opening_position_mm": {
-     "n": 334,
-     "median": 0.0,
-     "p95": 0.045,
-     "max": 68.0
-    },
-    "opening_width_mm": {
-     "n": 334,
-     "median": 0.0,
-     "p95": 0.0,
-     "max": 136.0
-    },
-    "room_edge_mm": {
-     "n": 28603,
+     "n": 709,
      "median": 0.0,
      "p95": 0.05,
-     "max": 119.826
+     "max": 62.05
+    },
+    "opening_position_mm": {
+     "n": 346,
+     "median": 0.0,
+     "p95": 0.05,
+     "max": 31.05
+    },
+    "opening_width_mm": {
+     "n": 346,
+     "median": 0.0,
+     "p95": 0.0,
+     "max": 73.65
+    },
+    "room_edge_mm": {
+     "n": 31951,
+     "median": 0.0,
+     "p95": 0.05,
+     "max": 119.967
     },
     "extent_mm": {
      "n": 4,
      "median": 0.0,
-     "p95": 0.2,
-     "max": 0.2
+     "p95": 0.0,
+     "max": 0.0
     },
     "outline_model_to_drawing_mm": {
-     "n": 81598,
+     "n": 84448,
      "median": 0.0,
      "p95": 0.0,
-     "max": 1095.0
+     "max": 1818.5
     },
     "outline_drawing_to_model_mm": {
-     "n": 88769,
+     "n": 90425,
      "median": 0.0,
-     "p95": 79.211,
+     "p95": 54.0,
      "max": 333.768
     },
     "opening_truth_position_mm": {
-     "n": 294,
+     "n": 295,
      "median": 0.0,
      "p95": 0.004,
      "max": 0.005
     },
     "opening_truth_width_mm": {
-     "n": 294,
+     "n": 295,
      "median": 0.0,
      "p95": 0.0,
      "max": 0.0
@@ -4827,62 +5131,62 @@
      "max": 0.0
     },
     "room_area_against_source_pct": {
-     "n": 199,
-     "median": 0.376,
-     "p95": 541.145,
-     "max": 8024.096
+     "n": 200,
+     "median": 0.021,
+     "p95": 30.276,
+     "max": 529.91
     },
     "room_area_against_outline_pct": {
-     "n": 199,
-     "median": 0.431,
-     "p95": 541.038,
-     "max": 8026.783
+     "n": 200,
+     "median": 0.007,
+     "p95": 30.227,
+     "max": 529.804
     },
     "room_area_overlap_with_wall_pct": {
-     "n": 253,
+     "n": 250,
      "median": 0.001,
-     "p95": 1.224,
-     "max": 3.774
+     "p95": 0.889,
+     "max": 8.283
     },
-    "unsupported_share": 0.0086,
-    "openings_without_jamb": 1,
+    "unsupported_share": 0.0064,
+    "openings_without_jamb": 6,
     "worst_walls": [
      [
-      "w516",
+      "w502",
       111.0
      ],
      [
-      "w52",
+      "w215",
+      110.09
+     ],
+     [
+      "w62",
       106.0
      ],
      [
-      "w69",
+      "w29",
       106.0
      ],
      [
-      "w35",
+      "w81",
       106.0
-     ],
-     [
-      "w55",
-      105.0
      ]
     ],
     "worst_openings": [
      [
-      "o312",
-      136.0
+      "o305",
+      62.05
      ],
      [
-      "o309",
+      "o311",
       62.01
      ],
      [
-      "o320",
+      "o319",
       62.0
      ],
      [
-      "o319",
+      "o318",
       62.0
      ],
      [
@@ -4902,7 +5206,7 @@
     "multi_storey",
     "ifc_section"
    ],
-   "seconds": 0.235,
+   "seconds": 0.154,
    "status": "VALID_WITH_WARNINGS",
    "confidence": 0.98,
    "metrics": {
@@ -4948,17 +5252,28 @@
      "matched": 14,
      "recall": 1.0,
      "count_accuracy": 1.0,
-     "mean_area_error": 0.4705,
-     "median_area_error": 0.0452
+     "mean_area_error": 0.0,
+     "median_area_error": 0.0
+    },
+    "regions": {
+     "truth": 14,
+     "voids": 0,
+     "reported": 19,
+     "matched": 14,
+     "supported": 19,
+     "recall": 1.0,
+     "precision": 1.0,
+     "median_area_error": 0.0,
+     "p95_area_error": 7e-05
     },
     "walls": {
-     "reported": 28,
-     "mean_position_error_m": 0.0991,
+     "reported": 32,
+     "mean_position_error_m": 0.0857,
      "position_error_outside_openings_m": 0.0,
-     "within_0_1m": 0.8442,
-     "recall": 0.8162,
+     "within_0_1m": 0.8693,
+     "recall": 0.9999,
      "thickness_error_m": 0.0,
-     "length_error": 0.328
+     "length_error": 0.4667
     },
     "scale": {
      "unit_expected": "millimetres",
@@ -4975,19 +5290,19 @@
    },
    "exactness": {
     "wall_face_mm": {
-     "n": 4665,
+     "n": 5219,
      "median": 0.0,
      "p95": 0.0,
      "max": 0.027
     },
     "wall_thickness_mm": {
-     "n": 2243,
+     "n": 2492,
      "median": 0.0,
      "p95": 0.0,
      "max": 0.018
     },
     "wall_centreline_mm": {
-     "n": 2243,
+     "n": 2492,
      "median": 0.0,
      "p95": 0.0,
      "max": 0.017
@@ -5011,10 +5326,10 @@
      "max": 0.0
     },
     "room_edge_mm": {
-     "n": 887,
+     "n": 1273,
      "median": 0.0,
-     "p95": 0.0,
-     "max": 115.975
+     "p95": 8.137,
+     "max": 118.508
     },
     "extent_mm": {
      "n": 4,
@@ -5023,16 +5338,16 @@
      "max": 0.4
     },
     "outline_model_to_drawing_mm": {
-     "n": 5145,
+     "n": 5638,
      "median": 0.0,
-     "p95": 0.004,
-     "max": 321.216
+     "p95": 0.0,
+     "max": 0.2
     },
     "outline_drawing_to_model_mm": {
-     "n": 5132,
+     "n": 5568,
      "median": 0.0,
-     "p95": 0.007,
-     "max": 292.206
+     "p95": 0.0,
+     "max": 0.2
     },
     "opening_truth_position_mm": {
      "n": 28,
@@ -5053,24 +5368,24 @@
      "max": 0.0
     },
     "room_area_against_source_pct": {
-     "n": 6,
-     "median": 0.001,
-     "p95": 0.005,
-     "max": 0.005
+     "n": 12,
+     "median": 0.003,
+     "p95": 0.028,
+     "max": 0.028
     },
     "room_area_against_outline_pct": {
-     "n": 6,
+     "n": 12,
      "median": 0.0,
-     "p95": 0.0,
-     "max": 0.0
+     "p95": 0.007,
+     "max": 0.007
     },
     "room_area_overlap_with_wall_pct": {
      "n": 19,
      "median": 0.0,
-     "p95": 33.039,
-     "max": 33.039
+     "p95": 0.003,
+     "max": 0.003
     },
-    "unsupported_share": 0.0123,
+    "unsupported_share": 0.0027,
     "openings_without_jamb": 0,
     "worst_walls": [
      [
@@ -5128,7 +5443,7 @@
     "multi_storey",
     "ifc_section"
    ],
-   "seconds": 0.29,
+   "seconds": 0.165,
    "status": "VALID_WITH_WARNINGS",
    "confidence": 0.98,
    "metrics": {
@@ -5174,17 +5489,28 @@
      "matched": 14,
      "recall": 1.0,
      "count_accuracy": 1.0,
-     "mean_area_error": 0.4705,
-     "median_area_error": 0.0452
+     "mean_area_error": 0.0,
+     "median_area_error": 0.0
+    },
+    "regions": {
+     "truth": 14,
+     "voids": 0,
+     "reported": 19,
+     "matched": 14,
+     "supported": 19,
+     "recall": 1.0,
+     "precision": 1.0,
+     "median_area_error": 0.0,
+     "p95_area_error": 7e-05
     },
     "walls": {
-     "reported": 28,
-     "mean_position_error_m": 0.0991,
+     "reported": 32,
+     "mean_position_error_m": 0.0857,
      "position_error_outside_openings_m": 0.0,
-     "within_0_1m": 0.8442,
-     "recall": 0.8162,
+     "within_0_1m": 0.8693,
+     "recall": 0.9999,
      "thickness_error_m": 0.0,
-     "length_error": 0.328
+     "length_error": 0.4667
     },
     "scale": {
      "unit_expected": "inches",
@@ -5201,19 +5527,19 @@
    },
    "exactness": {
     "wall_face_mm": {
-     "n": 4661,
+     "n": 5215,
      "median": 0.0,
      "p95": 0.0,
      "max": 0.027
     },
     "wall_thickness_mm": {
-     "n": 2243,
+     "n": 2492,
      "median": 0.0,
      "p95": 0.0,
      "max": 0.018
     },
     "wall_centreline_mm": {
-     "n": 2243,
+     "n": 2492,
      "median": 0.0,
      "p95": 0.0,
      "max": 0.017
@@ -5237,10 +5563,10 @@
      "max": 0.0
     },
     "room_edge_mm": {
-     "n": 890,
+     "n": 1271,
      "median": 0.0,
-     "p95": 10.803,
-     "max": 116.467
+     "p95": 11.575,
+     "max": 117.945
     },
     "extent_mm": {
      "n": 4,
@@ -5249,16 +5575,16 @@
      "max": 0.4
     },
     "outline_model_to_drawing_mm": {
-     "n": 5145,
+     "n": 5638,
      "median": 0.0,
-     "p95": 0.004,
-     "max": 315.721
+     "p95": 0.0,
+     "max": 0.2
     },
     "outline_drawing_to_model_mm": {
-     "n": 5133,
+     "n": 5569,
      "median": 0.0,
-     "p95": 0.007,
-     "max": 292.206
+     "p95": 0.0,
+     "max": 0.2
     },
     "opening_truth_position_mm": {
      "n": 28,
@@ -5279,24 +5605,24 @@
      "max": 0.0
     },
     "room_area_against_source_pct": {
-     "n": 6,
-     "median": 0.001,
-     "p95": 0.005,
-     "max": 0.005
+     "n": 12,
+     "median": 0.003,
+     "p95": 0.028,
+     "max": 0.028
     },
     "room_area_against_outline_pct": {
-     "n": 6,
+     "n": 12,
      "median": 0.0,
-     "p95": 0.0,
-     "max": 0.0
+     "p95": 0.007,
+     "max": 0.007
     },
     "room_area_overlap_with_wall_pct": {
      "n": 19,
      "median": 0.0,
-     "p95": 33.039,
-     "max": 33.039
+     "p95": 0.003,
+     "max": 0.003
     },
-    "unsupported_share": 0.0123,
+    "unsupported_share": 0.0027,
     "openings_without_jamb": 0,
     "worst_walls": [
      [
@@ -5354,7 +5680,7 @@
     "multi_storey",
     "ifc_section"
    ],
-   "seconds": 10.965,
+   "seconds": 6.403,
    "status": "VALID_WITH_WARNINGS",
    "confidence": 0.98,
    "metrics": {
@@ -5384,35 +5710,48 @@
      "door_outcomes": {
       "door": 210
      },
-     "spurious_openings": 15,
+     "spurious_openings": 39,
      "spurious_by_class": {
-      "unknown_opening": 15
+      "unknown_opening": 39
      }
     },
     "footprint": {
      "iou": 0.9794,
      "area_ratio": 1.0183,
      "truth_area_m2": 4884.3,
-     "found_area_m2": 4973.83
+     "found_area_m2": 4973.83,
+     "truth_omits_m2": 91.51,
+     "iou_with_named_rooms": 0.998
     },
     "rooms": {
      "truth_enclosed": 218,
      "truth_rooms_most": 294,
-     "reported": 219,
-     "matched": 218,
-     "recall": 1.0,
+     "reported": 218,
+     "matched": 217,
+     "recall": 0.9954,
      "count_accuracy": 1.0,
-     "mean_area_error": 0.0064,
+     "mean_area_error": 0.009,
      "median_area_error": 0.0
     },
+    "regions": {
+     "truth": 204,
+     "voids": 14,
+     "reported": 204,
+     "matched": 203,
+     "supported": 204,
+     "recall": 0.9951,
+     "precision": 1.0,
+     "median_area_error": 1e-05,
+     "p95_area_error": 0.05757
+    },
     "walls": {
-     "reported": 585,
-     "mean_position_error_m": 0.0395,
-     "position_error_outside_openings_m": 0.0031,
-     "within_0_1m": 0.9133,
-     "recall": 0.9229,
+     "reported": 602,
+     "mean_position_error_m": 0.0409,
+     "position_error_outside_openings_m": 0.0032,
+     "within_0_1m": 0.9026,
+     "recall": 0.9995,
      "thickness_error_m": 0.0,
-     "length_error": 0.0201
+     "length_error": 0.1745
     },
     "scale": {
      "unit_expected": "millimetres",
@@ -5429,26 +5768,26 @@
    },
    "exactness": {
     "wall_face_mm": {
-     "n": 82336,
+     "n": 82910,
      "median": 0.001,
      "p95": 0.004,
-     "max": 100.004
+     "max": 0.085
     },
     "wall_thickness_mm": {
-     "n": 39769,
+     "n": 40047,
      "median": 0.001,
      "p95": 0.006,
-     "max": 100.004
+     "max": 0.165
     },
     "wall_centreline_mm": {
-     "n": 39769,
+     "n": 40047,
      "median": 0.001,
      "p95": 0.003,
-     "max": 50.002
+     "max": 0.048
     },
     "opening_end_mm": {
-     "n": 753,
-     "median": 0.368,
+     "n": 777,
+     "median": 0.296,
      "p95": 0.803,
      "max": 235.004
     },
@@ -5465,10 +5804,10 @@
      "max": 360.0
     },
     "room_edge_mm": {
-     "n": 33399,
-     "median": 0.019,
-     "p95": 0.055,
-     "max": 119.987
+     "n": 33015,
+     "median": 0.018,
+     "p95": 0.056,
+     "max": 119.994
     },
     "extent_mm": {
      "n": 10,
@@ -5477,15 +5816,15 @@
      "max": 0.003
     },
     "outline_model_to_drawing_mm": {
-     "n": 89246,
+     "n": 89907,
      "median": 0.001,
-     "p95": 0.103,
+     "p95": 0.132,
      "max": 2360.334
     },
     "outline_drawing_to_model_mm": {
      "n": 87682,
      "median": 0.001,
-     "p95": 0.05,
+     "p95": 0.026,
      "max": 230.008
     },
     "opening_truth_position_mm": {
@@ -5507,45 +5846,45 @@
      "max": 0.1
     },
     "room_area_against_source_pct": {
-     "n": 142,
+     "n": 141,
      "median": 0.008,
-     "p95": 4.488,
+     "p95": 10.438,
      "max": 11.63
     },
     "room_area_against_outline_pct": {
-     "n": 142,
+     "n": 141,
      "median": 0.002,
-     "p95": 4.479,
+     "p95": 10.441,
      "max": 11.629
     },
     "room_area_overlap_with_wall_pct": {
-     "n": 219,
+     "n": 218,
      "median": 0.001,
-     "p95": 0.619,
-     "max": 0.748
+     "p95": 0.026,
+     "max": 0.403
     },
     "unsupported_share": 0.0053,
     "openings_without_jamb": 10,
     "worst_walls": [
      [
-      "w487",
-      100.0
+      "w162",
+      0.09
      ],
      [
-      "w488",
-      100.0
+      "w162",
+      0.08
      ],
      [
-      "w489",
-      100.0
+      "w332",
+      0.07
      ],
      [
-      "w476",
-      100.0
+      "w332",
+      0.07
      ],
      [
-      "w486",
-      100.0
+      "w461",
+      0.03
      ]
     ],
     "worst_openings": [
@@ -5582,7 +5921,7 @@
     "multi_storey",
     "ifc_section"
    ],
-   "seconds": 4.201,
+   "seconds": 2.075,
    "status": "VALID_WITH_WARNINGS",
    "confidence": 0.98,
    "metrics": {
@@ -5614,9 +5953,10 @@
       "not found": 11,
       "unknown_opening": 1
      },
-     "spurious_openings": 10,
+     "spurious_openings": 14,
      "spurious_by_class": {
       "door": 3,
+      "probable_door": 4,
       "unknown_opening": 7
      }
     },
@@ -5624,26 +5964,39 @@
      "iou": 0.9685,
      "area_ratio": 1.0162,
      "truth_area_m2": 934.85,
-     "found_area_m2": 950.01
+     "found_area_m2": 950.02,
+     "truth_omits_m2": 13.4,
+     "iou_with_named_rooms": 0.9829
     },
     "rooms": {
      "truth_enclosed": 65,
      "truth_rooms_most": 69,
-     "reported": 87,
+     "reported": 81,
      "matched": 65,
      "recall": 1.0,
-     "count_accuracy": 0.7231,
+     "count_accuracy": 0.8154,
      "mean_area_error": 0.0222,
      "median_area_error": 0.0027
     },
+    "regions": {
+     "truth": 65,
+     "voids": 0,
+     "reported": 81,
+     "matched": 65,
+     "supported": 79,
+     "recall": 1.0,
+     "precision": 0.9753,
+     "median_area_error": 0.00245,
+     "p95_area_error": 0.08792
+    },
     "walls": {
      "reported": 349,
-     "mean_position_error_m": 0.0647,
-     "position_error_outside_openings_m": 0.0136,
-     "within_0_1m": 0.8208,
-     "recall": 0.9605,
+     "mean_position_error_m": 0.0653,
+     "position_error_outside_openings_m": 0.0129,
+     "within_0_1m": 0.8174,
+     "recall": 0.997,
      "thickness_error_m": 0.0,
-     "length_error": 0.1028
+     "length_error": 0.0489
     },
     "scale": {
      "unit_expected": "metres",
@@ -5678,7 +6031,7 @@
      "max": 50.5
     },
     "opening_end_mm": {
-     "n": 405,
+     "n": 409,
      "median": 13.7,
      "p95": 57.5,
      "max": 218.79
@@ -5696,9 +6049,9 @@
      "max": 234.49
     },
     "room_edge_mm": {
-     "n": 7024,
+     "n": 5732,
      "median": 0.0,
-     "p95": 49.831,
+     "p95": 42.523,
      "max": 119.923
     },
     "extent_mm": {
@@ -5708,10 +6061,10 @@
      "max": 80.0
     },
     "outline_model_to_drawing_mm": {
-     "n": 25959,
+     "n": 25720,
      "median": 0.0,
-     "p95": 48.519,
-     "max": 1855.227
+     "p95": 31.79,
+     "max": 1852.571
     },
     "outline_drawing_to_model_mm": {
      "n": 26461,
@@ -5750,12 +6103,12 @@
      "max": 39.248
     },
     "room_area_overlap_with_wall_pct": {
-     "n": 87,
+     "n": 81,
      "median": 0.0,
-     "p95": 0.273,
+     "p95": 0.247,
      "max": 0.831
     },
-    "unsupported_share": 0.0494,
+    "unsupported_share": 0.0384,
     "openings_without_jamb": 1,
     "worst_walls": [
      [
@@ -5763,11 +6116,11 @@
       110.0
      ],
      [
-      "w116",
+      "w117",
       110.0
      ],
      [
-      "w115",
+      "w116",
       110.0
      ],
      [
@@ -5810,7 +6163,7 @@
    "dataset": "ResPlan",
    "native_cad": false,
    "tags": [],
-   "seconds": 0.173,
+   "seconds": 0.115,
    "status": "VALID",
    "confidence": 0.98,
    "metrics": {
@@ -5863,14 +6216,25 @@
      "mean_area_error": 0.1972,
      "median_area_error": 0.0644
     },
+    "regions": {
+     "truth": 5,
+     "voids": 0,
+     "reported": 11,
+     "matched": 5,
+     "supported": 10,
+     "recall": 1.0,
+     "precision": 0.9091,
+     "median_area_error": 1e-05,
+     "p95_area_error": 3e-05
+    },
     "walls": {
      "reported": 35,
      "mean_position_error_m": 0.1021,
      "position_error_outside_openings_m": 0.0007,
      "within_0_1m": 0.8338,
-     "recall": 0.9339,
+     "recall": 0.9997,
      "thickness_error_m": 0.0,
-     "length_error": 0.2061
+     "length_error": 0.3048
     },
     "scale": {
      "unit_expected": "metres",
@@ -5967,8 +6331,8 @@
     "room_area_overlap_with_wall_pct": {
      "n": 11,
      "median": 0.001,
-     "p95": 100.0,
-     "max": 100.0
+     "p95": 0.003,
+     "max": 0.003
     },
     "unsupported_share": 0.0009,
     "openings_without_jamb": 0,
@@ -6025,7 +6389,7 @@
    "dataset": "ResPlan",
    "native_cad": false,
    "tags": [],
-   "seconds": 0.126,
+   "seconds": 0.07,
    "status": "VALID",
    "confidence": 0.98,
    "metrics": {
@@ -6075,6 +6439,17 @@
      "count_accuracy": 0.6667,
      "mean_area_error": 0.1977,
      "median_area_error": 0.071
+    },
+    "regions": {
+     "truth": 7,
+     "voids": 0,
+     "reported": 12,
+     "matched": 7,
+     "supported": 12,
+     "recall": 1.0,
+     "precision": 1.0,
+     "median_area_error": 0.00131,
+     "p95_area_error": 0.01499
     },
     "walls": {
      "reported": 24,
@@ -6238,7 +6613,7 @@
    "dataset": "ResPlan",
    "native_cad": false,
    "tags": [],
-   "seconds": 0.104,
+   "seconds": 0.065,
    "status": "VALID",
    "confidence": 0.98,
    "metrics": {
@@ -6288,6 +6663,17 @@
      "count_accuracy": 1.0,
      "mean_area_error": 0.2446,
      "median_area_error": 0.1176
+    },
+    "regions": {
+     "truth": 3,
+     "voids": 0,
+     "reported": 6,
+     "matched": 3,
+     "supported": 6,
+     "recall": 1.0,
+     "precision": 1.0,
+     "median_area_error": 0.0054,
+     "p95_area_error": 0.00898
     },
     "walls": {
      "reported": 19,
@@ -6451,7 +6837,7 @@
    "dataset": "ResPlan",
    "native_cad": false,
    "tags": [],
-   "seconds": 0.207,
+   "seconds": 0.113,
    "status": "VALID",
    "confidence": 0.98,
    "metrics": {
@@ -6502,14 +6888,25 @@
      "mean_area_error": 0.2233,
      "median_area_error": 0.0683
     },
+    "regions": {
+     "truth": 9,
+     "voids": 0,
+     "reported": 11,
+     "matched": 9,
+     "supported": 11,
+     "recall": 1.0,
+     "precision": 1.0,
+     "median_area_error": 6e-05,
+     "p95_area_error": 0.03171
+    },
     "walls": {
      "reported": 35,
      "mean_position_error_m": 0.1187,
      "position_error_outside_openings_m": 0.0,
      "within_0_1m": 0.7948,
-     "recall": 0.8894,
+     "recall": 0.9999,
      "thickness_error_m": 0.0,
-     "length_error": 0.2982
+     "length_error": 0.4857
     },
     "scale": {
      "unit_expected": "centimetres",
@@ -6606,8 +7003,8 @@
     "room_area_overlap_with_wall_pct": {
      "n": 11,
      "median": 0.001,
-     "p95": 100.0,
-     "max": 100.0
+     "p95": 0.004,
+     "max": 0.004
     },
     "unsupported_share": 0.0006,
     "openings_without_jamb": 0,
@@ -6664,7 +7061,7 @@
    "dataset": "ResPlan",
    "native_cad": false,
    "tags": [],
-   "seconds": 0.138,
+   "seconds": 0.08,
    "status": "VALID",
    "confidence": 0.98,
    "metrics": {
@@ -6714,6 +7111,17 @@
      "count_accuracy": 0.6667,
      "mean_area_error": 0.2354,
      "median_area_error": 0.0654
+    },
+    "regions": {
+     "truth": 7,
+     "voids": 0,
+     "reported": 12,
+     "matched": 7,
+     "supported": 12,
+     "recall": 1.0,
+     "precision": 1.0,
+     "median_area_error": 3e-05,
+     "p95_area_error": 0.00947
     },
     "walls": {
      "reported": 24,
@@ -6877,7 +7285,7 @@
    "dataset": "ResPlan",
    "native_cad": false,
    "tags": [],
-   "seconds": 0.119,
+   "seconds": 0.079,
    "status": "VALID",
    "confidence": 0.98,
    "metrics": {
@@ -6928,6 +7336,17 @@
      "count_accuracy": 0.8571,
      "mean_area_error": 0.2563,
      "median_area_error": 0.078
+    },
+    "regions": {
+     "truth": 4,
+     "voids": 0,
+     "reported": 8,
+     "matched": 4,
+     "supported": 8,
+     "recall": 1.0,
+     "precision": 1.0,
+     "median_area_error": 0.00188,
+     "p95_area_error": 0.05411
     },
     "walls": {
      "reported": 22,
@@ -7091,7 +7510,7 @@
    "dataset": "ResPlan",
    "native_cad": false,
    "tags": [],
-   "seconds": 0.083,
+   "seconds": 0.053,
    "status": "VALID",
    "confidence": 0.98,
    "metrics": {
@@ -7139,6 +7558,17 @@
      "count_accuracy": 0.8333,
      "mean_area_error": 0.0569,
      "median_area_error": 0.0494
+    },
+    "regions": {
+     "truth": 5,
+     "voids": 0,
+     "reported": 5,
+     "matched": 5,
+     "supported": 5,
+     "recall": 1.0,
+     "precision": 1.0,
+     "median_area_error": 4e-05,
+     "p95_area_error": 0.04572
     },
     "walls": {
      "reported": 13,
@@ -7302,7 +7732,7 @@
    "dataset": "ResPlan",
    "native_cad": false,
    "tags": [],
-   "seconds": 0.117,
+   "seconds": 0.066,
    "status": "VALID",
    "confidence": 0.98,
    "metrics": {
@@ -7350,6 +7780,17 @@
      "count_accuracy": 1.0,
      "mean_area_error": 0.2748,
      "median_area_error": 0.0896
+    },
+    "regions": {
+     "truth": 4,
+     "voids": 0,
+     "reported": 6,
+     "matched": 4,
+     "supported": 6,
+     "recall": 1.0,
+     "precision": 1.0,
+     "median_area_error": 0.0,
+     "p95_area_error": 1e-05
     },
     "walls": {
      "reported": 20,
@@ -7513,7 +7954,7 @@
    "dataset": "ResPlan",
    "native_cad": false,
    "tags": [],
-   "seconds": 0.101,
+   "seconds": 0.061,
    "status": "VALID",
    "confidence": 0.98,
    "metrics": {
@@ -7561,6 +8002,17 @@
      "count_accuracy": 1.0,
      "mean_area_error": 0.2022,
      "median_area_error": 0.0727
+    },
+    "regions": {
+     "truth": 6,
+     "voids": 0,
+     "reported": 7,
+     "matched": 6,
+     "supported": 7,
+     "recall": 1.0,
+     "precision": 1.0,
+     "median_area_error": 1e-05,
+     "p95_area_error": 5e-05
     },
     "walls": {
      "reported": 18,
@@ -7724,7 +8176,7 @@
    "dataset": "ResPlan",
    "native_cad": false,
    "tags": [],
-   "seconds": 0.132,
+   "seconds": 0.082,
    "status": "VALID",
    "confidence": 0.98,
    "metrics": {
@@ -7763,7 +8215,9 @@
      "iou": 0.3855,
      "area_ratio": 2.5935,
      "truth_area_m2": 61.0,
-     "found_area_m2": 158.2
+     "found_area_m2": 158.2,
+     "truth_omits_m2": 56.39,
+     "iou_with_named_rooms": 0.7439
     },
     "rooms": {
      "truth_enclosed": 3,
@@ -7774,6 +8228,17 @@
      "count_accuracy": -0.6667,
      "mean_area_error": 0.06,
      "median_area_error": 0.0632
+    },
+    "regions": {
+     "truth": 3,
+     "voids": 0,
+     "reported": 8,
+     "matched": 3,
+     "supported": 6,
+     "recall": 1.0,
+     "precision": 0.75,
+     "median_area_error": 2e-05,
+     "p95_area_error": 0.00167
     },
     "walls": {
      "reported": 27,
@@ -7937,7 +8402,7 @@
    "dataset": "ResPlan",
    "native_cad": false,
    "tags": [],
-   "seconds": 0.103,
+   "seconds": 0.061,
    "status": "VALID",
    "confidence": 0.98,
    "metrics": {
@@ -7987,6 +8452,17 @@
      "count_accuracy": 1.0,
      "mean_area_error": 0.2185,
      "median_area_error": 0.0876
+    },
+    "regions": {
+     "truth": 4,
+     "voids": 0,
+     "reported": 8,
+     "matched": 4,
+     "supported": 8,
+     "recall": 1.0,
+     "precision": 1.0,
+     "median_area_error": 0.00184,
+     "p95_area_error": 0.00731
     },
     "walls": {
      "reported": 19,
@@ -8150,7 +8626,7 @@
    "dataset": "ResPlan",
    "native_cad": false,
    "tags": [],
-   "seconds": 0.084,
+   "seconds": 0.056,
    "status": "VALID",
    "confidence": 0.98,
    "metrics": {
@@ -8198,6 +8674,17 @@
      "count_accuracy": 1.0,
      "mean_area_error": 0.2948,
      "median_area_error": 0.285
+    },
+    "regions": {
+     "truth": 4,
+     "voids": 0,
+     "reported": 6,
+     "matched": 4,
+     "supported": 6,
+     "recall": 1.0,
+     "precision": 1.0,
+     "median_area_error": 0.00157,
+     "p95_area_error": 0.0081
     },
     "walls": {
      "reported": 18,
@@ -8361,7 +8848,7 @@
    "dataset": "ResPlan",
    "native_cad": false,
    "tags": [],
-   "seconds": 0.111,
+   "seconds": 0.068,
    "status": "VALID",
    "confidence": 0.98,
    "metrics": {
@@ -8411,6 +8898,17 @@
      "count_accuracy": 1.0,
      "mean_area_error": 0.2308,
      "median_area_error": 0.0811
+    },
+    "regions": {
+     "truth": 6,
+     "voids": 0,
+     "reported": 7,
+     "matched": 5,
+     "supported": 7,
+     "recall": 0.8333,
+     "precision": 1.0,
+     "median_area_error": 2e-05,
+     "p95_area_error": 0.00064
     },
     "walls": {
      "reported": 20,
@@ -8574,7 +9072,7 @@
    "dataset": "ResPlan",
    "native_cad": false,
    "tags": [],
-   "seconds": 0.143,
+   "seconds": 0.087,
    "status": "VALID",
    "confidence": 0.98,
    "metrics": {
@@ -8624,6 +9122,17 @@
      "count_accuracy": 1.0,
      "mean_area_error": 0.2847,
      "median_area_error": 0.0991
+    },
+    "regions": {
+     "truth": 6,
+     "voids": 0,
+     "reported": 9,
+     "matched": 6,
+     "supported": 9,
+     "recall": 1.0,
+     "precision": 1.0,
+     "median_area_error": 0.00718,
+     "p95_area_error": 0.03712
     },
     "walls": {
      "reported": 30,
@@ -8787,7 +9296,7 @@
    "dataset": "ResPlan",
    "native_cad": false,
    "tags": [],
-   "seconds": 0.128,
+   "seconds": 0.078,
    "status": "VALID",
    "confidence": 0.98,
    "metrics": {
@@ -8835,6 +9344,17 @@
      "count_accuracy": 1.0,
      "mean_area_error": 0.2904,
      "median_area_error": 0.3516
+    },
+    "regions": {
+     "truth": 4,
+     "voids": 0,
+     "reported": 6,
+     "matched": 4,
+     "supported": 6,
+     "recall": 1.0,
+     "precision": 1.0,
+     "median_area_error": 1e-05,
+     "p95_area_error": 0.00141
     },
     "walls": {
      "reported": 23,
@@ -8998,7 +9518,7 @@
    "dataset": "ResPlan",
    "native_cad": false,
    "tags": [],
-   "seconds": 0.152,
+   "seconds": 0.085,
    "status": "VALID",
    "confidence": 0.98,
    "metrics": {
@@ -9048,6 +9568,17 @@
      "count_accuracy": 1.0,
      "mean_area_error": 0.163,
      "median_area_error": 0.0606
+    },
+    "regions": {
+     "truth": 7,
+     "voids": 0,
+     "reported": 9,
+     "matched": 7,
+     "supported": 9,
+     "recall": 1.0,
+     "precision": 1.0,
+     "median_area_error": 2e-05,
+     "p95_area_error": 0.00112
     },
     "walls": {
      "reported": 25,
@@ -9211,7 +9742,7 @@
    "dataset": "ResPlan",
    "native_cad": false,
    "tags": [],
-   "seconds": 0.091,
+   "seconds": 0.061,
    "status": "VALID",
    "confidence": 0.98,
    "metrics": {
@@ -9261,6 +9792,17 @@
      "count_accuracy": 1.0,
      "mean_area_error": 0.2066,
      "median_area_error": 0.0622
+    },
+    "regions": {
+     "truth": 5,
+     "voids": 0,
+     "reported": 7,
+     "matched": 5,
+     "supported": 7,
+     "recall": 1.0,
+     "precision": 1.0,
+     "median_area_error": 1e-05,
+     "p95_area_error": 0.00586
     },
     "walls": {
      "reported": 13,
@@ -9424,7 +9966,7 @@
    "dataset": "ResPlan",
    "native_cad": false,
    "tags": [],
-   "seconds": 0.092,
+   "seconds": 0.052,
    "status": "VALID",
    "confidence": 0.98,
    "metrics": {
@@ -9474,6 +10016,17 @@
      "count_accuracy": 0.8571,
      "mean_area_error": 0.2374,
      "median_area_error": 0.0756
+    },
+    "regions": {
+     "truth": 5,
+     "voids": 0,
+     "reported": 8,
+     "matched": 5,
+     "supported": 8,
+     "recall": 1.0,
+     "precision": 1.0,
+     "median_area_error": 3e-05,
+     "p95_area_error": 0.01386
     },
     "walls": {
      "reported": 13,
@@ -9637,7 +10190,7 @@
    "dataset": "ResPlan",
    "native_cad": false,
    "tags": [],
-   "seconds": 0.132,
+   "seconds": 0.086,
    "status": "VALID",
    "confidence": 0.98,
    "metrics": {
@@ -9687,6 +10240,17 @@
      "count_accuracy": 0.875,
      "mean_area_error": 0.2371,
      "median_area_error": 0.0721
+    },
+    "regions": {
+     "truth": 4,
+     "voids": 0,
+     "reported": 9,
+     "matched": 4,
+     "supported": 9,
+     "recall": 1.0,
+     "precision": 1.0,
+     "median_area_error": 1e-05,
+     "p95_area_error": 0.00755
     },
     "walls": {
      "reported": 23,
@@ -9850,7 +10414,7 @@
    "dataset": "ResPlan",
    "native_cad": false,
    "tags": [],
-   "seconds": 0.174,
+   "seconds": 0.101,
    "status": "VALID_WITH_WARNINGS",
    "confidence": 0.98,
    "metrics": {
@@ -9886,10 +10450,10 @@
      }
     },
     "footprint": {
-     "iou": 0.9968,
-     "area_ratio": 0.9979,
+     "iou": 0.9979,
+     "area_ratio": 0.999,
      "truth_area_m2": 229.94,
-     "found_area_m2": 229.46
+     "found_area_m2": 229.7
     },
     "rooms": {
      "truth_enclosed": 8,
@@ -9900,6 +10464,17 @@
      "count_accuracy": 0.875,
      "mean_area_error": 0.2355,
      "median_area_error": 0.0955
+    },
+    "regions": {
+     "truth": 6,
+     "voids": 0,
+     "reported": 9,
+     "matched": 6,
+     "supported": 9,
+     "recall": 1.0,
+     "precision": 1.0,
+     "median_area_error": 0.00327,
+     "p95_area_error": 0.02665
     },
     "walls": {
      "reported": 32,
@@ -9914,7 +10489,7 @@
      "unit_expected": "centimetres",
      "unit_found": "centimetres",
      "unit_correct": true,
-     "linear_scale_error": 0.0011
+     "linear_scale_error": 0.0005
     },
     "structure": {
      "buildings_expected": 1,
@@ -10063,7 +10638,7 @@
    "dataset": "ResPlan",
    "native_cad": false,
    "tags": [],
-   "seconds": 0.121,
+   "seconds": 0.079,
    "status": "VALID",
    "confidence": 0.98,
    "metrics": {
@@ -10113,6 +10688,17 @@
      "count_accuracy": 0.8571,
      "mean_area_error": 0.2111,
      "median_area_error": 0.067
+    },
+    "regions": {
+     "truth": 6,
+     "voids": 0,
+     "reported": 8,
+     "matched": 6,
+     "supported": 7,
+     "recall": 1.0,
+     "precision": 0.875,
+     "median_area_error": 1e-05,
+     "p95_area_error": 0.00165
     },
     "walls": {
      "reported": 20,
@@ -10276,7 +10862,7 @@
    "dataset": "ResPlan",
    "native_cad": false,
    "tags": [],
-   "seconds": 0.128,
+   "seconds": 0.08,
    "status": "VALID_WITH_WARNINGS",
    "confidence": 0.98,
    "metrics": {
@@ -10327,6 +10913,17 @@
      "count_accuracy": 1.0,
      "mean_area_error": 0.209,
      "median_area_error": 0.0842
+    },
+    "regions": {
+     "truth": 5,
+     "voids": 0,
+     "reported": 7,
+     "matched": 5,
+     "supported": 7,
+     "recall": 1.0,
+     "precision": 1.0,
+     "median_area_error": 2e-05,
+     "p95_area_error": 0.0037
     },
     "walls": {
      "reported": 24,
@@ -10494,7 +11091,7 @@
     "composed",
     "site_plan"
    ],
-   "seconds": 0.395,
+   "seconds": 0.271,
    "status": "VALID",
    "confidence": 0.98,
    "metrics": {
@@ -10544,6 +11141,17 @@
      "count_accuracy": 0.913,
      "mean_area_error": 0.1106,
      "median_area_error": 0.0631
+    },
+    "regions": {
+     "truth": 17,
+     "voids": 0,
+     "reported": 21,
+     "matched": 17,
+     "supported": 21,
+     "recall": 1.0,
+     "precision": 1.0,
+     "median_area_error": 0.00015,
+     "p95_area_error": 0.00561
     },
     "walls": {
      "reported": 61,
@@ -10711,7 +11319,7 @@
     "composed",
     "site_plan"
    ],
-   "seconds": 0.437,
+   "seconds": 0.337,
    "status": "VALID",
    "confidence": 0.98,
    "metrics": {
@@ -10751,9 +11359,9 @@
     },
     "footprint": {
      "iou": 0.9995,
-     "area_ratio": 0.9995,
+     "area_ratio": 0.9996,
      "truth_area_m2": 401.35,
-     "found_area_m2": 401.14
+     "found_area_m2": 401.17
     },
     "rooms": {
      "truth_enclosed": 20,
@@ -10765,20 +11373,31 @@
      "mean_area_error": 0.184,
      "median_area_error": 0.0669
     },
+    "regions": {
+     "truth": 15,
+     "voids": 0,
+     "reported": 19,
+     "matched": 15,
+     "supported": 19,
+     "recall": 1.0,
+     "precision": 1.0,
+     "median_area_error": 0.00065,
+     "p95_area_error": 0.03143
+    },
     "walls": {
-     "reported": 56,
-     "mean_position_error_m": 0.0817,
+     "reported": 57,
+     "mean_position_error_m": 0.0803,
      "position_error_outside_openings_m": 0.0006,
-     "within_0_1m": 0.8474,
-     "recall": 0.9995,
+     "within_0_1m": 0.8501,
+     "recall": 0.9997,
      "thickness_error_m": 0.0,
-     "length_error": 0.2948
+     "length_error": 0.2987
     },
     "scale": {
      "unit_expected": "centimetres",
      "unit_found": "centimetres",
      "unit_correct": true,
-     "linear_scale_error": 0.0003
+     "linear_scale_error": 0.0002
     },
     "structure": {
      "buildings_expected": 3,
@@ -10789,10 +11408,10 @@
    },
    "exactness": {
     "wall_face_mm": {
-     "n": 6988,
+     "n": 6991,
      "median": 0.0,
      "p95": 0.0,
-     "max": 35.171
+     "max": 101.291
     },
     "wall_thickness_mm": {
      "n": 3311,
@@ -10825,10 +11444,10 @@
      "max": 260.422
     },
     "room_edge_mm": {
-     "n": 1734,
+     "n": 1731,
      "median": 0.018,
-     "p95": 15.663,
-     "max": 119.692
+     "p95": 13.937,
+     "max": 116.403
     },
     "extent_mm": {
      "n": 6,
@@ -10837,15 +11456,15 @@
      "max": 0.0
     },
     "outline_model_to_drawing_mm": {
-     "n": 7658,
+     "n": 7688,
      "median": 0.0,
-     "p95": 0.006,
+     "p95": 0.007,
      "max": 253.228
     },
     "outline_drawing_to_model_mm": {
      "n": 7609,
      "median": 0.0,
-     "p95": 0.009,
+     "p95": 0.008,
      "max": 233.387
     },
     "opening_truth_position_mm": {
@@ -10872,9 +11491,13 @@
      "p95": 0.002,
      "max": 0.002
     },
-    "unsupported_share": 0.0029,
+    "unsupported_share": 0.0024,
     "openings_without_jamb": 0,
     "worst_walls": [
+     [
+      "w57",
+      101.29
+     ],
      [
       "w26",
       35.17
@@ -10885,10 +11508,6 @@
      ],
      [
       "w44",
-      0.0
-     ],
-     [
-      "w21",
       0.0
      ],
      [
@@ -10931,7 +11550,7 @@
     "composed",
     "site_plan"
    ],
-   "seconds": 0.231,
+   "seconds": 0.148,
    "status": "VALID_WITH_WARNINGS",
    "confidence": 0.98,
    "metrics": {
@@ -10981,6 +11600,17 @@
      "count_accuracy": 1.0,
      "mean_area_error": 0.2004,
      "median_area_error": 0.0759
+    },
+    "regions": {
+     "truth": 10,
+     "voids": 0,
+     "reported": 15,
+     "matched": 10,
+     "supported": 15,
+     "recall": 1.0,
+     "precision": 1.0,
+     "median_area_error": 0.00343,
+     "p95_area_error": 0.00909
     },
     "walls": {
      "reported": 36,
@@ -11148,7 +11778,7 @@
     "composed",
     "site_plan"
    ],
-   "seconds": 0.487,
+   "seconds": 0.284,
    "status": "VALID_WITH_WARNINGS",
    "confidence": 0.98,
    "metrics": {
@@ -11187,7 +11817,7 @@
      "iou": 0.9988,
      "area_ratio": 0.9988,
      "truth_area_m2": 451.27,
-     "found_area_m2": 450.71
+     "found_area_m2": 450.72
     },
     "rooms": {
      "truth_enclosed": 22,
@@ -11199,14 +11829,25 @@
      "mean_area_error": 0.1325,
      "median_area_error": 0.0654
     },
+    "regions": {
+     "truth": 17,
+     "voids": 0,
+     "reported": 22,
+     "matched": 17,
+     "supported": 22,
+     "recall": 1.0,
+     "precision": 1.0,
+     "median_area_error": 0.00018,
+     "p95_area_error": 0.07422
+    },
     "walls": {
      "reported": 67,
-     "mean_position_error_m": 0.052,
-     "position_error_outside_openings_m": 0.0004,
-     "within_0_1m": 0.8738,
-     "recall": 0.9929,
+     "mean_position_error_m": 0.0533,
+     "position_error_outside_openings_m": 0.0018,
+     "within_0_1m": 0.8684,
+     "recall": 0.9928,
      "thickness_error_m": 0.0,
-     "length_error": 0.0937
+     "length_error": 0.0989
     },
     "scale": {
      "unit_expected": "centimetres",
@@ -11365,7 +12006,7 @@
     "composed",
     "site_plan"
    ],
-   "seconds": 0.383,
+   "seconds": 0.216,
    "status": "VALID",
    "confidence": 0.98,
    "metrics": {
@@ -11414,17 +12055,28 @@
      "matched": 16,
      "recall": 0.8889,
      "count_accuracy": 0.8333,
-     "mean_area_error": 0.194,
+     "mean_area_error": 0.1936,
      "median_area_error": 0.0611
     },
+    "regions": {
+     "truth": 13,
+     "voids": 0,
+     "reported": 21,
+     "matched": 13,
+     "supported": 21,
+     "recall": 1.0,
+     "precision": 1.0,
+     "median_area_error": 3e-05,
+     "p95_area_error": 0.03328
+    },
     "walls": {
-     "reported": 61,
-     "mean_position_error_m": 0.0502,
+     "reported": 60,
+     "mean_position_error_m": 0.0511,
      "position_error_outside_openings_m": 0.0007,
-     "within_0_1m": 0.8733,
-     "recall": 0.9999,
+     "within_0_1m": 0.8712,
+     "recall": 0.9994,
      "thickness_error_m": 0.0,
-     "length_error": 0.2837
+     "length_error": 0.2821
     },
     "scale": {
      "unit_expected": "millimetres",
@@ -11441,19 +12093,19 @@
    },
    "exactness": {
     "wall_face_mm": {
-     "n": 6162,
+     "n": 6155,
      "median": 0.0,
      "p95": 0.0,
      "max": 90.851
     },
     "wall_thickness_mm": {
-     "n": 2921,
+     "n": 2920,
      "median": 0.0,
      "p95": 0.0,
      "max": 90.851
     },
     "wall_centreline_mm": {
-     "n": 2921,
+     "n": 2920,
      "median": 0.0,
      "p95": 0.0,
      "max": 45.425
@@ -11477,10 +12129,10 @@
      "max": 113.575
     },
     "room_edge_mm": {
-     "n": 1542,
+     "n": 1544,
      "median": 0.019,
-     "p95": 12.072,
-     "max": 117.809
+     "p95": 24.006,
+     "max": 119.431
     },
     "extent_mm": {
      "n": 6,
@@ -11489,16 +12141,16 @@
      "max": 0.0
     },
     "outline_model_to_drawing_mm": {
-     "n": 6743,
+     "n": 6733,
      "median": 0.0,
      "p95": 0.013,
-     "max": 231.858
+     "max": 235.043
     },
     "outline_drawing_to_model_mm": {
      "n": 6589,
      "median": 0.0,
-     "p95": 0.008,
-     "max": 198.934
+     "p95": 0.009,
+     "max": 232.862
     },
     "opening_truth_position_mm": {
      "n": 33,
@@ -11521,18 +12173,18 @@
     "room_area_overlap_with_wall_pct": {
      "n": 21,
      "median": 0.001,
-     "p95": 0.002,
-     "max": 0.003
+     "p95": 0.003,
+     "max": 0.594
     },
-    "unsupported_share": 0.0036,
+    "unsupported_share": 0.0028,
     "openings_without_jamb": 1,
     "worst_walls": [
      [
-      "w46",
+      "w47",
       90.85
      ],
      [
-      "w46",
+      "w47",
       59.31
      ],
      [
@@ -11579,7 +12231,7 @@
    "dataset": "generated",
    "native_cad": false,
    "tags": [],
-   "seconds": 0.058,
+   "seconds": 0.033,
    "status": "VALID",
    "confidence": 0.98,
    "metrics": {
@@ -11614,6 +12266,7 @@
     },
     "footprint": null,
     "rooms": null,
+    "regions": null,
     "walls": {
      "reported": 6,
      "mean_position_error_m": 0.0,
@@ -11757,7 +12410,7 @@
    "dataset": "generated",
    "native_cad": false,
    "tags": [],
-   "seconds": 0.061,
+   "seconds": 0.037,
    "status": "VALID",
    "confidence": 0.98,
    "metrics": {
@@ -11792,6 +12445,7 @@
     },
     "footprint": null,
     "rooms": null,
+    "regions": null,
     "walls": {
      "reported": 8,
      "mean_position_error_m": 0.0,
@@ -11935,7 +12589,7 @@
    "dataset": "generated",
    "native_cad": false,
    "tags": [],
-   "seconds": 0.089,
+   "seconds": 0.049,
    "status": "VALID",
    "confidence": 0.98,
    "metrics": {
@@ -11970,6 +12624,7 @@
     },
     "footprint": null,
     "rooms": null,
+    "regions": null,
     "walls": {
      "reported": 10,
      "mean_position_error_m": 0.0,
@@ -12113,7 +12768,7 @@
    "dataset": "generated",
    "native_cad": false,
    "tags": [],
-   "seconds": 0.089,
+   "seconds": 0.038,
    "status": "VALID",
    "confidence": 0.75,
    "metrics": {
@@ -12148,6 +12803,7 @@
     },
     "footprint": null,
     "rooms": null,
+    "regions": null,
     "walls": {
      "reported": 6,
      "mean_position_error_m": 0.0,
@@ -12291,7 +12947,7 @@
    "dataset": "generated",
    "native_cad": false,
    "tags": [],
-   "seconds": 0.088,
+   "seconds": 0.046,
    "status": "VALID",
    "confidence": 0.98,
    "metrics": {
@@ -12326,6 +12982,7 @@
     },
     "footprint": null,
     "rooms": null,
+    "regions": null,
     "walls": {
      "reported": 14,
      "mean_position_error_m": 0.0,
@@ -12469,7 +13126,7 @@
    "dataset": "generated",
    "native_cad": false,
    "tags": [],
-   "seconds": 0.069,
+   "seconds": 0.038,
    "status": "VALID",
    "confidence": 0.98,
    "metrics": {
@@ -12504,6 +13161,7 @@
     },
     "footprint": null,
     "rooms": null,
+    "regions": null,
     "walls": {
      "reported": 6,
      "mean_position_error_m": 0.0,
@@ -12647,7 +13305,7 @@
    "dataset": "generated",
    "native_cad": false,
    "tags": [],
-   "seconds": 0.061,
+   "seconds": 0.036,
    "status": "VALID",
    "confidence": 0.98,
    "metrics": {
@@ -12682,6 +13340,7 @@
     },
     "footprint": null,
     "rooms": null,
+    "regions": null,
     "walls": {
      "reported": 6,
      "mean_position_error_m": 0.0,
@@ -12825,7 +13484,7 @@
    "dataset": "generated",
    "native_cad": false,
    "tags": [],
-   "seconds": 0.042,
+   "seconds": 0.025,
    "status": "VALID",
    "confidence": 0.98,
    "metrics": {
@@ -12860,6 +13519,7 @@
     },
     "footprint": null,
     "rooms": null,
+    "regions": null,
     "walls": null,
     "scale": {
      "unit_expected": "metres",
@@ -12983,7 +13643,7 @@
    "dataset": "generated",
    "native_cad": false,
    "tags": [],
-   "seconds": 0.059,
+   "seconds": 0.034,
    "status": "VALID",
    "confidence": 0.98,
    "metrics": {
@@ -13018,6 +13678,7 @@
     },
     "footprint": null,
     "rooms": null,
+    "regions": null,
     "walls": {
      "reported": 6,
      "mean_position_error_m": 0.0,
@@ -13161,7 +13822,7 @@
    "dataset": "generated",
    "native_cad": false,
    "tags": [],
-   "seconds": 0.094,
+   "seconds": 0.031,
    "status": "VALID",
    "confidence": 0.98,
    "metrics": {
@@ -13196,6 +13857,7 @@
     },
     "footprint": null,
     "rooms": null,
+    "regions": null,
     "walls": {
      "reported": 6,
      "mean_position_error_m": 0.0,
@@ -13339,7 +14001,7 @@
    "dataset": "generated",
    "native_cad": false,
    "tags": [],
-   "seconds": 0.058,
+   "seconds": 0.032,
    "status": "VALID",
    "confidence": 0.98,
    "metrics": {
@@ -13374,6 +14036,7 @@
     },
     "footprint": null,
     "rooms": null,
+    "regions": null,
     "walls": {
      "reported": 6,
      "mean_position_error_m": 0.0,
@@ -13517,7 +14180,7 @@
    "dataset": "generated",
    "native_cad": false,
    "tags": [],
-   "seconds": 0.06,
+   "seconds": 0.033,
    "status": "VALID_WITH_WARNINGS",
    "confidence": 0.98,
    "metrics": {
@@ -13552,6 +14215,7 @@
     },
     "footprint": null,
     "rooms": null,
+    "regions": null,
     "walls": {
      "reported": 6,
      "mean_position_error_m": 0.0,
@@ -13695,7 +14359,7 @@
    "dataset": "generated",
    "native_cad": false,
    "tags": [],
-   "seconds": 0.033,
+   "seconds": 0.02,
    "status": "VALID_WITH_WARNINGS",
    "confidence": 0.98,
    "metrics": {
@@ -13728,6 +14392,7 @@
     },
     "footprint": null,
     "rooms": null,
+    "regions": null,
     "walls": null,
     "scale": {
      "unit_expected": "metres",
@@ -13783,7 +14448,7 @@
    "dataset": "generated",
    "native_cad": false,
    "tags": [],
-   "seconds": 0.062,
+   "seconds": 0.036,
    "status": "VALID",
    "confidence": 0.98,
    "metrics": {
@@ -13818,6 +14483,7 @@
     },
     "footprint": null,
     "rooms": null,
+    "regions": null,
     "walls": {
      "reported": 6,
      "mean_position_error_m": 0.0,
@@ -13961,7 +14627,7 @@
    "dataset": "generated",
    "native_cad": false,
    "tags": [],
-   "seconds": 0.078,
+   "seconds": 0.043,
    "status": "VALID",
    "confidence": 0.98,
    "metrics": {
@@ -13996,6 +14662,7 @@
     },
     "footprint": null,
     "rooms": null,
+    "regions": null,
     "walls": {
      "reported": 10,
      "mean_position_error_m": 0.0,
@@ -14139,7 +14806,7 @@
    "dataset": "generated",
    "native_cad": false,
    "tags": [],
-   "seconds": 0.108,
+   "seconds": 0.062,
    "status": "VALID",
    "confidence": 0.98,
    "metrics": {
@@ -14174,6 +14841,7 @@
     },
     "footprint": null,
     "rooms": null,
+    "regions": null,
     "walls": {
      "reported": 17,
      "mean_position_error_m": 0.0,
@@ -14317,7 +14985,7 @@
    "dataset": "generated",
    "native_cad": false,
    "tags": [],
-   "seconds": 0.091,
+   "seconds": 0.043,
    "status": "VALID",
    "confidence": 0.98,
    "metrics": {
@@ -14352,6 +15020,7 @@
     },
     "footprint": null,
     "rooms": null,
+    "regions": null,
     "walls": {
      "reported": 8,
      "mean_position_error_m": 0.0,
@@ -14495,7 +15164,7 @@
    "dataset": "generated",
    "native_cad": false,
    "tags": [],
-   "seconds": 0.079,
+   "seconds": 0.045,
    "status": "VALID",
    "confidence": 0.98,
    "metrics": {
@@ -14530,6 +15199,7 @@
     },
     "footprint": null,
     "rooms": null,
+    "regions": null,
     "walls": {
      "reported": 10,
      "mean_position_error_m": 0.0,
@@ -14673,7 +15343,7 @@
    "dataset": "generated",
    "native_cad": false,
    "tags": [],
-   "seconds": 0.12,
+   "seconds": 0.073,
    "status": "VALID_WITH_WARNINGS",
    "confidence": 0.98,
    "metrics": {
@@ -14708,6 +15378,7 @@
     },
     "footprint": null,
     "rooms": null,
+    "regions": null,
     "walls": {
      "reported": 12,
      "mean_position_error_m": 0.0,
@@ -14851,7 +15522,7 @@
    "dataset": "generated",
    "native_cad": false,
    "tags": [],
-   "seconds": 0.188,
+   "seconds": 0.109,
    "status": "VALID_WITH_WARNINGS",
    "confidence": 0.98,
    "metrics": {
@@ -14886,6 +15557,7 @@
     },
     "footprint": null,
     "rooms": null,
+    "regions": null,
     "walls": {
      "reported": 18,
      "mean_position_error_m": 0.0,
@@ -14939,7 +15611,7 @@
      "max": 0.0
     },
     "room_edge_mm": {
-     "n": 1477,
+     "n": 1478,
      "median": 0.0,
      "p95": 0.0,
      "max": 116.238
@@ -15029,7 +15701,7 @@
    "dataset": "generated",
    "native_cad": false,
    "tags": [],
-   "seconds": 0.146,
+   "seconds": 0.061,
    "status": "AMBIGUOUS",
    "confidence": 0.588,
    "metrics": {
@@ -15064,6 +15736,7 @@
     },
     "footprint": null,
     "rooms": null,
+    "regions": null,
     "walls": {
      "reported": 12,
      "mean_position_error_m": 0.0,
@@ -15120,7 +15793,7 @@
      "n": 1006,
      "median": 0.0,
      "p95": 0.0,
-     "max": 116.238
+     "max": 111.082
     },
     "extent_mm": {
      "n": 4,
@@ -15207,7 +15880,7 @@
    "dataset": "generated",
    "native_cad": false,
    "tags": [],
-   "seconds": 0.06,
+   "seconds": 0.039,
    "status": "VALID",
    "confidence": 0.98,
    "metrics": {
@@ -15242,6 +15915,7 @@
     },
     "footprint": null,
     "rooms": null,
+    "regions": null,
     "walls": {
      "reported": 6,
      "mean_position_error_m": 0.0,
@@ -15385,7 +16059,7 @@
    "dataset": "generated",
    "native_cad": false,
    "tags": [],
-   "seconds": 0.107,
+   "seconds": 0.058,
    "status": "VALID",
    "confidence": 0.98,
    "metrics": {
@@ -15420,6 +16094,7 @@
     },
     "footprint": null,
     "rooms": null,
+    "regions": null,
     "walls": {
      "reported": 12,
      "mean_position_error_m": 0.0,
@@ -15563,7 +16238,7 @@
    "dataset": "generated",
    "native_cad": false,
    "tags": [],
-   "seconds": 0.12,
+   "seconds": 0.067,
    "status": "VALID_WITH_WARNINGS",
    "confidence": 0.98,
    "metrics": {
@@ -15598,6 +16273,7 @@
     },
     "footprint": null,
     "rooms": null,
+    "regions": null,
     "walls": {
      "reported": 12,
      "mean_position_error_m": 0.0,
@@ -15741,7 +16417,7 @@
    "dataset": "generated",
    "native_cad": false,
    "tags": [],
-   "seconds": 0.121,
+   "seconds": 0.073,
    "status": "VALID_WITH_WARNINGS",
    "confidence": 0.98,
    "metrics": {
@@ -15776,6 +16452,7 @@
     },
     "footprint": null,
     "rooms": null,
+    "regions": null,
     "walls": {
      "reported": 12,
      "mean_position_error_m": 0.0,
@@ -15919,7 +16596,7 @@
    "dataset": "generated",
    "native_cad": false,
    "tags": [],
-   "seconds": 0.14,
+   "seconds": 0.065,
    "status": "AMBIGUOUS",
    "confidence": 0.588,
    "metrics": {
@@ -15954,6 +16631,7 @@
     },
     "footprint": null,
     "rooms": null,
+    "regions": null,
     "walls": {
      "reported": 12,
      "mean_position_error_m": 0.0,
@@ -16097,7 +16775,7 @@
    "dataset": "generated",
    "native_cad": false,
    "tags": [],
-   "seconds": 0.072,
+   "seconds": 0.038,
    "status": "VALID",
    "confidence": 0.98,
    "metrics": {
@@ -16132,6 +16810,7 @@
     },
     "footprint": null,
     "rooms": null,
+    "regions": null,
     "walls": {
      "reported": 6,
      "mean_position_error_m": 0.0,
@@ -16275,7 +16954,7 @@
    "dataset": "generated",
    "native_cad": false,
    "tags": [],
-   "seconds": 0.064,
+   "seconds": 0.037,
    "status": "VALID",
    "confidence": 0.98,
    "metrics": {
@@ -16310,6 +16989,7 @@
     },
     "footprint": null,
     "rooms": null,
+    "regions": null,
     "walls": {
      "reported": 6,
      "mean_position_error_m": 0.0,
@@ -16453,7 +17133,7 @@
    "dataset": "generated",
    "native_cad": false,
    "tags": [],
-   "seconds": 0.1,
+   "seconds": 0.043,
    "status": "VALID",
    "confidence": 0.98,
    "metrics": {
@@ -16488,6 +17168,7 @@
     },
     "footprint": null,
     "rooms": null,
+    "regions": null,
     "walls": {
      "reported": 6,
      "mean_position_error_m": 0.0,
@@ -16631,7 +17312,7 @@
    "dataset": "generated",
    "native_cad": false,
    "tags": [],
-   "seconds": 0.033,
+   "seconds": 0.023,
    "status": "VALID",
    "confidence": 0.98,
    "metrics": {
@@ -16664,6 +17345,7 @@
     },
     "footprint": null,
     "rooms": null,
+    "regions": null,
     "walls": {
      "reported": 5,
      "mean_position_error_m": 0.0,

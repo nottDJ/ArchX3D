@@ -13,6 +13,32 @@ a downgrade to the installer.
 
 ## Added
 
+### Any house, any drafter, any number of floors (December 2026)
+
+- **Typical floors.** A plan titled `TYPICAL FLOOR PLAN (1ST TO 9TH FLOOR)`, or
+  odd and even floors, is built as every storey it stands for. The storeys share
+  their meshes, so a 20-storey tower is a 3 MB model. Basements, stilts, podiums,
+  mezzanines and penthouses stack in order; written levels set the heights.
+- **One drawing per floor.** Several files make one building, in the wizard, the
+  API and on the command line: `python main.py ground.dxf first.dxf second.dxf`.
+- **Drawings in any style.** Layer names in 16 languages, or none that mean
+  anything; walls as multilines, wide polylines, hatches or layers of lines;
+  floors on separate layout tabs; damaged files and wrong encodings.
+- **Room names from anywhere**: Indian and British usage (`MBR`, `SITOUT`, a
+  `HALL` that is the living room) and the major drafting languages, so those rooms
+  are furnished.
+- **Curved walls, glass walls and shopfronts, courtyards** open to the sky, lift
+  shafts and ducts kept apart from the rooms, balconies behind drawn railings.
+- **A finished shell**: roof with upstand, slab edges, plinth, sills, skirting,
+  casings, thresholds, guards on balconies and stairs, and the ground.
+- **Tall buildings in the app**: one floor at a time, "Only this", "Up to this"
+  and "Stand on this floor"; an edit to a repeated floor reaches its copies.
+
+Known limits: free-standing columns are reported and not built, so a building on
+stilts has nothing under it; curved walls are up to 13 mm out where their chords
+meet; a drawing in single lines with everything on layer 0 is guessed at, and
+says so (`WALLS_GUESSED`).
+
 ### Whole buildings: moving doors, stacked floors, stairs (December 2026)
 
 - **Doors and windows open.** Each leaf is its own part, hinged where the
@@ -26,6 +52,16 @@ a downgrade to the installer.
 - `tools/verify_build.py` measures an exported model against the drawing.
 
 ## Fixed
+
+### Buildings that came out wrong or were refused (December 2026)
+
+- **The wall round the plot** closed the yard into a room with a roof, or got the
+  drawing refused. It is left out and reported.
+- **An elevation or section on the wall layer** beside the plan no longer refuses it.
+- **A sheet border on layer 0** no longer joins two floors into one.
+- **Glass drawn round a corner in one line** lost the room behind it.
+- **Arcs drawn clockwise in a polyline** ran backwards.
+- `GARDEN` was a living room, because it contains `DEN`.
 
 ### Accuracy of the model (December 2026)
 
