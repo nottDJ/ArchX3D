@@ -73,6 +73,7 @@ from dataclasses import dataclass, field
 from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 
 from . import classify as C
+from . import curves as CV
 from .ir import Wall
 from .read import CadDrawing, Prim
 
@@ -95,6 +96,21 @@ FACE_JOIN_GAP = 1.25
 
 #: A wall is at least this thick and at most this thick, in metres.
 THICKNESS_BAND = (0.055, 0.62)
+
+#: Thicknesses outside :data:`THICKNESS_BAND` that a wall can still have, in
+#: metres: a glass or cubicle partition, a stone or party wall. Two lines that
+#: far apart are not a wall by themselves - 40 mm is a door leaf, 800 mm is a
+#: passage - so they are one only where the drawing closes the outline round
+#: them (:func:`_outline_pairs`).
+THIN_BAND = (0.02, THICKNESS_BAND[0])
+THICK_BAND = (THICKNESS_BAND[1], 1.25)
+
+#: Inside a wall drawn with more than two lines, a strip up to this wide is a
+#: cavity or insulation, in metres. More is a space with a wall on each side.
+CAVITY_MAX = 0.16
+
+#: A line inside a wall runs along at least this share of it.
+LAYER_COVER = 0.6
 
 #: Shorter than this and it is a jamb, a wall end cap or a hatch tick, in
 #: metres — not a wall.
@@ -511,6 +527,8 @@ class _Candidate:
     #: degree off ``a``, and its own distances along the line then differ.
     t0: float
     t1: float
+    #: Faces drawn inside this wall's thickness: its layers.
+    inner: Tuple[Face, ...] = ()
 
     @property
     def aligned(self) -> bool:
@@ -524,7 +542,8 @@ class _Candidate:
         return t if self.aligned else self.a.param(self.b.point(t))[0]
 
 
-def _thickness_plausibility(t: float, modal: Sequence[float]) -> float:
+def _thickness_plausibility(t: float, modal: Sequence[float],
+                            band: Tuple[float, float] = THICKNESS_BAND) -> float:
     """How wall-like a measured separation is, in [0, 1].
 
     Being near a thickness the *drawing itself* uses repeatedly is the strong
@@ -532,7 +551,7 @@ def _thickness_plausibility(t: float, modal: Sequence[float]) -> float:
     allowed to reject a measurement inside the band, because unusual walls
     exist and the drawing is the authority on its own construction.
     """
-    lo, hi = THICKNESS_BAND
+    lo, hi = band
     if not (lo <= t <= hi):
         return 0.0
     best = 0.55
@@ -565,35 +584,193 @@ def _drawn_opposite(c: _Candidate) -> bool:
     return False
 
 
+def _layers_between(between: Sequence[Face], fa: Face, fb: Face,
+                    s: float, e: float, outline: "_Outline"
+                    ) -> Optional[Tuple[Face, ...]]:
+    """The lines inside a wall drawn with more than two, or ``None``.
+
+    A cavity wall is four lines, a plastered one four, brick with insulation
+    and a lining five. Read two at a time they are several thin walls side by
+    side with slots between them, and which two are read is chance. They are
+    one wall, face to face, when nothing between could be a space: once the
+    coats of finish are taken off the outside, every strip but the first and
+    the last is no wider than a cavity.
+
+    That alone would also describe a wall with a slot beside it. So each strip
+    has to be closed as well: at the jambs and the corners of a wall drawn in
+    layers something is drawn across them, while a slot is open to the room.
+    """
+    if e - s < fb.offset - fa.offset:
+        return None
+    inner = []
+    for f in between:
+        cover = sum(max(0.0, min(b, e) - max(a, s)) for a, b in f.runs)
+        if cover >= LAYER_COVER * (e - s):
+            inner.append(f)
+        elif cover > 0.1 * (e - s):
+            return None         # something stands in there for part of the way
+    if not inner:
+        return None
+    at = [fa.offset] + [f.offset for f in inner] + [fb.offset]
+    strips = [b - a for a, b in zip(at, at[1:])]
+    while len(strips) > 1 and strips[0] < THICKNESS_BAND[0]:
+        strips.pop(0)
+    while len(strips) > 1 and strips[-1] < THICKNESS_BAND[0]:
+        strips.pop()
+    # Two strips and no finish are as likely a wall and the riser behind it.
+    if len(strips) == 2 or any(w > CAVITY_MAX for w in strips[1:-1]):
+        return None
+    lines = [fa] + inner + [fb]
+    total = fb.offset - fa.offset
+    if not all(outline.closes(a, b, b.offset - a.offset, s, e, total, share=0.8)
+               for a, b in zip(lines, lines[1:])):
+        return None
+    return tuple(inner)
+
+
+class _Outline:
+    """What the wall line work closes off, worked out when first asked."""
+
+    def __init__(self, prims: Sequence[Prim], names: Sequence[XY] = ()):
+        self.prims, self.names = prims, names
+        self._cells: Optional[list] = None
+        self._tree = None
+        self._named: set = set()
+
+    def _build(self) -> None:
+        from shapely import polygonize as polygonize_all, union_all
+        from shapely.geometry import LineString, Point
+        from shapely.strtree import STRtree
+        self._cells = []
+        lines = [LineString(seg) for p in self.prims for seg in p.segments
+                 if math.dist(*seg) > 1e-6]
+        if not lines:
+            return
+        noded = union_all(lines, grid_size=1e-4)
+        self._cells = [c for c in polygonize_all(
+            list(getattr(noded, "geoms", [noded]))).geoms if c.area > 1e-4]
+        if self._cells:
+            self._tree = STRtree(self._cells)
+            for p in (Point(*n) for n in self.names):
+                self._named |= {int(k) for k in self._tree.query(p)
+                                if self._cells[int(k)].contains(p)}
+
+    def closed(self, fa: Face, fb: Face, t: float, s: float, e: float,
+               broadest: float) -> Tuple[List[Tuple[float, float]], List[Tuple[float, float]]]:
+        """``(closed, open)``: which stretches of the strip between two faces
+        lie inside cells no broader, on average, than ``broadest``, with no name
+        written in them, and which do not.
+
+        Only where both faces are really drawn. A face runs on across openings,
+        where the strip is neither.
+        """
+        from shapely.geometry import LineString
+        if self._cells is None:
+            self._build()
+        if self._tree is None:
+            return [], []
+        inside: List[Tuple[float, float]] = []
+        drawn: List[Tuple[float, float]] = []
+        n, d = fa.normal, fa.direction
+        for a0, a1, _pid, _l in fa.rows:
+            if a1 <= s or a0 >= e:
+                continue
+            for b0, b1, _pid2, _l2 in fb.rows:
+                lo, hi = max(a0, b0, s), min(a1, b1, e)
+                if hi - lo < 0.02:
+                    continue
+                drawn.append((lo, hi))
+                mid = LineString([_shift(fa.point(lo), n, t / 2.0),
+                                  _shift(fa.point(hi), n, t / 2.0)])
+                # A wall that tees in closes the strip off into more than one.
+                for k in self._tree.query(mid):
+                    k, c = int(k), self._cells[int(k)]
+                    if k in self._named or 2.0 * c.area / c.length > 1.05 * broadest:
+                        continue
+                    cut = c.intersection(mid)
+                    for g in getattr(cut, "geoms", [cut]):
+                        if g.geom_type == "LineString" and g.length > 1e-6:
+                            at = [p[0] * d[0] + p[1] * d[1] for p in g.coords]
+                            inside.append((min(at), max(at)))
+        inside = _merge_intervals(inside, 0.03)
+        outside = _merge_intervals(drawn, 1e-6)
+        for lo, hi in inside:
+            outside = _subtract(outside, lo, hi)
+        return inside, [r for r in outside if r[1] - r[0] > 0.05]
+
+    def closes(self, fa: Face, fb: Face, t: float, s: float, e: float,
+               broadest: float, share: float) -> bool:
+        """Is at least ``share`` of the strip closed?"""
+        inside, outside = self.closed(fa, fb, t, s, e, broadest)
+        got = sum(b - a for a, b in inside)
+        return got > 0.0 and got >= share * (got + sum(b - a for a, b in outside))
+
+    def closed_span(self, fa: Face, fb: Face, t: float, s: float, e: float,
+                    broadest: float, least: float) -> Optional[Tuple[float, float]]:
+        """The longest run of the strip that is closed wherever it is drawn, if
+        at least ``least`` metres of it are."""
+        inside, outside = self.closed(fa, fb, t, s, e, broadest)
+        runs: List[List[Tuple[float, float]]] = []
+        for r in inside:
+            if runs and not any(runs[-1][-1][1] - 1e-6 <= o[0] and o[1] <= r[0] + 1e-6
+                                for o in outside):
+                runs[-1].append(r)
+            else:
+                runs.append([r])
+        if not runs:
+            return None
+        best = max(runs, key=lambda run: sum(b - a for a, b in run))
+        return (best[0][0], best[-1][1]) \
+            if sum(b - a for a, b in best) >= least else None
+
+
 def pair_faces(faces: Sequence[Face], *, modal: Sequence[float] = (),
                min_length: float = MIN_WALL_LENGTH,
+               band: Tuple[float, float] = THICKNESS_BAND, accept=None,
+               outline: Optional[_Outline] = None,
                ) -> Tuple[List[_Candidate], Dict[str, List[Tuple[float, float]]]]:
     """Match opposing faces into wall spans, best first.
 
     Returns the accepted pairings and the line work each face has left over.
     The leftovers matter as much as the matches: they are what the single-line
     fallback and the diagnostics work from.
+
+    ``band`` is how far apart two faces may be, and ``accept(a, b, thickness,
+    t0, t1)``, given, says what part of each pair is a wall, or ``None``.
+    ``outline`` is what the line work closes off; without it no wall is read as
+    drawn in layers.
     """
     frames: Dict[float, List[Face]] = {}
     for f in faces:
         frames.setdefault(f.angle, []).append(f)
 
-    lo, hi = THICKNESS_BAND
+    lo, hi = band
     cands: List[_Candidate] = []
 
-    def consider(fa: Face, fb: Face, t: float, s: float, e: float) -> None:
+    def consider(fa: Face, fb: Face, t: float, s: float, e: float,
+                 between: Sequence[Face] = ()) -> None:
         if e - s < min_length:
             return
-        plaus = _thickness_plausibility(t, modal)
-        if plaus > 0.0:
-            cands.append(_Candidate(score=(e - s) * plaus, thickness=t,
-                                    a=fa, b=fb, t0=s, t1=e))
+        plaus = _thickness_plausibility(t, modal, band)
+        if plaus <= 0.0:
+            return
+        if accept is not None:
+            span = accept(fa, fb, t, s, e)
+            if span is None or span[1] - span[0] < min_length:
+                return
+            s, e = span
+        inner = _layers_between(between, fa, fb, s, e, outline) \
+            if between and outline is not None else None
+        # A wall in layers outranks any two of its own lines.
+        cands.append(_Candidate(score=(e - s) * (2.0 + t if inner else plaus), thickness=t,
+                                a=fa, b=fb, t0=s, t1=e, inner=inner or ()))
 
     for group in frames.values():
         # One direction: offsets from the origin are directly comparable.
         group.sort(key=lambda f: f.offset)
         for i, fa in enumerate(group):
-            for fb in group[i + 1:]:
+            for j in range(i + 1, len(group)):
+                fb = group[j]
                 t = fb.offset - fa.offset
                 if t > hi:
                     break
@@ -601,7 +778,8 @@ def pair_faces(faces: Sequence[Face], *, modal: Sequence[float] = (),
                     continue
                 for a0, a1 in fa.runs:
                     for b0, b1 in fb.runs:
-                        consider(fa, fb, t, max(a0, b0), min(a1, b1))
+                        if min(a1, b1) - max(a0, b0) >= min_length:
+                            consider(fa, fb, t, max(a0, b0), min(a1, b1), group[i + 1:j])
     angles = sorted(frames)
     for i, aa in enumerate(angles):
         for ab in angles[i + 1:]:
@@ -652,11 +830,97 @@ def pair_faces(faces: Sequence[Face], *, modal: Sequence[float] = (),
                     continue
                 accepted.append(_Candidate(score=(e - s) * (c.score / max(c.t1 - c.t0, 1e-9)),
                                            thickness=c.thickness, a=c.a, b=c.b,
-                                           t0=s, t1=e))
+                                           t0=s, t1=e, inner=c.inner))
+                for f in c.inner:
+                    # Its layers are spoken for, and past each end too, where
+                    # they turn the corner a leaf later than the face does.
+                    remaining[f.id] = _subtract(remaining[f.id], s - c.thickness,
+                                                e + c.thickness)
                 remaining[c.a.id] = _subtract(remaining[c.a.id], s, e)
                 remaining[c.b.id] = _subtract(remaining[c.b.id],
                                               *sorted((c.on_b(s), c.on_b(e))))
     return accepted, remaining
+
+
+def _outline_pairs(faces: Sequence[Face], leftovers: Dict[str, List[Tuple[float, float]]],
+                   outline: _Outline, modal: Sequence[float],
+                   accepted: Sequence[_Candidate]) -> List[_Candidate]:
+    """Walls too thin or too thick to be told by their two lines alone.
+
+    A 700 mm stone wall, the party wall of a semi and a 38 mm cubicle partition
+    are all drawn as what they are, a closed outline with wall inside it. So
+    the line work no ordinary pair wanted is paired again outside the usual
+    band, and a pair counts only where the strip between its lines lies inside
+    one closed cell of the drawing's own line work.
+
+    For the thick ones the cell must also be a wall and not a room: no broader
+    on average than the wall claimed, with no name written in it. A cupboard as
+    narrow as that does not get this far. Its sides are the faces of the walls
+    round it, and those have been paired already.
+    """
+    left = []
+    for f in faces:
+        runs = [r for r in leftovers.get(f.id, ()) if r[1] - r[0] >= MIN_WALL_LENGTH]
+        if runs:
+            left.append(Face(id=f.id, angle=f.angle, offset=f.offset, runs=runs,
+                             source_ids=f.source_ids, layers=f.layers, rows=f.rows,
+                             traces=f.traces))
+    if len(left) < 2:
+        return []
+    by_angle: Dict[float, List[Face]] = {}
+    for f in left:
+        by_angle.setdefault(f.angle, []).append(f)
+
+    def possible(band: Tuple[float, float]) -> bool:
+        for group in by_angle.values():
+            group.sort(key=lambda f: f.offset)
+            for i, fa in enumerate(group):
+                for fb in group[i + 1:]:
+                    if fb.offset - fa.offset > band[1]:
+                        break
+                    if fb.offset - fa.offset >= band[0]:
+                        return True
+        return False
+
+    bands = [b for b in (THICK_BAND, THIN_BAND) if possible(b)]
+    if not bands:
+        return []
+
+    def in_one_outline(fa: Face, fb: Face, t: float, s: float, e: float
+                       ) -> Optional[Tuple[float, float]]:
+        # Only as far as it is closed: these faces have been run on through the
+        # openings beside them, and nothing else says a wall this thick goes on.
+        if t <= THICKNESS_BAND[0]:
+            return outline.closed_span(fa, fb, t, s, e, math.inf, MIN_WALL_LENGTH)
+        # A wall is longer than it is thick; the pier between two windows is
+        # that the other way round, and is found as the wall it is part of.
+        return outline.closed_span(fa, fb, t, s, e, t, t)
+
+    found: List[_Candidate] = []
+    for band in bands:
+        got, remaining = pair_faces(left, modal=modal, band=band, accept=in_one_outline)
+        for f in left:
+            f.runs = [r for r in remaining[f.id] if r[1] - r[0] >= MIN_WALL_LENGTH]
+        found += got
+    # The frame or the glass of an opening is a thin closed outline as well. It
+    # lies in the line of the wall it is in.
+    solid = [c for c in list(accepted) + found if c.thickness >= THICKNESS_BAND[0]]
+
+    def in_an_opening(c: _Candidate) -> bool:
+        p, q = (_shift(c.a.point(t), c.a.normal, c.thickness / 2.0) for t in (c.t0, c.t1))
+        for w in solid:
+            (t0, o0), (t1, o1) = w.a.param(p), w.a.param(q)
+            across = [o - w.a.offset for o in (o0, o1)]
+            if abs(across[0] - across[1]) > 0.01 or \
+                    not -0.01 <= across[0] <= w.thickness + 0.01:
+                continue
+            t0, t1 = sorted((t0, t1))
+            if min(t1, w.t1) - max(t0, w.t0) > 0.5 * (t1 - t0) or \
+                    min(abs(t0 - w.t1), abs(w.t0 - t1)) < 0.06:
+                return True
+        return False
+
+    return [c for c in found if c.thickness >= THICKNESS_BAND[0] or not in_an_opening(c)]
 
 
 # ---------------------------------------------------------------------------
@@ -1133,7 +1397,9 @@ def _close_end_doorways(walls: List[Wall], max_gap: float
     # walls repaired earlier in this pass have grown by up to ``max_gap``.
     grid = _WallGrid(walls, lambda o: 0.02 * o.length + max_gap + 0.1)
     for w in walls:
-        if w.length < 1e-9:
+        # A mass of wall thicker than any partition was outlined from end to
+        # end (:func:`_outline_pairs`), so what is beside it is not its doorway.
+        if w.length < 1e-9 or w.thickness > THICKNESS_BAND[1]:
             continue
         d = w.direction
         for which in (0, 1):
@@ -1487,7 +1753,8 @@ def _slide_end(w: Wall, which: int, out: float) -> None:
         w.end = (w.end[0] + d[0] * out, w.end[1] + d[1] * out)
 
 
-def extend_to_intersections(walls: List[Wall], tol: float = EXTEND_TOL) -> None:
+def extend_to_intersections(walls: List[Wall], tol: float = EXTEND_TOL,
+                            fixed: frozenset = frozenset()) -> None:
     """Stretch centrelines so walls that should meet actually do.
 
     Pairing stops each wall where its two faces stop overlapping, which at an
@@ -1500,6 +1767,9 @@ def extend_to_intersections(walls: List[Wall], tol: float = EXTEND_TOL) -> None:
     that already reaches a wall stays. Going on to the farthest wall within
     ``tol`` drove a partition clean through the wall it stops at and into the
     duct behind it.
+
+    ``fixed`` ends, as ``(wall id, 0 or 1)``, already stand where they belong:
+    the joints inside a curved wall.
     """
     # Per end: (distance ahead, how far short the other wall is, other, its end)
     hits: Dict[Tuple[int, int], List[Tuple[float, float, int, int]]] = {}
@@ -1567,7 +1837,7 @@ def extend_to_intersections(walls: List[Wall], tol: float = EXTEND_TOL) -> None:
             if short > 0.0:
                 ext[(j, other)] = max(ext.get((j, other), 0.0), short)
     for (i, which), out in ext.items():
-        if out > 0.0:
+        if out > 0.0 and (walls[i].id, which) not in fixed:
             _slide_end(walls[i], which, out)
 
 
@@ -1581,7 +1851,8 @@ TEE_TOL = 0.05
 TEE_OVERSHOOT = 0.0002
 
 
-def weld_tees(walls: List[Wall], tol: float = TEE_TOL) -> int:
+def weld_tees(walls: List[Wall], tol: float = TEE_TOL,
+              fixed: frozenset = frozenset()) -> int:
     """Put every wall end that stops against another wall *onto* that wall.
 
     Snapping averages clustered ends, which is exact at an L corner and
@@ -1606,6 +1877,8 @@ def weld_tees(walls: List[Wall], tol: float = TEE_TOL) -> int:
             continue
         d = w.direction
         for which in (0, 1):
+            if (w.id, which) in fixed:
+                continue
             p = w.start if which == 0 else w.end
             best = None
             for o in grid.near(p[0], p[1], p[0], p[1]):
@@ -1761,6 +2034,302 @@ def span_openings(walls: List[Wall], spans: Sequence,
                    for wid, lo, hi in inferred]
 
 
+#: Whether glass walls are read at all. They need the pipeline to call
+#: :func:`glaze` after them: without their windows they would be built solid.
+GLASS_WALLS = True
+
+#: A strip of glazing shorter than this is a window, not a wall of glass, in
+#: metres. One that fills the gap between two walls is given a wall as an
+#: opening (:func:`span_openings`), with the sill a window has.
+GLAZED_MIN_LENGTH = 3.0
+
+#: What is left of a glass wall once the walls it runs through are taken out of
+#: it is kept if it is this long, in metres.
+GLAZED_PIECE = 0.5
+
+#: A glass wall is at most this deep, frame and all, in metres.
+GLAZED_BAND = (0.02, 0.35)
+
+#: The end of a glass wall reaches a wall when it stops this close to it, in
+#: metres: a frame is set in from the face, and mullions stand clear of it.
+GLAZED_REACH = 0.35
+
+
+def glazed_walls(walls: List[Wall], drawing: CadDrawing,
+                 exclude: Optional[set] = None, spans: Sequence = ()) -> List[Wall]:
+    """Walls that are glass from end to end, drawn on the glazing layer only.
+
+    A curtain wall or a shopfront has no masonry in it, so the wall layer stops
+    at each side of it and the room behind is open. What is drawn is the glass:
+    a strip as deep as its frame, cut up by mullions. It is a wall when it runs
+    from one wall to another where no wall stands already, and both ends are
+    asked for, because a legend, a sill line and the glass of a sliding door
+    parked beside its opening are strips of glazing too.
+
+    A window as wide as its room fits that description as well. ``spans``, as
+    in :func:`span_openings`, are the windows that know their own extent, and
+    one of those with no mullion drawn in it stays a window.
+    """
+    skip = exclude or set()
+    prims = [p for p in drawing.prims if p.role == C.WINDOW and p.id not in skip]
+    if not prims or not walls:
+        return []
+    strips, _left = pair_faces(build_faces(prims), band=GLAZED_BAND,
+                               min_length=0.3)
+    found: List[Wall] = []
+    for c in strips:
+        for s, e, thickness, t0, t1 in _measured_walls(c)[0]:
+            ids_a, layers_a = c.a.provenance(t0, t1)
+            ids_b, layers_b = c.b.provenance(*sorted((c.on_b(t0), c.on_b(t1))))
+            found.append(Wall(id="glass%d" % (len(found) + 1), start=s, end=e,
+                              thickness=thickness, source_ids=sorted({*ids_a, *ids_b}),
+                              layer=_dominant_layer(layers_a + layers_b), confidence=0.75))
+    found = merge_collinear(found) + _glazed_bodies(prims, len(found))
+    found = [w for w in found if w.length >= GLAZED_MIN_LENGTH]
+
+    reach = max(w.thickness for w in walls) + GLAZED_REACH
+    grid = _WallGrid(walls, lambda w: reach)
+
+    def clear_of_walls(w: Wall) -> List[Wall]:
+        """The parts of a strip that no wall stands in already.
+
+        One run of glazing line work may pass a corner of masonry, or carry on
+        as the ordinary windows of the next wall along.
+        """
+        free = [(0.0, w.length)]
+        d = w.direction
+        x0, x1 = sorted((w.start[0], w.end[0]))
+        y0, y1 = sorted((w.start[1], w.end[1]))
+        for o in grid.near(x0, y0, x1, y1):
+            if o.length < 1e-9 or \
+                    abs(o.direction[0] * d[1] - o.direction[1] * d[0]) > 0.05:
+                continue
+            m = w.point_at(max(0.0, min(w.length, sum(_extent_along(w, o)) / 2.0)))
+            off = abs((m[0] - o.start[0]) * o.normal[0] + (m[1] - o.start[1]) * o.normal[1])
+            if off <= o.thickness / 2.0 + 0.05:
+                free = _subtract(free, *_extent_along(w, o))
+        if free == [(0.0, w.length)]:
+            return [w]
+        return [Wall(id="%s.%d" % (w.id, k), start=w.point_at(lo), end=w.point_at(hi),
+                     thickness=w.thickness, source_ids=list(w.source_ids), layer=w.layer,
+                     confidence=w.confidence)
+                for k, (lo, hi) in enumerate(free, 1) if hi - lo >= GLAZED_PIECE]
+
+    def beside(w: Wall) -> bool:
+        """Does it run all along the face of a wall? Then it is a sill, or the
+        panel of a sliding door."""
+        n = max(4, int(w.length / 0.5))
+        along = 0
+        for k in range(n):
+            p = w.point_at(w.length * (k + 0.5) / n)
+            for o in grid.near(p[0], p[1], p[0], p[1]):
+                d = o.direction
+                if o.length < 1e-9 or abs(d[0] * w.direction[1] - d[1] * w.direction[0]) > 0.2:
+                    continue
+                vx, vy = p[0] - o.start[0], p[1] - o.start[1]
+                if -0.05 <= vx * d[0] + vy * d[1] <= o.length + 0.05 and \
+                        abs(-vx * d[1] + vy * d[0]) <= o.thickness / 2.0 + GLAZED_REACH:
+                    along += 1
+                    break
+        return along > 0.75 * n
+
+    def is_window(w: Wall) -> bool:
+        m, d = w.midpoint, w.direction
+        for centre, _angle, width, _thickness, _ids in spans:
+            along = abs((centre[0] - m[0]) * d[0] + (centre[1] - m[1]) * d[1])
+            if along + w.length / 2.0 <= width / 2.0 + 0.2 * w.length and \
+                    _distance_to(w, centre) <= GLAZED_REACH:
+                bars = _mullions(w, prims) or []
+                inner = [b for b in bars if min(math.dist(b[0], w.start),
+                                                math.dist(b[1], w.end)) > 0.3]
+                return not inner
+        return False
+
+    def held(p: XY, others: Sequence[Wall], me: Wall) -> bool:
+        return any(o is not me and _distance_to(o, p) <= o.thickness / 2.0 + GLAZED_REACH
+                   for o in others)
+
+    # The panes, the ends of the mullions and the whole frame are strips along
+    # one line. They are one wall: the longest, and of those the slightest.
+    single: List[Wall] = []
+    for w in sorted((q for w in found for q in clear_of_walls(w) if not beside(q)),
+                    key=lambda w: (-round(w.length, 1), w.thickness)):
+        if not any(abs(w.direction[0] * o.direction[1] - w.direction[1] * o.direction[0]) < 0.05
+                   and _distance_to(o, w.midpoint) <= (w.thickness + o.thickness) / 2.0 + 0.05
+                   for o in single):
+            single.append(w)
+    found = [w for w in single if not is_window(w)]
+    # A run of glass may turn a corner, so one strip may hold another's end; a
+    # strip whose end nothing holds goes, and then what only it was holding.
+    while True:
+        kept = [w for w in found if all(
+            held(p, list(grid.near(p[0], p[1], p[0], p[1])) + found, w)
+            for p in (w.start, w.end))]
+        if len(kept) == len(found):
+            break
+        found = kept
+    return found
+
+
+#: The bays a glass wall is given when the drawing does not show its mullions
+#: are about this wide, in metres.
+GLASS_BAY = 1.4
+
+#: How wide a mullion drawn as a single line is taken to be, in metres.
+MULLION = 0.05
+
+#: Two cross lines this close are the sides of one mullion, in metres.
+MULLION_MAX = 0.16
+
+#: A pane wider than this has a mullion in it somewhere, in metres.
+PANE_MAX = 3.0
+
+#: Glass runs from the floor to this height, in metres, or to :data:`GLASS_TOP`
+#: under the storey's own height where that is lower.
+GLASS_HEAD = 2.4
+GLASS_TOP = 0.2
+
+
+def _mullions(w: Wall, prims: Sequence[Prim]) -> Optional[List[Tuple[XY, XY]]]:
+    """The mullions drawn across a glass wall, as points on its line.
+
+    Every short line across the strip is the side of one, and two sides within
+    :data:`MULLION_MAX` are the same one. ``[]`` is a single pane drawn whole;
+    ``None`` is glass too wide for that with nothing drawn across it, whose
+    mullions the drawing leaves to be assumed.
+    """
+    d, n = w.direction, w.normal
+    depth = w.thickness / 2.0 + 0.1
+    marks: List[float] = []
+    for p in prims:
+        for a, b in p.segments:
+            length = math.dist(a, b)
+            if length < 0.4 * w.thickness or length < 0.012 or length > 2.0 * depth:
+                continue
+            if abs((b[0] - a[0]) * d[0] + (b[1] - a[1]) * d[1]) > 0.1 * length:
+                continue
+            m = ((a[0] + b[0]) / 2.0 - w.start[0], (a[1] + b[1]) / 2.0 - w.start[1])
+            t = m[0] * d[0] + m[1] * d[1]
+            if abs(m[0] * n[0] + m[1] * n[1]) <= depth and 0.0 <= t <= w.length:
+                marks.append(t)
+    bars: List[List[float]] = []
+    for t in sorted(marks):
+        if bars and t - bars[-1][0] <= MULLION_MAX:
+            bars[-1][1] = t
+        else:
+            bars.append([t, t])
+    for b in bars:
+        if b[1] - b[0] < 0.01:
+            b[0], b[1] = b[0] - MULLION / 2.0, b[1] + MULLION / 2.0
+    edges = [0.0] + [t for b in bars for t in b] + [w.length]
+    if max(hi - lo for lo, hi in zip(edges[::2], edges[1::2])) > PANE_MAX:
+        return None
+    return [(w.point_at(lo), w.point_at(hi)) for lo, hi in bars]
+
+
+def glaze(walls: Sequence[Wall], glazed: Dict[str, Tuple[Optional[Tuple[XY, XY]],
+                                                       Optional[List[Tuple[XY, XY]]]]],
+          openings: Sequence, wall_height: Optional[float] = None) -> List:
+    """The windows of the walls that are all glass.
+
+    The rest of the pipeline cuts openings out of solid wall, so a wall of
+    glass is a wall with a window in every bay, between mullions where the
+    drawing puts them. Where it draws none and the glass is too wide to be one
+    pane, the bays are even, and :func:`reconstruct` has said so in the
+    drawing's warnings. A door already found in the wall keeps its place, and
+    the bays stop at it. A window found in it is some of the same glass, read
+    with a sill it does not have; the bays take its place, and it is removed
+    from ``openings``. ``glazed`` gives each wall the ends of its glass, as
+    drawn - the wall itself runs on into the corner - and its mullions.
+    """
+    from .ir import Opening
+    taken = [int(o.id[1:]) for o in openings if o.id[:1] == "o" and o.id[1:].isdigit()]
+    number = max(taken, default=0)
+    head = GLASS_HEAD if wall_height is None else \
+        min(GLASS_HEAD, max(wall_height - GLASS_TOP, 0.5 * wall_height))
+    out: List = []
+    for w in walls:
+        if w.id not in glazed or w.length < 1e-9:
+            continue
+        ends, drawn = glazed[w.id]
+        same = {o.id for o in openings if o.wall_id == w.id and o.kind == "window"}
+        if same and isinstance(openings, list):
+            openings[:] = [o for o in openings if o.id not in same]
+            w.opening_ids = [i for i in w.opening_ids if i not in same]
+        free = [(0.0, w.length)] if ends is None else [_project_span(w, *ends)]
+        for o in openings:
+            if o.wall_id == w.id:
+                free = _subtract(free, o.offset - o.width / 2.0 - MULLION,
+                                 o.offset + o.width / 2.0 + MULLION)
+        for p, q in drawn or ():
+            free = _subtract(free, *_project_span(w, p, q))
+        # A frame at each end, where a mullion or a jamb is not drawn as one.
+        free = [(max(lo, MULLION), min(hi, w.length - MULLION)) for lo, hi in free]
+        for lo, hi in free:
+            if hi - lo < 0.2:
+                continue
+            count = max(1, int(round((hi - lo + MULLION) / GLASS_BAY))) \
+                if drawn is None else 1
+            width = (hi - lo - MULLION * (count - 1)) / count
+            for k in range(count):
+                t = lo + k * (width + MULLION) + width / 2.0
+                number += 1
+                op = Opening(
+                    id="o%d" % number, kind="window", wall_id=w.id,
+                    position=w.point_at(t), offset=round(t, 4), width=round(width, 4),
+                    height=round(head, 4), sill_height=0.0, thickness=w.thickness,
+                    source_ids=list(w.source_ids), evidence="glazed wall", confidence=0.75,
+                    classification="window", operation="fixed")
+                out.append(op)
+                w.opening_ids.append(op.id)
+    return out
+
+
+def _glazed_bodies(prims: Sequence[Prim], start: int) -> List[Wall]:
+    """Straight runs of touching panes and mullions, each as one wall.
+
+    The panes of a facade drawn from a model stand centimetres in front of one
+    another, closer than two faces can be told apart, so no pair of lines says
+    where the glass is. The whole run does: it is a strip.
+    """
+    from shapely.geometry import Polygon
+    from shapely.ops import unary_union
+    grow = 0.02
+    panes = []
+    for p in prims:
+        if len(p.points) >= 4 and (p.closed or math.dist(p.points[0], p.points[-1]) < 1e-6):
+            poly = Polygon(p.points).buffer(0)
+            if 0.0 < poly.area:
+                panes.append(poly.buffer(grow, join_style=2))
+    if not panes:
+        return []
+    whole = unary_union(panes)
+    out: List[Wall] = []
+    for body in getattr(whole, "geoms", [whole]):
+        ring = list(body.minimum_rotated_rectangle.exterior.coords)
+        a, b, c = ring[0], ring[1], ring[2]
+        if math.dist(a, b) < math.dist(b, c):
+            a, b, c = b, c, ring[3]
+        long_, short = math.dist(a, b), math.dist(b, c) - 2.0 * grow
+        if long_ < GLAZED_MIN_LENGTH or not GLAZED_BAND[0] <= short <= GLAZED_BAND[1]:
+            continue
+        half = ((c[0] - b[0]) / 2.0, (c[1] - b[1]) / 2.0)
+        s, e = (a[0] + half[0], a[1] + half[1]), (b[0] + half[0], b[1] + half[1])
+        x0, y0, x1, y1 = body.bounds
+        inside = [p for p in prims if x0 <= p.points[0][0] <= x1 and y0 <= p.points[0][1] <= y1]
+        out.append(Wall(id="glass%d" % (start + len(out) + 1), start=s, end=e, thickness=short,
+                        source_ids=sorted(p.id for p in inside), confidence=0.75,
+                        layer=inside[0].layer if inside else prims[0].layer))
+    return out
+
+
+def _distance_to(w: Wall, p: XY) -> float:
+    """From a point to a wall's centreline."""
+    d = w.direction
+    t = (p[0] - w.start[0]) * d[0] + (p[1] - w.start[1]) * d[1]
+    return math.dist(p, w.point_at(min(max(t, 0.0), w.length)))
+
+
 def _wall_along(walls: Sequence[Wall], centre: XY, d: XY, width: float) -> bool:
     """Whether a wall already runs along this opening, at its middle."""
     for w in walls:
@@ -1776,7 +2345,8 @@ def _wall_along(walls: Sequence[Wall], centre: XY, d: XY, width: float) -> bool:
     return False
 
 
-def snap_endpoints(walls: List[Wall], tol: float = SNAP_TOL) -> None:
+def snap_endpoints(walls: List[Wall], tol: float = SNAP_TOL,
+                   fixed: frozenset = frozenset()) -> None:
     """Bring wall ends that are within ``tol`` of each other to one junction.
 
     Each wall is lengthened or shortened along its own line to where it
@@ -1823,6 +2393,8 @@ def snap_endpoints(walls: List[Wall], tol: float = SNAP_TOL) -> None:
             if w.length < 1e-9:
                 continue
             which = 0 if end == "start" else 1
+            if (w.id, which) in fixed:
+                continue
             d = w.direction
             sign = -1.0 if which == 0 else 1.0
             crossing: List[float] = []
@@ -1955,6 +2527,9 @@ class WallResult:
     #: Walls that exist only as the opening filling them, from one wall to
     #: another (:func:`span_openings`). They have no faces of their own.
     spanning: set = field(default_factory=set)
+    #: Walls that are glass from end to end (:func:`glazed_walls`), for
+    #: :func:`glaze`, each with where its glass ends and its mullions.
+    glazed: Dict[str, tuple] = field(default_factory=dict)
 
 
 def _dominant_layer(layers: Sequence[Tuple[str, float]]) -> str:
@@ -2015,17 +2590,28 @@ def reconstruct(drawing: CadDrawing, *,
     prims, selection = _wall_source_prims(drawing)
     if exclude:
         prims = [p for p in prims if p.id not in exclude]
-    faces = build_faces(prims, bridges=bridges, through=through)
-    total_face_length = sum(f.length for f in faces)
-
     from . import units as U
     segs: List[Segment] = []
     for p in prims:
         segs.extend(p.segments)
     modal = U.modal_thickness(U.parallel_pair_distances(segs), 1.0)
 
-    accepted, leftovers = pair_faces(faces, modal=modal)
-    paired_length = sum(c.t1 - c.t0 for c in accepted)
+    # Curved walls first: what is left once their arcs are taken out is straight.
+    bent, prims, curved_length = CV.build(
+        prims, band=THICKNESS_BAND, bridges=bridges or (),
+        plausibility=lambda t: _thickness_plausibility(t, modal),
+        min_radius=CV.MIN_RADIUS if selection == "layer" else 1.0)
+    faces = build_faces(prims, bridges=bridges, through=through)
+    total_face_length = sum(f.length for f in faces) + 2.0 * curved_length
+
+    outline = _Outline(prims, [t.point for t in drawing.labels]) \
+        if selection == "layer" else None
+    accepted, leftovers = pair_faces(faces, modal=modal, outline=outline)
+    if outline is not None:
+        accepted += _outline_pairs(faces, leftovers, outline, modal, accepted)
+    # A wall drawn in layers explains more than two lines.
+    paired_length = sum((c.t1 - c.t0) * (1.0 + len(c.inner) / 2.0)
+                        for c in accepted) + curved_length
     share = paired_length / total_face_length if total_face_length else 0.0
 
     walls: List[Wall] = []
@@ -2083,15 +2669,20 @@ def reconstruct(drawing: CadDrawing, *,
         w.id = "w%d" % i
     steps = build_steps(walls, faces) if method == "paired" else []
     walls = drop_covered_scraps(walls + steps, keep=steps)
-    extend_to_intersections(walls)
-    snap_endpoints(walls)
+    chords, fixed = _curved_walls(bent)
+    walls += chords
+    extend_to_intersections(walls, fixed=fixed)
+    snap_endpoints(walls, fixed=fixed)
     # Two pieces of one wall may have been run out to the same corner.
-    walls = merge_collinear(walls)
-    # A step in a wall is as short as it is drawn; any other scrap is a jamb.
-    walls = [w for w in walls if w.length >= MIN_WALL_LENGTH
+    curved = {id(w) for w in chords}
+    walls = merge_collinear([w for w in walls if id(w) not in curved]) + chords
+    # A step in a wall is as short as it is drawn, and so is a chord of a curved
+    # one; any other scrap is a jamb.
+    walls = [w for w in walls if w.length >= MIN_WALL_LENGTH or id(w) in curved
              or (w.length > STEP_MIN / 2.0 and any(w is s for s in steps))]
     for i, w in enumerate(walls, 1):
         w.id = "w%d" % i
+    fixed = frozenset((w.id, k) for w, q in zip(chords, bent) for k in (0, 1) if q.joints[k])
     # Last: doorway-sized gaps between collinear centrelines. Deliberately
     # after extension and snapping, so that a gap which was really a corner
     # has already been closed as one and is not mistaken for a doorway.
@@ -2102,15 +2693,34 @@ def reconstruct(drawing: CadDrawing, *,
     by_id = {w.id: w for w in walls}
     doorways = [(wid, by_id[wid].point_at(lo), by_id[wid].point_at(hi))
                 for wid, lo, hi in close_collinear_gaps(walls)]
-    extend_to_intersections(walls)
-    snap_endpoints(walls)
+    doorways += [(w.id, w.start, w.end) for w, q in zip(chords, bent) if q.inferred]
+    extend_to_intersections(walls, fixed=fixed)
+    snap_endpoints(walls, fixed=fixed)
+    glazed = glazed_walls(walls, drawing, exclude, spans) if GLASS_WALLS else []
+    sheets = {w.id: (w.start, w.end) for w in glazed}
+    if glazed:
+        walls += glazed
+        extend_to_intersections(walls, fixed=fixed)
+        snap_endpoints(walls, fixed=fixed)
     spanned, _none = span_openings(walls, spans)
-    weld_tees(walls)
+    weld_tees(walls, fixed=fixed)
     inferred = [(wid, *_project_span(by_id[wid], p, q)) for wid, p, q in doorways]
     id_map = {w.id: "w%d" % i for i, w in enumerate(walls, 1)}
+    panes = [p for p in drawing.prims if p.role == C.WINDOW] if glazed else []
+    bars = {id_map[w.id]: _mullions(w, panes) for w in glazed}
+    sheets = {id_map[k]: v for k, v in sheets.items()}
+    assumed = [w for w in glazed if bars[id_map[w.id]] is None]
+    if assumed:
+        drawing.warnings.append(
+            "%d wall%s of glass (%.1f m) %s drawn without mullions, so even bays of "
+            "about %.1f m were assumed"
+            % (len(assumed), "" if len(assumed) == 1 else "s",
+               sum(w.length for w in assumed), "is" if len(assumed) == 1 else "are",
+               GLASS_BAY))
     inferred = [(id_map.get(wid, wid), lo, hi) for wid, lo, hi in inferred]
     for w in walls:
         w.id = id_map[w.id]
+    faces += _chord_faces(chords, bent)
 
     if misfits:
         drawing.warnings.append(
@@ -2133,8 +2743,12 @@ def reconstruct(drawing: CadDrawing, *,
         "walls": len(walls),
         "closed_doorway_gaps": len(inferred),
         "spanning_walls": len(spanned),
+        "glazed_walls": len(glazed),
+        "glazed_length_m": round(sum(w.length for w in glazed), 2),
         "wall_steps": len(steps),
         "carried_openings": carried,
+        "curved_walls": len({q.curve for q in bent}),
+        "layered_walls": sum(1 for c in accepted if c.inner),
         #: How far the walls had to depart from the lines they were read from.
         "fit": {
             "tolerance_mm": round(JOG_TOL * 1000, 3),
@@ -2149,7 +2763,44 @@ def reconstruct(drawing: CadDrawing, *,
     return WallResult(walls=walls, faces=faces, method=method,
                       leftovers=leftovers, stats=stats,
                       inferred_openings=inferred,
-                      spanning={w.id for w in spanned})
+                      spanning={w.id for w in spanned} | {w.id for w in glazed}
+                      | {w.id for w, q in zip(chords, bent) if q.opening},
+                      glazed={w.id: (sheets.get(w.id), bars.get(w.id)) for w in glazed})
+
+
+def _curved_walls(bent: Sequence[CV.CurvePiece]) -> Tuple[List[Wall], frozenset]:
+    """The chords of every curved wall as walls, and their joints as fixed ends."""
+    chords = [Wall(id="c%d" % n, start=q.start, end=q.end, thickness=q.thickness,
+                   source_ids=list(q.source_ids), layer=q.layer, confidence=0.95,
+                   curve="c%d" % q.curve)
+              for n, q in enumerate(bent, 1)]
+    return chords, frozenset((w.id, k) for w, q in zip(chords, bent)
+                             for k in (0, 1) if q.joints[k])
+
+
+def _chord_faces(chords: Sequence[Wall], bent: Sequence[CV.CurvePiece]) -> List[Face]:
+    """The two drawn faces beside each chord, for the stages that ask for them.
+
+    The arcs left the line work when they became curved walls. Without these an
+    opening beside a chord would be judged against no faces at all.
+    """
+    out: List[Face] = []
+    for w, q in zip(chords, bent):
+        if q.opening or w.length < 1e-9:
+            continue
+        angle = w.angle_deg % 180.0
+        for side in (-1.0, 1.0):
+            p = _shift(w.start, w.normal, side * w.thickness / 2.0)
+            e = _shift(w.end, w.normal, side * w.thickness / 2.0)
+            f = Face(id="cf%d" % (len(out) + 1), angle=angle, offset=0.0,
+                     source_ids=list(q.source_ids), layers=[q.layer])
+            (t0, o0), (t1, _o1) = f.param(p), f.param(e)
+            t0, t1 = sorted((t0, t1))
+            f.offset, f.runs = o0, [(t0, t1)]
+            f.rows = [(t0, t1, pid, q.layer) for pid in q.source_ids[:1]]
+            f.traces = [(t0, o0, t1, o0)]
+            out.append(f)
+    return out
 
 
 def _wall_envelope_ring(walls: Sequence[Wall]):

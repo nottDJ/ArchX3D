@@ -129,6 +129,52 @@ class TestOpenPlan:
         assert not res.rooms[0].open_plan
 
 
+class TestOneCorridorLetteredTwice:
+    def labels_of(self, walls, *names):
+        return sorted((r.label, r.open_plan) for r in T.extract(walls, drawing_with(names)).rooms)
+
+    def test_four_corridors_and_a_lobby_are_two_rooms(self):
+        walls = box_walls(40.0, 2.0)
+        names = [("CORRIDOR", (x, 1.0)) for x in (3.0, 11.0, 19.0, 27.0)]
+        res = T.extract(walls, drawing_with(names + [("LOBBY", (36.0, 1.0))]))
+        assert sorted(r.label for r in res.rooms) == ["CORRIDOR", "LOBBY"]
+        assert all(r.open_plan for r in res.rooms)
+        assert sum(r.area for r in res.rooms) == pytest.approx(39.8 * 1.8, rel=1e-3)
+
+    def test_one_corridor_alone_is_not_open_plan(self):
+        names = [("CORRIDOR", (x, 1.0)) for x in (3.0, 11.0, 19.0, 27.0)]
+        assert self.labels_of(box_walls(40.0, 2.0), *names) == [("CORRIDOR", False)]
+
+    def test_numbered_corridors_stay_apart(self):
+        assert self.labels_of(box_walls(40.0, 2.0), ("CORRIDOR 1", (5.0, 1.0)),
+                              ("CORRIDOR 2", (35.0, 1.0))) == \
+            [("CORRIDOR 1", True), ("CORRIDOR 2", True)]
+
+    def test_two_bedrooms_with_no_wall_between_them_stay_two(self):
+        assert self.labels_of(box_walls(16.0, 8.0), ("BEDROOM", (3.0, 4.0)),
+                              ("BEDROOM", (13.0, 4.0))) == [("BEDROOM", True)] * 2
+
+    def test_an_l_shaped_corridor_is_one_room(self):
+        ring = [(0, 0), (20, 0), (20, 2), (2, 2), (2, 20), (0, 20)]
+        walls = [wall(i, a, b, 0.2) for i, (a, b) in enumerate(zip(ring, ring[1:] + ring[:1]))]
+        res = T.extract(walls, drawing_with([
+            ("PASSAGE", (18.0, 1.0)), ("PASSAGE", (1.0, 1.0)), ("PASSAGE", (1.0, 18.0))]))
+        assert [r.label for r in res.rooms] == ["PASSAGE"]
+        assert res.rooms[0].area == pytest.approx(19.8 * 1.8 + 18.0 * 1.8, rel=0.01)
+
+    def test_a_corridor_round_a_core_is_one_room_with_a_hole(self):
+        def loop(n, x0, y0, x1, y1):
+            pts = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
+            return [wall(n + i, a, b, 0.2) for i, (a, b) in enumerate(zip(pts, pts[1:] + pts[:1]))]
+        walls = loop(1, 0, 0, 16, 12) + loop(5, 2, 2, 14, 10)
+        res = T.extract(walls, drawing_with([
+            ("CORRIDOR", (8.0, 1.0)), ("CORRIDOR", (15.0, 6.0)), ("CORRIDOR", (8.0, 11.0)),
+            ("CORRIDOR", (1.0, 6.0)), ("STORE", (8.0, 6.0))]))
+        assert sorted(r.label for r in res.rooms) == ["CORRIDOR", "STORE"]
+        ringed = next(r for r in res.rooms if r.label == "CORRIDOR")
+        assert len(ringed.holes) == 1 and not ringed.open_plan
+
+
 class TestValidatedShapes:
     def test_room_polygons_are_closed_and_simple(self):
         from shapely.geometry import Polygon

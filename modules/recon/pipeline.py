@@ -126,6 +126,7 @@ def reconstruct(path: str, *,
         # building solid wall across those seals the rooms behind them.
         openings += OP.from_gaps(walls, wall_result.faces, openings)
         OP.explain_gaps(openings, evidence, walls, cad, faces=wall_result.faces)
+        openings += WL.glaze(walls, wall_result.glazed, openings, wall_height)
         # A second wall lying over the one an opening is in would stand across
         # the hole. It is cut back, in the structure it belongs to as well.
         cut = WL.open_through(walls, openings)
@@ -221,7 +222,7 @@ def _settle_envelopes(part: ST.Partition, envelope) -> None:
                 s.footprint = list(kept[0])
                 continue
         footprint, holes, parts = _footprint(
-            s.rooms, wall_solids(s.walls, grow=0.004))
+            s.rooms, wall_solids(s.walls, grow=0.004), s.spaces)
         s.footprint, s.footprint_holes, s.footprint_parts = footprint, holes, parts
 
 
@@ -306,6 +307,9 @@ def _repeat(original: Level, lid: str, ls: "LV.LevelSpec", wall_height: float) -
         rooms=[replace(r, id=r.id + end, level_id=lid, opening_ids=of(r.opening_ids),
                        boundary_wall_ids=of(r.boundary_wall_ids),
                        neighbour_ids=of(r.neighbour_ids)) for r in original.rooms],
+        spaces=[replace(r, id=r.id + end, level_id=lid, opening_ids=of(r.opening_ids),
+                        boundary_wall_ids=of(r.boundary_wall_ids),
+                        neighbour_ids=of(r.neighbour_ids)) for r in original.spaces],
         openings=[replace(o, id=o.id + end, level_id=lid, wall_id=o.wall_id + end,
                           rooms=of(o.rooms), leaves=[dict(leaf) for leaf in o.leaves])
                   for o in original.openings],
@@ -361,7 +365,8 @@ def _assemble(path, cad, part: ST.Partition, plan: LV.LevelPlan, *,
                 designation=ls.designation,
                 evidence=list(s.evidence) + list(ls.evidence),
                 confidence=ls.confidence, building_id=bid,
-                walls=s.walls, rooms=s.rooms, openings=s.openings, nodes=s.nodes,
+                walls=s.walls, rooms=s.rooms, spaces=s.spaces,
+                openings=s.openings, nodes=s.nodes,
                 footprint=s.footprint, footprint_holes=s.footprint_holes,
                 footprint_parts=s.footprint_parts,
                 bounds_min=bmin, bounds_max=bmax,
@@ -371,7 +376,7 @@ def _assemble(path, cad, part: ST.Partition, plan: LV.LevelPlan, *,
                 w.level_id = lid
                 if ls.height:
                     w.height = ls.height
-            for r in level.rooms:
+            for r in level.rooms + level.spaces:
                 r.level_id = lid
             for o in level.openings:
                 o.level_id = lid

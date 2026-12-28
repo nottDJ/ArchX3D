@@ -58,6 +58,11 @@ great room likewise leaves one face — which is correct: architecturally that
 partitioned between the labels and every part is marked ``open_plan``, so the
 distinction between "a wall divides these" and "a drafter named two parts of
 one space" survives into the model instead of being flattened away.
+
+A corridor is lettered at every turn, and that is one name written several
+times, not several rooms: repeats of one circulation name in one space are one
+part. Only of a circulation name. Two spaces both called BEDROOM with no wall
+between them are two bedrooms and a wall the engine did not find.
 """
 
 from __future__ import annotations
@@ -69,6 +74,7 @@ from dataclasses import dataclass, field
 from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 
 from . import classify as C
+from . import spaces as SP
 from .ir import Node, Room, Wall
 from .read import CadDrawing, Label, room_type_from_label
 
@@ -81,6 +87,10 @@ MIN_ROOM_AREA = 0.85
 #: A face bigger than this is the outside world leaking in through a gap in
 #: the envelope, not a room, in m^2.
 MAX_ROOM_AREA = 400.0
+
+#: Nor is anything narrower than twice this a room, in metres: it is the cavity
+#: of a wall whose leaves were drawn as walls of their own.
+SLIVER_HALF = 0.1
 
 #: The widest break in the walls around a space that still leaves it a room,
 #: in metres. Wide enough for a folding or sliding door wall, or a hall open to
@@ -142,6 +152,7 @@ ROOM_TYPES: Dict[str, str] = {
     "w.i.c": "closet", "wic": "closet", "closet": "closet", "clo.": "closet",
     "clo": "closet", "wardrobe": "closet", "storage": "storage",
     "store": "storage", "util": "utility", "utility": "utility",
+    "passage": "circulation", "lobby": "circulation",
     "laundry": "laundry", "mud": "utility", "mech": "utility",
     "mechanical": "utility", "furnace": "utility",
 }
@@ -233,6 +244,10 @@ def _is_room_name(text: str) -> bool:
     return True
 
 
+#: A name that says it is a room is one at any size, whatever the room is for.
+_SAYS_ROOM = re.compile(r"\b(ROOM|RM)\b", re.I)
+
+
 def _name_height_band(cands: Sequence[Label]) -> Tuple[float, float]:
     """The text height room names are drawn at on this sheet.
 
@@ -258,7 +273,8 @@ def gather_room_labels(drawing: CadDrawing) -> List[Label]:
         return []
     lo, hi = _name_height_band(cands)
     cands = [t for t in cands
-             if lo <= t.height <= hi or room_type_of(t.text)[0] != "unknown"]
+             if lo <= t.height <= hi or room_type_of(t.text)[0] != "unknown"
+             or _SAYS_ROOM.search(clean_label(t.text))]
     if not cands:
         return []
     cands.sort(key=lambda t: (-t.point[1], t.point[0]))
@@ -480,12 +496,17 @@ def _slit_links(nodes: Sequence[Node], walls: Sequence[Wall]) -> List[Tuple[XY, 
         w = by_id[node.wall_ids[0]]
         p = w.start if w.node_ids[0] == node.id else w.end
         at = Point(*p)
-        near = [ids[int(k)] for k in tree.query(at.buffer(thickest / 2.0 + SLIT))]
+        near = [ids[int(k)] for k in tree.query(at.buffer(thickest + SLIT))]
         near = [(lines[i].distance(at), i) for i in near if i != w.id]
         if any(far < 0.005 for far, _i in near):
             continue                # it stands on a wall already
         for far, i in sorted(near):
-            if far > by_id[i].thickness / 2.0 + SLIT:
+            o = by_id[i]
+            # Beside a wall that runs its way the slit is between their faces:
+            # a curtain wall stands clear of the pier behind it, and the gap is
+            # no more a way through for the pier being thick.
+            level = abs(o.direction[0] * w.direction[1] - o.direction[1] * w.direction[0]) < 0.1
+            if far > o.thickness / 2.0 + SLIT + (w.thickness / 2.0 if level else 0.0):
                 continue
             if lines[i].distance(lines[w.id]) < 0.005:
                 continue            # joined to this wall elsewhere along it
@@ -510,6 +531,7 @@ class RoomResult:
     footprint_holes: List[List[XY]]
     #: Every outer ring of the envelope, largest first. ``footprint`` is the
     #: first of these; the rest are the detached structures on the same sheet.
+    #: ``footprint_holes`` are the holes in any of them.
     footprint_parts: List[List[XY]] = field(default_factory=list)
     stats: Dict[str, object] = field(default_factory=dict)
 
@@ -595,8 +617,19 @@ def extract(walls: Sequence[Wall], drawing: Optional[CadDrawing] = None, *,
     labels = gather_room_labels(drawing) if drawing is not None else []
 
     rooms: List[Room] = []
-    dropped_small = dropped_large = 0
+    spaces: List[Room] = []
+    said = SP.Evidence(drawing) if drawing is not None else None
+    dropped_small = dropped_large = slivers = 0
     n = 0
+
+    def set_aside(poly) -> bool:
+        """Take a lift, a duct or a court out of the rooms, if it is one."""
+        finding = said.about(poly, room_type_of) if said is not None else None
+        if finding is None:
+            return False
+        spaces.append(_make_space("sp%d" % (len(spaces) + 1), poly, finding))
+        return True
+
     try:
         from shapely import clip_by_rect
     except ImportError:          # shapely < 2.0
@@ -625,7 +658,12 @@ def extract(walls: Sequence[Wall], drawing: Optional[CadDrawing] = None, *,
             if part.area < min_area:
                 dropped_small += 1
                 continue
-            if part.area > max_area:
+            if part.buffer(-SLIVER_HALF).is_empty:
+                slivers += 1
+                continue
+            if set_aside(part):
+                continue
+            if part.area > max_area and not _is_a_large_room(part, faces, labels):
                 dropped_large += 1
                 continue
             x0, y0, x1, y1 = part.bounds
@@ -639,24 +677,31 @@ def extract(walls: Sequence[Wall], drawing: Optional[CadDrawing] = None, *,
                 rooms.append(_make_room("r%d" % n, piece, text,
                                         open_plan=len(pieces) > 1))
 
-    recovered = _recover_bounded(rooms, solids, labels, start_index=n,
-                                 max_area=max_area, walls=walls, groups=groups)
+    recovered = _recover_bounded(rooms + spaces, solids, labels, start_index=n,
+                                 max_area=max_area, walls=walls, groups=groups,
+                                 set_aside=set_aside)
     rooms.extend(recovered)
     n += len(recovered)
 
-    outside, unenclosed = _envelope_spaces(envelope, rooms, solids, labels,
+    outside, unenclosed = _envelope_spaces(envelope, rooms + spaces, solids, labels,
                                            start_index=n)
     rooms.extend(outside)
 
     if envelope is not None:
-        footprint, holes, parts = _rings_of(envelope)
+        footprint, holes, parts = _rings_of(_less_courts(envelope, spaces))
     else:
-        footprint, holes, parts = _footprint(rooms, solids)
+        footprint, holes, parts = _footprint(rooms, solids, spaces)
     _settle_halls(rooms)
     _attach_walls(rooms, walls)
+    # Apart, so that no room names a lift shaft among its neighbours.
+    _attach_walls(spaces, walls)
+    for sp in spaces:
+        sp.neighbour_ids = []
 
     return RoomResult(
-        rooms=rooms, nodes=nodes, footprint=footprint, footprint_holes=holes,
+        # The spaces travel with the rooms until each is handed to the structure
+        # whose walls enclose it, which is where they part (structure.distribute).
+        rooms=rooms + spaces, nodes=nodes, footprint=footprint, footprint_holes=holes,
         footprint_parts=parts,
         stats={
             "faces": len(faces),
@@ -666,6 +711,9 @@ def extract(walls: Sequence[Wall], drawing: Optional[CadDrawing] = None, *,
             "labels": len(labels),
             "named": sum(1 for r in rooms if r.label),
             "exterior_spaces": len(outside),
+            "shafts": sum(1 for sp in spaces if sp.room_type == SP.SHAFT),
+            "courtyards": sum(1 for sp in spaces if sp.room_type == SP.COURTYARD),
+            "slivers": slivers,
             "recovered": len(recovered),
             "recovered_m2": round(sum(r.area for r in recovered), 2),
             "recovered_open_m": round(sum(r.open_length for r in recovered), 2),
@@ -677,6 +725,55 @@ def extract(walls: Sequence[Wall], drawing: Optional[CadDrawing] = None, *,
 #: Share of a candidate's boundary a wall group must supply to count as one
 #: of the things bounding it.
 GROUP_SHARE = 0.15
+
+
+#: Names of spaces that run to thousands of square metres. Beside
+#: ``ROOM_TYPES`` and not in it: these say that a big space is indoors, not how
+#: to divide one.
+_LARGE_NAMES = re.compile(
+    r"\b(PARKING|CAR\s*PARK|STILTS?|PODIUM|BASEMENT|WAREHOUSE|GODOWN|WORKSHOP|FACTORY"
+    r"|SHOWROOM|SHOPS?|SUPERMARKET|AUDITORIUM|BALLROOM|BANQUET|GYM(?:NASIUM)?|CLASSROOM"
+    r"|RESTAURANT|CAFETERIA|CANTEEN|FOOD\s+COURT|WARD|ATRIUM|EXHIBITION|PLANT)\b", re.I)
+
+
+def _is_a_large_room(poly, faces, labels: Sequence[Label]) -> bool:
+    """Whether a face beyond :data:`MAX_ROOM_AREA` is a room after all.
+
+    The limit catches the ground inside a compound wall. That ground has the
+    building standing in it, and no room name written on it. A long corridor, a
+    warehouse or a car park is as large and has one or the other.
+    """
+    from shapely.geometry import Point
+    if any((room_type_of(t.text)[0] != "unknown" or _LARGE_NAMES.search(clean_label(t.text)))
+           and poly.contains(Point(*t.point)) for t in labels):
+        return True
+    if not poly.interiors:
+        return True
+    from shapely.geometry import Polygon
+    holes = [Polygon(h) for h in poly.interiors]
+    return not any(h.contains(f.representative_point()) for h in holes for f in faces)
+
+
+def _make_space(sid: str, poly, finding: "SP.Finding") -> Room:
+    """A shaft or a court, kept as the record a room is but not as a room."""
+    return Room(
+        id=sid, polygon=_poly_xy(poly), area=round(poly.area, 4),
+        centroid=(round(poly.centroid.x, 4), round(poly.centroid.y, 4)),
+        holes=[[(round(x, 4), round(y, 4)) for x, y in ring.coords[:-1]]
+               for ring in poly.interiors],
+        label=clean_label(finding.label) if finding.label else None,
+        label_confidence=0.95 if finding.label else 0.0,
+        room_type=finding.kind, is_exterior=finding.kind == SP.COURTYARD,
+        source_ids=list(finding.source_ids),
+    )
+
+
+def _less_courts(geom, spaces: Sequence[Room]):
+    """A building's outline with its open courts cut out of it."""
+    from shapely.geometry import Polygon
+    from shapely.ops import unary_union
+    courts = [Polygon(sp.polygon).buffer(0) for sp in spaces if sp.room_type == SP.COURTYARD]
+    return geom.difference(unary_union(courts)) if courts else geom
 
 
 def _roomed_groups(rooms: Sequence[Room], walls: Sequence[Wall],
@@ -716,7 +813,8 @@ def _roomed_groups(rooms: Sequence[Room], walls: Sequence[Wall],
 def _recover_bounded(rooms: Sequence[Room], solids, labels: Sequence[Label], *,
                      start_index: int, max_area: float,
                      walls: Sequence[Wall] = (),
-                     groups: Optional[Dict[str, str]] = None) -> List[Room]:
+                     groups: Optional[Dict[str, str]] = None,
+                     set_aside=None) -> List[Room]:
     """Rooms the walls bound without the wall graph closing around them.
 
     See "Rooms the walls bound but do not close" in the module docstring. The
@@ -787,6 +885,8 @@ def _recover_bounded(rooms: Sequence[Room], solids, labels: Sequence[Label], *,
                if ring.intersection(band).length >= GROUP_SHARE * ring.length) >= 2:
             continue
         open_length = max(0.0, ring.length - walled)
+        if set_aside is not None and set_aside(part):
+            continue
 
         x0, y0, x1, y1 = part.bounds
         nearby = [t for t in labels
@@ -867,10 +967,9 @@ def _rings_of(geom) -> Tuple[List[XY], List[List[XY]], List[List[XY]]]:
              if p.area > MIN_ROOM_AREA]
     if not parts:
         parts = [polys[0].simplify(OUTLINE_TOL, preserve_topology=True)]
-    best = parts[0]
     holes = [[(round(x, 4), round(y, 4)) for x, y in ring.coords[:-1]]
-             for ring in best.interiors if Polygon(ring).area > 0.5]
-    return _poly_xy(best), holes, [_poly_xy(p) for p in parts]
+             for part in parts for ring in part.interiors if Polygon(ring).area > 0.5]
+    return _poly_xy(parts[0]), holes, [_poly_xy(p) for p in parts]
 
 
 def _as_polygons(geom) -> List:
@@ -893,7 +992,12 @@ def _split_open_plan(poly, labels: Sequence[Label]) -> List[Tuple[object, Option
     is the dining room", and every part is flagged ``open_plan`` so no
     consumer mistakes the boundary for a wall.
     """
+    # A lift drawn in the lobby with no wall round it is not part of the lobby.
+    labels = [t for t in labels if SP.kind_of_name(t.text) is None]
     named = [t for t in labels if room_type_of(t.text)[0] != "unknown"]
+    if len(named) >= 2 and len({_repeat_key(t) for t in named}) == 1:
+        # One name lettered along one corridor.
+        return [(poly, named[0])]
     if len(named) >= 2:
         labels = named
     elif len(named) == 1:
@@ -928,7 +1032,36 @@ def _split_open_plan(poly, labels: Sequence[Label]) -> List[Tuple[object, Option
     if not owned:
         return [(poly, labels[0])]
     _give_strays_away(strays, owned)
+    _join_repeats(owned)
     return [(part, label) for part, label in owned]
+
+
+def _repeat_key(label: Label) -> str:
+    """The same for two labels that are one name written twice, or else unique."""
+    text = clean_label(label.text)
+    return text.upper() if room_type_of(text)[0] == "circulation" else label.id
+
+
+def _join_repeats(owned: List[list]) -> None:
+    """Make one part of those that carry one circulation name and touch."""
+    k = 0
+    while k < len(owned):
+        part, label = owned[k]
+        for j in range(k + 1, len(owned)):
+            other, name = owned[j]
+            if _repeat_key(name) != _repeat_key(label) or \
+                    part.buffer(0.001).intersection(other.boundary).length < STRAY_CONTACT:
+                continue
+            # Square joins: round ones wear the corners off a little at each turn,
+            # until two parts no longer meet.
+            whole = _as_polygons(part.buffer(1e-5, join_style=2).union(
+                other.buffer(1e-5, join_style=2)).buffer(-1e-5, join_style=2))
+            if len(whole) == 1:
+                owned[k][0] = whole[0].simplify(1e-6)
+                owned.pop(j)
+                break
+        else:
+            k += 1
 
 
 #: Two parts of one open space share a boundary at least this long, in metres:
@@ -978,17 +1111,21 @@ def _make_room(rid: str, poly, label: Optional[Label], *, open_plan: bool) -> Ro
     )
 
 
-def _footprint(rooms: Sequence[Room], solids
+def _footprint(rooms: Sequence[Room], solids, spaces: Sequence[Room] = ()
                ) -> Tuple[List[XY], List[List[XY]], List[List[XY]]]:
     """The building outline: the rooms plus the walls around them.
 
     Derived rather than taken from a bounding box, so an L-shaped plan with a
     garage wing and a porch comes out L-shaped with a garage wing and a porch.
+
+    ``spaces`` are its shafts and courts. A shaft is floored like the rooms
+    round it. A court is a hole, and besides a court only a gap as large as a
+    room is one: a hollow in the wall is under the floor finish, not a pit.
     """
     from shapely.geometry import Polygon
     from shapely.ops import unary_union
     parts = []
-    for r in rooms:
+    for r in list(rooms) + [sp for sp in spaces if sp.room_type != SP.COURTYARD]:
         try:
             # buffer(0): a ring rounded to tenths of a millimetre can touch
             # itself, and one invalid room must not cost the whole footprint.
@@ -999,7 +1136,15 @@ def _footprint(rooms: Sequence[Room], solids
         parts.append(solids)
     if not parts:
         return [], [], []
-    union = unary_union(parts).buffer(0.01, join_style=2).buffer(-0.01, join_style=2)
+    # Closed over the cavities of its walls, which open to the air at a jamb.
+    union = unary_union(parts).buffer(SLIVER_HALF, join_style=2).buffer(-SLIVER_HALF, join_style=2)
+    courts = [Polygon(sp.polygon).representative_point() for sp in spaces
+              if sp.room_type == SP.COURTYARD]
+    hollow = [h for p in _as_polygons(union) for h in map(Polygon, p.interiors)
+              if (h.area < MIN_ROOM_AREA or h.buffer(-SLIVER_HALF).is_empty)
+              and not any(h.contains(c) for c in courts)]
+    if hollow:
+        union = unary_union([union] + [h.buffer(1e-6) for h in hollow])
     return _rings_of(union)
 
 

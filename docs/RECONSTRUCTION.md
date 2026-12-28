@@ -211,6 +211,19 @@ faces.
    line and no wall already runs along it. Only a door's or a window's own span
    counts. A header band drawn the same way is a beam across a room.
 
+7. **Curves** (`curves.py`). Arcs are recovered from their chords, two about
+   one centre a wall apart are a wall, and it is written out as a chain of
+   straight walls that share a `curve` id and whose ends coincide. Each opening
+   in it gets one chord from jamb to jamb.
+8. **Layers, stone and boards.** More than two lines are one wall, face to face,
+   when nothing between them could be a space. Pairs outside 55-620 mm (down to
+   20 mm, up to 1.25 m) count only where the drawing closes an outline round
+   them.
+9. **Glass.** A curtain wall or shopfront is drawn on the glazing layer alone.
+   A strip of it from one wall to another is a wall, and `glaze` puts a window
+   in every bay between the mullions drawn. With none drawn the bays are even,
+   and a warning says so.
+
 Line work already read as a door symbol is kept out of this stage. On a drawing
 whose layers do not name the walls, a door leaf on layer `0` would otherwise be
 read as wall — and two doors sharing a corner each lay their open leaf along
@@ -334,6 +347,13 @@ room recall 0.869 → 0.948, room-count accuracy 0.840 → 0.879, footprint IoU
 median 0.9925 → 0.9948; openings, walls and building counts unchanged; median
 room-area error 0.075 → 0.078 (a recovered open-plan space is one room where
 the truth may list two).
+
+**Spaces that are not rooms** (`spaces.py`). A lift, a duct or a court is closed
+by walls as a room is. It leaves `rooms` for the storey's `spaces` only when the
+drawing says what it is: a name matched whole (`LIFT`, not `LIFT LOBBY`), a
+cross from corner to corner, or a lift layer or block. A court is a hole in the
+footprint; a shaft keeps its floor. An unnamed cell that looks like either stays
+a room, with a review note. A corridor lettered several times is one room.
 
 **Labels name; they never place.** Candidate room names are short strings that
 are not construction notes, drawn at the sheet's room-name text height. Two

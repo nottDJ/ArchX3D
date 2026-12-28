@@ -143,6 +143,16 @@ def aggregate(rows: List[dict]) -> dict:
         "room_recall": _ratio(_sum(ok, "rooms", "matched"), _sum(ok, "rooms", "truth_enclosed")),
         "room_count_accuracy": _mean(_values(ok, "rooms", "count_accuracy")),
         "room_area_error_median": _med(_values(ok, "rooms", "median_area_error")),
+        # Against what the truth's own walls close off, not what its source lists
+        # (see "Two readings of room" in modules/recon/metrics.py).
+        "region_recall": _ratio(_sum(ok, "regions", "matched"), _sum(ok, "regions", "truth")),
+        "region_precision": _ratio(_sum(ok, "regions", "supported"),
+                                   _sum(ok, "regions", "reported")),
+        "region_area_error_median": _med(_values(ok, "regions", "median_area_error")),
+        "footprint_iou_with_named_rooms_median": _med(
+            [v.get("iou_with_named_rooms", v.get("iou")) for v in
+             ((r["metrics"].get("footprint") or {}) for r in ok)
+             if v.get("iou") is not None]),
         "footprint_iou_mean": _mean(_values(ok, "footprint", "iou")),
         "footprint_iou_median": _med(_values(ok, "footprint", "iou")),
         "wall_position_error_m": _mean(_values(ok, "walls", "mean_position_error_m")),
@@ -215,7 +225,9 @@ def markdown(rows: List[dict], groups: Dict[str, dict],
              exact: Optional[Dict[str, dict]] = None) -> str:
     cols = ["drawings", "statuses", "door_precision", "door_recall", "window_precision",
             "window_recall", "room_recall", "room_count_accuracy", "room_area_error_median",
-            "footprint_iou_median", "wall_position_error_m", "wall_recall",
+            "region_recall", "region_precision", "region_area_error_median",
+            "footprint_iou_median", "footprint_iou_with_named_rooms_median",
+            "wall_position_error_m", "wall_recall",
             "wall_thickness_error_m", "unit_accuracy", "linear_scale_error_median",
             "structure_accuracy", "seconds_max"]
     lines = ["# ArchX3D reconstruction — corpus metrics", "",
@@ -233,22 +245,25 @@ def markdown(rows: List[dict], groups: Dict[str, dict],
     if exact:
         lines += exact_markdown(exact)
     lines += ["", "## Per drawing", "",
-              "| file | status | doors tp/truth/reported | windows tp/truth/reported | rooms matched/truth | footprint IoU | wall pos err m | unit ok | s |",
-              "|---|---|---|---|---|---|---|---|---|"]
+              "| file | status | doors tp/truth/reported | windows tp/truth/reported | rooms matched/truth | walled regions matched/truth/invented | footprint IoU | wall recall | wall pos err m | unit ok | s |",
+              "|---|---|---|---|---|---|---|---|---|---|---|"]
     for r in rows:
         m = r.get("metrics") or {}
         o = m.get("openings") or {}
         d = o.get("door") or {}
         w = o.get("window") or {}
         rm = m.get("rooms") or {}
+        rg = m.get("regions") or {}
         fp = m.get("footprint") or {}
         wl = m.get("walls") or {}
         sc = m.get("scale") or {}
-        lines.append("| %s | %s | %s/%s/%s | %s/%s/%s | %s/%s | %s | %s | %s | %s |" % (
+        lines.append("| %s | %s | %s/%s/%s | %s/%s/%s | %s/%s | %s | %s | %s | %s | %s | %s |" % (
             r["file"], r["status"], d.get("true_positive", "-"), d.get("truth", "-"),
             d.get("reported", "-"), w.get("true_positive", "-"), w.get("truth", "-"),
             w.get("reported", "-"), rm.get("matched", "-"), rm.get("truth_enclosed", "-"),
-            fp.get("iou", "-"), wl.get("mean_position_error_m", "-"),
+            "%s/%s/%s" % (rg["matched"], rg["truth"], rg["reported"] - rg["supported"])
+            if rg else "-",
+            fp.get("iou", "-"), wl.get("recall", "-"), wl.get("mean_position_error_m", "-"),
             sc.get("unit_correct", "-"), r["seconds"]))
     return "\n".join(lines) + "\n"
 

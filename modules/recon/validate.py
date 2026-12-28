@@ -56,8 +56,10 @@ MIN_TOTAL_WALL_LENGTH = 8.0
 #: that got through, expressed as a multiple of the plan's diagonal.
 MAX_WALL_LENGTH_RATIO = 1.05
 
-#: Wall thickness must stay inside this band, in metres.
-THICKNESS_BAND = (0.04, 0.75)
+#: Wall thickness must stay inside this band, in metres: from a cubicle
+#: partition to a stone or party wall, which are read only where the drawing
+#: outlines them (``walls.THIN_BAND``, ``walls.THICK_BAND``).
+THICKNESS_BAND = (0.018, 1.26)
 
 #: Rooms may overlap by at most this fraction of the smaller room's area.
 MAX_ROOM_OVERLAP = 0.06
@@ -209,7 +211,7 @@ def _check_connectivity(b: Level, r: Report) -> None:
     r.checks["island_lengths_m"] = [round(s, 1) for s in sizes[:6]]
 
     bounding = set()
-    for room in b.rooms:
+    for room in b.rooms + b.spaces:
         bounding.update(room.boundary_wall_ids)
     useless = 0.0
     for group in islands.values():
@@ -296,11 +298,17 @@ def _check_rooms(b: Level, r: Report) -> None:
         from shapely.ops import unary_union
         rings = b.footprint_parts or [b.footprint]
         pieces = []
-        for i, ring in enumerate(rings):
+        for ring in rings:
             if len(ring) < 3:
                 continue
-            poly = Polygon(ring, b.footprint_holes if i == 0 else None)
-            pieces.append(poly if poly.is_valid else poly.buffer(0))
+            poly = Polygon(ring)
+            poly = poly if poly.is_valid else poly.buffer(0)
+            # Each hole is in one of the parts, and not always the largest.
+            for hole in b.footprint_holes:
+                cut = Polygon(hole).buffer(0)
+                if not cut.is_empty and poly.contains(cut.representative_point()):
+                    poly = poly.difference(cut)
+            pieces.append(poly)
         env = unary_union(pieces) if pieces else Polygon()
         if env.is_empty:
             return
@@ -385,7 +393,7 @@ def _check_annotation_leak(b: Level, r: Report) -> None:
         env = env.buffer(0)
     free_ends = {n.point for n in b.nodes if n.degree < 2}
     bounding = set()
-    for room in b.rooms:
+    for room in b.rooms + b.spaces:
         bounding.update(room.boundary_wall_ids)
     suspects = []
     for w in b.walls:
@@ -509,6 +517,7 @@ def validate_drawing(drawing: Drawing) -> Report:
                     % stray)
 
     _check_outlying(drawing, report)
+    _review_unnamed_spaces(drawing)
 
     quality = quality_metrics(drawing)
     _judge_quality(quality, report, drawing)
@@ -712,6 +721,8 @@ def drawn_support(drawing: Drawing, walls: Sequence) -> Dict[str, object]:
     built = float(stats.get("wall_length_m", 0.0) or 0.0)
     single = stats.get("method") == "single-line"
     drawn = face if single else face / 2.0
+    # Walls of glass are drawn, but not among the wall lines.
+    drawn += float(stats.get("glazed_length_m", 0.0) or 0.0)
     hist: Dict[int, float] = {}
     for w in walls:
         key = int(round(w.angle_deg % 90.0)) % 90
@@ -790,6 +801,50 @@ def _judge_quality(q: Dict[str, object], report: Report, drawing: Drawing) -> No
     if int(q["unbounded_faces"]):
         report.warn("%d enclosed area(s) were too large to be rooms and were "
                     "discarded — the envelope probably leaks" % q["unbounded_faces"])
+
+
+#: Most rooms of a storey must be named before one without a name means
+#: anything, as a share.
+NAMED_SHARE = 0.6
+
+#: An unnamed space no bigger than this, with no way in, may be a shaft, in m^2.
+SHAFT_LIKE = 6.0
+
+
+def _review_unnamed_spaces(drawing: Drawing) -> None:
+    """Ask about rooms that may be a shaft or an open court.
+
+    Neither is taken out of the rooms without the drawing saying so
+    (:mod:`modules.recon.spaces`): size and a missing door prove nothing, and a
+    room taken for a court has no floor. But where every other room has a name,
+    a closed cell with no way in, or a space the rooms round it have windows
+    onto, is worth a question.
+    """
+    for level in drawing.levels():
+        inner = [r for r in level.rooms if not r.is_exterior]
+        named = sum(1 for r in inner if r.label)
+        if len(inner) < 4 or named < NAMED_SHARE * len(inner):
+            continue
+        by_id = {o.id: o for o in level.openings}
+        for r in inner:
+            if r.label:
+                continue
+            into = [by_id[i] for i in r.opening_ids if i in by_id]
+            looks = [o for o in into if o.kind == "window" and len(o.rooms) >= 2]
+            if not into and r.area <= SHAFT_LIKE:
+                code, what = "POSSIBLE_SHAFT", (
+                    "has no name and no way in: a lift, a duct or a shaft?")
+            elif len(looks) >= 2 and len(looks) >= 0.5 * len(into):
+                code, what = "POSSIBLE_COURTYARD", (
+                    "has no name and %d rooms' windows open onto it: a court open to "
+                    "the sky?" % len(looks))
+            else:
+                continue
+            if any(n.get("code") == code and n.get("room") == r.id for n in drawing.review):
+                continue
+            drawing.review.append({
+                "code": code, "room": r.id, "level": level.id,
+                "message": "%s (%.1f m2) %s It was built as a room" % (r.id, r.area, what)})
 
 
 def _check_outlying(drawing, report: Report) -> None:
