@@ -2036,7 +2036,7 @@ def span_openings(walls: List[Wall], spans: Sequence,
 
 #: Whether glass walls are read at all. They need the pipeline to call
 #: :func:`glaze` after them: without their windows they would be built solid.
-GLASS_WALLS = False
+GLASS_WALLS = True
 
 #: A strip of glazing shorter than this is a window, not a wall of glass, in
 #: metres. One that fills the gap between two walls is given a wall as an

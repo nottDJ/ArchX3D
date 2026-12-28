@@ -68,6 +68,10 @@ class Shape:
         #: Points in spaces the walls close that are not rooms, with a reason.
         self.not_rooms: List[Tuple[XY, str]] = []
         self.courts: List[XY] = []
+        #: Walls of glass: they close a room and are on no wall layer.
+        self.glass: List[Polygon] = []
+        #: The holes that glass stands in: only as deep as the glass is.
+        self.unfilled: List[Polygon] = []
         self.extra_truth: Dict[str, object] = {}
 
     # -- building ----------------------------------------------------------
@@ -223,9 +227,11 @@ class Shape:
     def truth(self) -> dict:
         ox, oy = self.at
         mass = self.mass
-        shut = unary_union([mass] + [h.intersection(unary_union(self.solids).buffer(1e-4))
-                                     for h in self.holes]).buffer(1e-4, join_style=2)
+        shut = unary_union([mass] + self.glass + [h.intersection(unary_union(self.solids).buffer(1e-4))
+                                     for h in self.holes if h not in self.unfilled]).buffer(1e-4, join_style=2)
         regions = [Polygon(h).difference(mass) for p in polygons(shut) for h in p.interiors]
+        for g in self.glass:
+            regions = [r.difference(g) for r in regions]
         regions = [q.buffer(1e-4, join_style=2) for r in regions
                    for q in polygons(r) if q.area > 0.02]
         rooms, spaces = [], []
@@ -260,6 +266,10 @@ class Shape:
             "expect": {"buildings": 1, "levels": 1}, "units": "mm", "frame": "drawing",
             "source": {"dataset": "generated", "category": "shapes", "native_cad": False},
         }
+        if self.glass:
+            out["glazing"] = [{"polygon": _ring(g.exterior, ox, oy)} for g in self.glass]
+            out["panes"] = [[round(x + ox, 4), round(y + oy, 4), w]
+                            for x, y, w in getattr(self, "panes", [])]
         out.update(self.extra_truth)
         return out
 
@@ -584,6 +594,112 @@ def balcony() -> Shape:
 
 
 # ---------------------------------------------------------------------------
+# Walls of glass
+# ---------------------------------------------------------------------------
+
+def _glass(s: Shape, a: XY, b: XY, bays: Sequence[float], *, depth: float = 0.05,
+           bar: float = 0.05, mullions: bool = True) -> None:
+    """A glass wall from ``a`` to ``b`` on the glazing layer only.
+
+    ``bays`` are the panes in order, in proportion: they are stretched to fill
+    the length, less a mullion ``bar`` wide at each end and between each two.
+    The truth records it as glazing and the wall layer has nothing there.
+    """
+    length = math.dist(a, b)
+    k = (length - bar * (len(bays) + 1)) / sum(bays)
+    bays = [w * k for w in bays]
+    d = ((b[0] - a[0]) / length, (b[1] - a[1]) / length)
+    n = (-d[1], d[0])
+
+    def ring(lo: float, hi: float, h: float) -> List[XY]:
+        return [(a[0] + d[0] * u + n[0] * v, a[1] + d[1] * u + n[1] * v)
+                for u, v in ((lo, -h), (hi, -h), (hi, h), (lo, h))]
+
+    s.holes.append(Polygon(ring(0.0, length, 0.3)))
+    s.unfilled.append(s.holes[-1])
+    s.glass.append(Polygon(ring(0.0, length, depth / 2.0)))
+    at = bar
+    s.panes = getattr(s, "panes", [])
+    for w in bays:
+        s.panes.append((a[0] + d[0] * (at + w / 2.0), a[1] + d[1] * (at + w / 2.0), w))
+        at += w + bar
+    for side in (-1.0, 1.0):
+        q = ring(0.0, length, depth / 2.0)
+        s.line(*(q[:2] if side < 0 else q[2:]), "WINDOW")
+    if not mullions:
+        return
+    at = 0.0
+    for w in [0.0] + bays:
+        at += w
+        s.msp.add_lwpolyline([s.out(p) for p in ring(at, at + bar, depth / 2.0 + 0.03)],
+                             close=True, dxfattribs={"layer": "WINDOW"})
+        at += bar
+
+
+def shopfront() -> Shape:
+    """A shop with a front of glass and a door in it, and glass round a corner."""
+    s = Shape("s21_shopfront")
+    t = 0.23
+    s.box(0, 0, 14, 7, t), s.wall((7, 0), (7, 7), 0.115)
+    s.door((7, 5), 90, t=0.115), s.door((3.5, 7)), s.window((10, 7))
+    # The shop: glass either side of the door.
+    _glass(s, (0.115, 0), (2.55, 0), (1.1, 1.1)), _glass(s, (3.45, 0), (6.9425, 0), (1.1, 1.1, 1.1))
+    s.openings.append({"kind": "door", "centre": [3.0, 0.0], "width": 0.9})
+    s.holes.append(box(2.5, -0.3, 3.5, 0.3))
+    s.line((2.55, 0), (2.55, -0.9), "DOOR")
+    s.msp.add_arc(s.out((2.55, 0)), 900.0, 270, 0, dxfattribs={"layer": "DOOR"})
+    # The showroom next door: glass on two sides, meeting at the corner.
+    _glass(s, (7.0575, 0), (14.0, 0), (1.3, 1.3, 1.3, 1.3, 1.3))
+    _glass(s, (14.0, 0), (14.0, 6.885), (1.5, 1.5, 1.5, 1.5))
+    s.name_room("SHOP", (3.5, 3.5)), s.name_room("SHOWROOM", (10.5, 3.5))
+    s.outline()
+    return s
+
+
+def curtain_wall() -> Shape:
+    """An office with one long side all glass: uneven bays, and nothing else in it."""
+    s = Shape("s22_curtain_wall")
+    t = 0.2
+    s.box(0, 0, 12, 7, t), s.wall((4, 0), (4, 7), 0.1)
+    s.door((4, 5), 90, t=0.1), s.door((2, 7), t=t), s.window((8, 7), t=t), s.window((2, 0), t=t)
+    _glass(s, (4.05, 0), (11.9, 0), (0.9, 1.8, 1.8, 1.8, 0.9), bar=0.08)
+    s.name_room("LOBBY", (2, 3.5)), s.name_room("OFFICE", (8, 3.5))
+    s.outline()
+    return s
+
+
+def bare_glass() -> Shape:
+    """The same side with two lines and no mullions drawn."""
+    s = Shape("s23_glass_without_mullions")
+    t = 0.2
+    s.box(0, 0, 12, 7, t), s.wall((4, 0), (4, 7), 0.1)
+    s.door((4, 5), 90, t=0.1), s.door((2, 7), t=t), s.window((8, 7), t=t), s.window((2, 0), t=t)
+    _glass(s, (4.05, 0), (11.9, 0), (7.0,), mullions=False)
+    s.name_room("LOBBY", (2, 3.5)), s.name_room("OFFICE", (8, 3.5))
+    s.outline()
+    return s
+
+
+def not_glass_walls() -> Shape:
+    """Glazing line work that is no wall: ordinary windows, a sliding panel
+    parked along the inside of its wall, a sill line, and a window legend."""
+    s = Shape("s24_glass_that_is_no_wall")
+    t = 0.23
+    s.box(0, 0, 12, 7, t), s.wall((6, 0), (6, 7), 0.115)
+    s.door((6, 5), 90, t=0.115), s.door((3, 7)), s.window((3, 0), 0, 2.4), s.window((9, 0), 0, 1.8)
+    s.window((12, 3.5), 90)
+    s.name_room("LIVING", (3, 3.5)), s.name_room("BEDROOM", (9, 3.5))
+    s.outline()
+    s.rect(4.6, 0.16, 5.8, 0.20, "WINDOW")                  # the parked panel
+    s.line((7.9, -0.25), (10.1, -0.25), "WINDOW")          # a sill outside the wall
+    for k in range(3):                                     # the legend
+        s.rect(15.0, 1.0 + 1.2 * k, 17.0, 1.1 + 1.2 * k, "WINDOW")
+        s.text("W%d" % (k + 1), (18, 1.05 + 1.2 * k))
+    s.rect(1.5, 2.4, 2.9, 2.5, "WINDOW")                   # a glass table top
+    return s
+
+
+# ---------------------------------------------------------------------------
 # A sheet that holds more than the plan
 # ---------------------------------------------------------------------------
 
@@ -765,7 +881,7 @@ def apartment_floor(flats: int = 24, name: Optional[str] = None, per_core: int =
 
 SHAPES = [apse, bulged, round_tower, curved_corridor, hexagon, bay_window, diagonals, courtyard,
           shafts, open_plan, stone, thin, cavity, plastered, insulated, poche, columns, balcony,
-          full_sheet, one_layer_sheet]
+          full_sheet, one_layer_sheet, shopfront, curtain_wall, bare_glass, not_glass_walls]
 
 
 def main() -> None:
