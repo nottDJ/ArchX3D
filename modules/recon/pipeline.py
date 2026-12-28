@@ -35,7 +35,8 @@ import json
 import os
 import sys
 import time
-from typing import Dict, List, Optional, Sequence
+from dataclasses import dataclass
+from typing import Callable, Dict, List, Optional, Sequence
 
 if __package__ in (None, ""):    # allow `python modules/recon/pipeline.py`
     sys.path.insert(0, os.path.dirname(os.path.dirname(
@@ -57,32 +58,31 @@ from .ir import Building, Drawing, Level, ReconstructionError
 DEFAULT_WALL_HEIGHT = 2.7
 
 
-def reconstruct(path: str, *,
-                wall_height: float = DEFAULT_WALL_HEIGHT,
-                user_scale: Optional[float] = None,
-                diagnostics_dir: Optional[str] = None,
-                strict: bool = True,
-                storeys=None) -> Drawing:
-    """Reconstruct a validated :class:`~modules.recon.ir.Drawing` from a DXF.
+@dataclass
+class Plans:
+    """The plans on one sheet, before anything relates them as storeys."""
 
-    Raises :class:`ReconstructionError` when the drawing cannot be turned into
-    a model that passes validation. ``strict=False`` downgrades that to a
-    returned drawing carrying the failures in ``validation`` — for tooling
-    that wants to *see* the bad reconstruction, never for the build path.
+    cad: RD.CadDrawing
+    walls: WL.WallResult
+    part: ST.Partition
+    rooms: TP.RoomResult
+    dropped: Dict[str, object]
 
-    ``storeys`` settles by hand which plans are floors of which building: one
-    list of structure ids (``level_structure["structures"]``) per building,
-    bottom floor first, naming every plan once.
+
+def read_plans(cad: RD.CadDrawing, timings: Dict[str, float], seen: List[Plans]) -> Plans:
+    """Walls, structures, openings and rooms of one sheet, on its own evidence.
+
+    What a sheet's walls look like, which layers they are on and how tall its
+    room names are lettered are habits of whoever drew it. A building issued as
+    several files is therefore read file by file up to here, and only its
+    finished plans are put together (:mod:`modules.recon.multifile`).
+    ``seen`` receives the result as soon as it has walls, for the diagnostics
+    of a run that fails later.
     """
-    timings: Dict[str, float] = {}
-    t_all = time.perf_counter()
-    cad = wall_result = drawing = None
-
+    out = Plans(cad, None, None, None, {})
+    seen.append(out)
+    total, timings = timings, {}
     try:
-        t = time.perf_counter()
-        cad = RD.read(path, user_scale=user_scale)
-        timings["read"] = round(time.perf_counter() - t, 3)
-
         t = time.perf_counter()
         evidence = OP.collect_evidence(cad)
         timings["openings_evidence"] = round(time.perf_counter() - t, 3)
@@ -92,6 +92,7 @@ def reconstruct(path: str, *,
                                      through=OP.through_spans(evidence),
                                      exclude=OP.symbol_lines(cad, evidence),
                                      spans=OP.wall_spans(evidence))
+        out.walls = wall_result
         timings["walls"] = round(time.perf_counter() - t, 3)
 
         t = time.perf_counter()
@@ -148,6 +149,54 @@ def reconstruct(path: str, *,
             WL.label_exterior(s.walls, s.footprint)
         OP.link_rooms(openings, rooms.rooms, walls)
         timings["topology"] = round(time.perf_counter() - t, 3)
+        out.part, out.rooms, out.dropped = part, rooms, dropped
+        return out
+    finally:
+        for step, seconds in timings.items():
+            total[step] = round(total.get(step, 0.0) + seconds, 3)
+
+
+def reconstruct(path: str, *,
+                wall_height: float = DEFAULT_WALL_HEIGHT,
+                user_scale: Optional[float] = None,
+                diagnostics_dir: Optional[str] = None,
+                strict: bool = True,
+                storeys=None,
+                sheets: Optional[Sequence[RD.CadDrawing]] = None,
+                join: Optional[Callable[[List[Plans]], Plans]] = None) -> Drawing:
+    """Reconstruct a validated :class:`~modules.recon.ir.Drawing` from a DXF.
+
+    Raises :class:`ReconstructionError` when the drawing cannot be turned into
+    a model that passes validation. ``strict=False`` downgrades that to a
+    returned drawing carrying the failures in ``validation`` — for tooling
+    that wants to *see* the bad reconstruction, never for the build path.
+
+    ``storeys`` settles by hand which plans are floors of which building: one
+    list of structure ids (``level_structure["structures"]``) per building,
+    bottom floor first, naming every plan once.
+
+    ``sheets`` are drawings already read and laid out clear of each other, for
+    a building issued as several files, and ``join`` makes one of their plans;
+    ``path`` then only names the first. See :mod:`modules.recon.multifile`.
+    """
+    timings: Dict[str, float] = {}
+    t_all = time.perf_counter()
+    seen: List[Plans] = []
+    cad = wall_result = drawing = None
+
+    try:
+        t = time.perf_counter()
+        if not sheets:
+            sheets = [RD.read(path, user_scale=user_scale)]
+        timings["read"] = round(time.perf_counter() - t, 3)
+
+        cad = sheets[0]
+        for sheet in sheets:
+            read_plans(sheet, timings, seen)
+        if join is not None:
+            seen = [join(seen)]
+        cad, wall_result, part = seen[0].cad, seen[0].walls, seen[0].part
+        rooms, dropped = seen[0].rooms, seen[0].dropped
 
         t = time.perf_counter()
         runs, odd = SR.find(cad)
@@ -190,6 +239,8 @@ def reconstruct(path: str, *,
         # Refusal is exactly when the stages are worth seeing, so the bundle
         # is written here too — with whatever got as far as existing.
         exc.diagnostics.setdefault("timings", timings)
+        if seen and wall_result is None:
+            cad, wall_result = seen[-1].cad, seen[-1].walls
         if diagnostics_dir:
             D.write_bundle(diagnostics_dir, drawing=cad,
                            wall_result=wall_result, model=drawing,
