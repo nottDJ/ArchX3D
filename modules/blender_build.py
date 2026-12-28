@@ -246,6 +246,7 @@ class Shell:
     """
 
     def __init__(self, level: dict, height: Optional[float] = None):
+        self.level = level
         self.default_height = float(height or level.get("height")
                                     or level.get("default_wall_height", 2.7))
         self.walls = [w for w in level.get("walls", []) if _length(w) >= MIN_WALL]
@@ -556,15 +557,16 @@ def _envelope(level: dict) -> List[Sequence[XY]]:
 
 
 def build_floors(building: dict, material=None, *, name: str = "Floor", edge=None,
-                 bottom: float = -SLAB_THICKNESS):
+                 bottom: float = -SLAB_THICKNESS, voids: Sequence[Sequence[XY]] = ()):
     """The storey's slab, following the actual outlines.
 
     The footprint is used for the slab rather than a bounding box, so an
     L-shaped plan gets an L-shaped floor and the garden does not get paved.
     ``footprint_parts`` is honoured, so a detached garage on the same sheet
-    gets its own slab instead of one rectangle swallowing the space between.
-    An outdoor room the footprint does not take in, such as a balcony, gets a
-    slab of its own to stand on.
+    gets its own slab instead of one rectangle swallowing the space between,
+    and a courtyard is a hole in whichever part it is in. ``voids`` are the
+    shafts that come up through this floor. An outdoor room the footprint does
+    not take in, such as a balcony, gets a slab of its own to stand on.
 
     Its edge shows on the outside, in ``edge``, and stands a little proud. The
     storey below has walls up to the floor surface, so an edge flush with them
@@ -576,18 +578,23 @@ def build_floors(building: dict, material=None, *, name: str = "Floor", edge=Non
     cuts = building.get("floor_cuts") or {}
     parts = _envelope(building)
     rings = [outline.clean(p) for p in parts]
-    holes = [outline.clean(h) for h in building.get("footprint_holes") or ()]
+    through = details.openings_through(building)
+    holes = [outline.clean(h) for h in through]
 
     def banded(p: XY) -> bool:
         return any(outline.distance(p, r) < 1e-3 for r in rings + holes if r)
 
     for i, ring in enumerate(parts):
         pieces = [(left["outer"], left["holes"]) for left in cuts["part:%d" % i]] \
-            if "part:%d" % i in cuts else \
-            [(ring, building.get("footprint_holes", []) if i == 0 else [])]
+            if "part:%d" % i in cuts else [(ring, [])]
         for outer, inner in pieces:
-            made += _slab(mesh, outer, inner, FLOOR_TOP_Z - SLAB_THICKNESS, FLOOR_TOP_Z,
-                          0, 1, banded)
+            # The part a hole is in, which need not be the first. One that a
+            # stairwell's cut has already left out is not cut out twice.
+            inner = list(inner or ()) + [
+                h for h in through for p in [outline.within(h)]
+                if outline.inside(p, outer) and
+                not any(outline.inside(p, done) for done in inner or ())]
+            made += _slab_less(mesh, outer, inner, voids, banded)
     for k, ring in enumerate(rings + holes):
         if ring:
             details.slab_edge(mesh, ring, bottom, FLOOR_TOP_Z, k >= len(rings), 1)
@@ -604,6 +611,30 @@ def build_floors(building: dict, material=None, *, name: str = "Floor", edge=Non
     obj = _object(name, mesh, [material, edge or material])
     print("[OK] Floor: %d slab(s) from the building envelope" % made)
     return obj
+
+
+def _slab_less(mesh: "fills.Mesh", outer: Sequence[XY], holes: Sequence[Sequence[XY]],
+               voids: Sequence[Sequence[XY]], bare) -> bool:
+    """A floor slab with shafts taken out of it, however they lie across it."""
+    if not any(outline.inside(outline.within(v), outer) for v in voids):
+        return _slab(mesh, outer, holes, FLOOR_TOP_Z - SLAB_THICKNESS, FLOOR_TOP_Z,
+                     0, 1, bare)
+    left = outline.region({"slab": [outer], "gone": list(holes) + list(voids)},
+                          lambda s: s == {"slab"})
+    if left is None:
+        return False
+    n, base = len(left.verts), len(mesh.verts)
+    mesh.verts += [(x, y, z) for z in (FLOOR_TOP_Z - SLAB_THICKNESS, FLOOR_TOP_Z)
+                   for x, y in left.verts]
+    for a, b, c in left.tris:
+        mesh.faces += [(base + a, base + c, base + b), (base + n + a, base + n + b, base + n + c)]
+        mesh.slots += [1, 0]
+    for a, b in left.edges:
+        (ax, ay), (bx, by) = left.verts[a], left.verts[b]
+        if not bare(((ax + bx) / 2.0, (ay + by) / 2.0)):
+            mesh.faces.append((base + a, base + b, base + n + b, base + n + a))
+            mesh.slots.append(1)
+    return True
 
 
 def _stands_on(ring: Sequence[XY], rings: Sequence[Sequence[XY]]) -> bool:
@@ -661,6 +692,38 @@ def build_room_floors(building: dict, materials: Optional[Dict[str, object]] = N
         made.append(obj)
     print("[OK] Room floors: %d" % len(made))
     return made
+
+
+def build_shaft_floors(level: dict, voids: Sequence[Sequence[XY]] = (), material=None, *,
+                       name: str = "ShaftFloors"):
+    """The bottom of every lift and duct shaft that starts at this storey.
+
+    A shaft is open from the lowest storey it is on to the roof: the floors above
+    are cut for it (``voids``), as they are in the building, and the roof closes
+    it. What it stands on is bare concrete and nobody's room.
+    """
+    mesh = fills.Mesh()
+    for shaft in details.spaces(level, details.SHAFT):
+        if not any(outline.inside(outline.within(shaft["polygon"]), v) for v in voids):
+            _slab(mesh, shaft["polygon"], shaft.get("holes") or (),
+                  FLOOR_TOP_Z + 0.001, FLOOR_TOP_Z + details.FLOOR_FINISH)
+    return _object(name, mesh, [material]) if mesh.faces else None
+
+
+def shafts_through(level: dict, below: Optional[dict]) -> List[Sequence[XY]]:
+    """The shafts of a storey that go on down into the one below it."""
+    if not below:
+        return []
+    dx, dy = (a - b for a, b in zip(level_transform(level)[:2], level_transform(below)[:2]))
+    under = [s["polygon"] for s in details.spaces(below, details.SHAFT)]
+    out = []
+    for shaft in details.spaces(level, details.SHAFT):
+        x, y = outline.within(shaft["polygon"])
+        if any(outline.inside((x + dx, y + dy), ring) or
+               outline.inside((p[0] - dx, p[1] - dy), shaft["polygon"])
+               for ring in under for p in [outline.within(ring)]):
+            out.append(shaft["polygon"])
+    return out
 
 
 def storey_height(level: dict, configured: Optional[float]) -> Optional[float]:
@@ -739,7 +802,8 @@ def plan_openings(shell: Shell) -> List[Tuple[dict, "fills.Fill"]]:
     around = fills.Surroundings(shell.rooms, shell.solids, {
         wid: [shell.place(shell.by_id[wid], ((h.u0, -9.0), (h.u1, -9.0),
                                              (h.u1, 9.0), (h.u0, 9.0))) for h in holes]
-        for wid, holes in shell.shared.items()})
+        for wid, holes in shell.shared.items()},
+        lifts=[lift["polygon"] for lift in details.lifts(shell.level)])
     shell.around = around
     around.count_doors((shell.by_id[o["wall_id"]], shell.hole(o)) for o in shell.openings
                        if opening_fill(o) == "leaf")
@@ -750,6 +814,17 @@ def plan_openings(shell: Shell) -> List[Tuple[dict, "fills.Fill"]]:
         wall = shell.by_id[o["wall_id"]]
         out.append((o, fills.plan(o, wall, shell.hole(o), around)))
     return out
+
+
+def _opens_on(shell: Shell, wall: dict, hole: "fills.Hole",
+              areas: Sequence[Sequence[XY]]) -> bool:
+    """Whether an opening gives on to one of some areas of the plan."""
+    if not areas:
+        return False
+    half = float(wall.get("thickness", 0.15)) / 2.0
+    points = shell.place(wall, [((hole.u0 + hole.u1) / 2.0, s * (half + reach))
+                                for s in (1, -1) for reach in (0.05, 0.2)])
+    return any(outline.inside(p, ring) for p in points for ring in areas)
 
 
 def leaf_pose(wall: dict, leaf: "fills.Leaf") -> Tuple[Tuple[float, float, float], float]:
@@ -772,7 +847,7 @@ def build_opening_frames(building: dict, materials: Optional[Dict[str, object]] 
                          suffix: str = "", *, height: Optional[float] = None,
                          shell: Optional[Shell] = None,
                          names: Optional[Dict[int, str]] = None,
-                         shared: Optional[dict] = None):
+                         shared: Optional[dict] = None, over_nothing=()):
     """Frames, glass, and a separate object for every leaf that moves.
 
     All of it sits *inside* the holes the walls already have. Frames and fixed
@@ -783,15 +858,20 @@ def build_opening_frames(building: dict, materials: Optional[Dict[str, object]] 
 
     ``names`` gives the label an opening's leaves are named by, when its id is
     not enough; ``shared`` carries meshes from storey to storey.
+
+    ``over_nothing`` are the shafts with no floor on this storey. A door on to
+    one is built shut and stays shut, and a gap on to one gets a railing: the
+    model is walked through, and there is a lift for that in the real building.
     """
     materials = materials or {}
     frame_mat = materials.get("frame") or materials.get("door")
     slots = {"door": [materials.get("door"), materials.get("glass")],
              "panel": [materials.get("door"), materials.get("glass")],
-             "sash": [frame_mat, materials.get("glass")]}
+             "sash": [frame_mat, materials.get("glass")],
+             "lift": [materials.get("steel") or materials.get("door"), None]}
     shell = shell or Shell(building, height)
     shared = {} if shared is None else shared
-    frames, glazing = fills.Mesh(), fills.Mesh()
+    frames, glazing, fixed = fills.Mesh(), fills.Mesh(), fills.Mesh()
     made = []
     drawn = 0
     for o, fill in shell.plans():
@@ -802,6 +882,12 @@ def build_opening_frames(building: dict, materials: Optional[Dict[str, object]] 
                     mesh.prism(shell.place(wall, ((u0, v0), (u1, v0), (u1, v1), (u0, v1))),
                                z0, z1, hidden=hidden)
         label = (names or {}).get(id(o), str(o.get("id", "")))
+        if _opens_on(shell, wall, shell.hole(o), over_nothing):
+            for leaf in fill.leaves:
+                (x, y, z), turn = leaf_pose(wall, leaf)
+                fixed.add(fills.leaf_mesh(leaf), x, y, z, turn,
+                          2 if leaf.style == "lift" else None)
+            continue
         for n, leaf in enumerate(fill.leaves):
             key = fills.mesh_key(leaf) + (leaf.motion == fills.SLIDE,)
             if key not in shared:
@@ -826,6 +912,9 @@ def build_opening_frames(building: dict, materials: Optional[Dict[str, object]] 
         made.append(_object("Glazing" + suffix, glazing, [materials.get("glass")]))
     if frames.faces:
         made.append(_object("OpeningFrames" + suffix, frames, [frame_mat]))
+    if fixed.faces:
+        made.append(_object("FixedDoors" + suffix, fixed, [
+            materials.get("door"), materials.get("glass"), slots["lift"][0]]))
     print("[OK] Openings: %d moving leaves (%d as drawn, %d assumed)"
           % (leaves, drawn, leaves - drawn))
     return made
@@ -961,11 +1050,22 @@ def wells_of(level: dict, below: Optional[dict]) -> List["details.Well"]:
 
 
 def build_guards(shell: Shell, level: dict, below: Optional[dict], raised: bool,
-                 material=None, *, name: str = "Guards"):
-    """Railings wherever somebody could fall: balconies, stairwells, stairs."""
+                 material=None, *, name: str = "Guards", over_nothing=()):
+    """Railings wherever somebody could fall: balconies, galleries, stairs, shafts."""
     mesh = fills.Mesh()
-    metres = details.balcony_guards(mesh, shell.setting) if raised else 0.0
-    metres += details.well_guards(mesh, shell.setting, wells_of(level, below))
+    metres = 0.0
+    wells = wells_of(level, below)
+    if raised:
+        metres += details.balcony_guards(mesh, shell.setting)
+        wells = wells + [details.Well(list(h)) for h in details.openings_through(level)]
+    metres += details.well_guards(mesh, shell.setting, wells)
+    for o in shell.openings:
+        wall, hole = shell.by_id[o["wall_id"]], shell.hole(o)
+        if opening_fill(o) is None and hole.z0 < 0.5 and \
+                _opens_on(shell, wall, hole, over_nothing):
+            a, b = shell.place(wall, ((hole.u0, 0.0), (hole.u1, 0.0)))
+            details.guard(mesh, a, b, details.FLOOR_FINISH)
+            metres += hole.u1 - hole.u0
     for stair in level.get("stairs") or ():
         metres += details.stair_guards(mesh, stair, shell.setting)
     if not mesh.faces:
@@ -976,20 +1076,22 @@ def build_guards(shell: Shell, level: dict, below: Optional[dict], raised: bool,
     return obj
 
 
-def _roofed_area(shell: Shell, level: dict, above: Sequence[Sequence[XY]]):
+def _roofed_area(shell: Shell, level: dict, above: Sequence[Sequence[XY]],
+                 sky: Sequence[Sequence[XY]] = ()):
     """The part of a storey that needs a roof of its own.
 
-    What its indoor rooms cover, out over the walls round them, less any outdoor
-    room and whatever another storey stands on.
+    What its indoor rooms and its shafts cover, out over the walls round them,
+    less any outdoor room, any courtyard, and whatever another storey stands on.
+    ``sky`` are that storey's own courtyards, where it stands on nothing.
     """
     reach = max([float(w.get("thickness", 0.15)) for w in shell.walls] or [0.2]) + 0.02
     layers: Dict[str, List[Sequence[XY]]] = {
         "envelope": _envelope(level), "above": list(above),
-        "court": list(level.get("footprint_holes") or ()), "rooms": [],
+        "court": details.openings_through(level), "sky": list(sky), "rooms": [],
         "outdoor": [r["polygon"] for r in level.get("rooms", [])
                     if r.get("is_exterior") and r.get("polygon")],
         "well": [s["void"] for s in level.get("stairs") or () if s.get("void")]}
-    for room in level.get("rooms", []):
+    for room in list(level.get("rooms", [])) + details.spaces(level, details.SHAFT):
         ring = outline.clean(room.get("polygon") or ())
         if room.get("is_exterior") or not ring:
             continue
@@ -1002,14 +1104,14 @@ def _roofed_area(shell: Shell, level: dict, above: Sequence[Sequence[XY]]):
                                     (b[0] + dx + dy, b[1] + dy - dx), (b[0] + dx, b[1] + dy)])
     if not layers["rooms"] or not layers["envelope"]:
         return None
-    not_here = {"outdoor", "above", "court", "well"}
+    not_here = {"outdoor", "court", "well"}
     return outline.region(layers, lambda s: "rooms" in s and "envelope" in s
-                          and not s & not_here)
+                          and not s & not_here and ("above" not in s or "sky" in s))
 
 
 def build_roof(shell: Shell, level: dict, materials: Dict[str, object], *,
-               height: float, above: Sequence[Sequence[XY]] = (), stacked: bool = False,
-               name: str = "Roof"):
+               height: float, above: Sequence[Sequence[XY]] = (),
+               sky: Sequence[Sequence[XY]] = (), stacked: bool = False, name: str = "Roof"):
     """A flat roof over what is not covered by another storey, with an upstand.
 
     One slab out to the faces of the walls. The ceilings alone used to be the
@@ -1017,8 +1119,11 @@ def build_roof(shell: Shell, level: dict, materials: Dict[str, object], *,
     ``above`` is the outline of the storey on top, and ``stacked`` says there is
     one: the roof is then only a finish, level with the floor beside it.
     """
-    area = _roofed_area(shell, level, above)
-    if area is None or area.area < 0.5:
+    area = _roofed_area(shell, level, above, sky)
+    # A storey a hand's breadth narrower than the one below leaves a ledge, not
+    # a roof.
+    area = area and area.without_slivers(0.4)
+    if not area or not area.tris:
         return None
     z0 = height if stacked else height + CEILING_SLAB
     z1 = z0 + (details.ROOF_FINISH if stacked else details.ROOF_SLAB)
@@ -1031,7 +1136,8 @@ def build_roof(shell: Shell, level: dict, materials: Dict[str, object], *,
 
     def open_side(middle: XY, out: XY) -> bool:
         p = (middle[0] + out[0] * 0.05, middle[1] + out[1] * 0.05)
-        return not any(outline.inside(p, ring) for ring in above)
+        return not any(outline.inside(p, ring) for ring in above) or \
+            any(outline.inside(p, ring) for ring in sky)
 
     # The slab's own edge is behind the upstand, or against the storey above.
 
@@ -1066,11 +1172,16 @@ def build_ground(model: dict, material=None):
     standing = [[(x + dx, y + dy) for x, y in ring]
                 for _b, l in storeys for dx, dy, z in [level_transform(l)]
                 if abs(z - datum) < 0.5 for ring in _envelope(l)]
+    # The bottom of a courtyard is the ground, unless there is a cellar under it.
+    courts = [[(x + dx, y + dy) for x, y in ring]
+              for _b, l in storeys for dx, dy, z in [level_transform(l)]
+              if abs(z - datum) < 0.5 for ring in details.openings_through(l)]
     if not standing:
         return None
     around = outline.region({"site": [[(x0 - margin, y0 - margin), (x1 + margin, y0 - margin),
                                        (x1 + margin, y1 + margin), (x0 - margin, y1 + margin)]],
-                             "house": standing}, lambda s: s == {"site"})
+                             "house": standing, "court": courts},
+                            lambda s: "site" in s and ("house" not in s or "court" in s))
     if around is None:
         return None
     mesh = fills.Mesh()
@@ -1257,7 +1368,9 @@ def same_storey(level: dict, other: dict) -> bool:
     """
     def plan(l: dict) -> list:
         return [
-            l.get("height"), l.get("footprint_parts"), l.get("footprint_holes"),
+            l.get("height"), l.get("footprint_parts"), l.get("footprint_holes") or [],
+            [(r.get("polygon"), r.get("room_type"), r.get("label"))
+             for r in l.get("spaces") or []],
             [(w["start"], w["end"], w.get("thickness"), w.get("height"))
              for w in l.get("walls", [])],
             [(r.get("polygon"), r.get("holes"), r.get("room_type"), r.get("label"),
@@ -1374,8 +1487,14 @@ def build(model: dict, materials: Optional[Dict[str, object]] = None, *,
             shells[plan] = Shell(level, wall_height)
         shell = shells[plan]
         cut_above = _cuts_by_place(level, "ceiling_cuts")
-        covers = [[(x + level_transform(above)[0] - dx, y + level_transform(above)[1] - dy)
-                   for x, y in ring] for ring in _envelope(above)] if above else []
+        covers, sky = ([[(x + level_transform(above)[0] - dx,
+                          y + level_transform(above)[1] - dy) for x, y in ring]
+                        for ring in rings] if above else []
+                       for rings in (above and _envelope(above),
+                                     above and details.openings_through(above)))
+        # Shafts that have come up from below: no floor in them here.
+        shafts = shafts_through(level, below)
+        through = repr(shafts)
 
         made: Dict[str, List[object]] = {}
         made["walls"] = built.get(same + ("walls", ground), level, lambda: build_walls(
@@ -1386,9 +1505,12 @@ def build(model: dict, materials: Optional[Dict[str, object]] = None, *,
         worn = tuple(getattr(room_floor_material(r, rooms, materials.get("floor")), "name", "")
                      for r in level.get("rooms", []))
         if generate_floor:
-            made["floor"] = built.get(plan + ("floor", ground), level, lambda: build_floors(
+            made["floor"] = built.get(plan + ("floor", ground, through), level, lambda: build_floors(
                 level, materials.get("floor"), name="Floor" + tag, edge=materials.get("trim"),
-                bottom=-GROUND_DROP if ground else -SLAB_THICKNESS))
+                bottom=-GROUND_DROP if ground else -SLAB_THICKNESS, voids=shafts))
+            made["shaft_floors"] = built.get(same + ("shaft_floors", through), level, lambda:
+                                             build_shaft_floors(
+                level, shafts, materials.get("trim"), name="ShaftFloors" + tag))
             made["room_floors"] = built.get(plan + ("room_floors", worn), level, lambda:
                                             build_room_floors(
                 level, rooms, fallback=materials.get("floor")))
@@ -1402,25 +1524,27 @@ def build(model: dict, materials: Optional[Dict[str, object]] = None, *,
                                         lambda: build_ceilings(
                 level, materials.get("ceiling"), height=wall_height, name="Ceiling" + tag,
                 under_floor=above is not None))
-            made["roof"] = built.get(plan + ("roof", cut_above, repr(covers)), level,
+            made["roof"] = built.get(plan + ("roof", cut_above, repr((covers, sky))), level,
                                      lambda: build_roof(
-                shell, level, materials, name="Roof" + tag, above=covers,
+                shell, level, materials, name="Roof" + tag, above=covers, sky=sky,
                 stacked=above is not None, height=float(
                     wall_height or level.get("height")
                     or level.get("default_wall_height", 2.7))))
-        made["openings"] = built.get(same + ("openings",), level, lambda: build_opening_frames(
-            level, materials, suffix=tag, shell=shell, names=built.names, shared=meshes))
+        made["openings"] = built.get(same + ("openings", through), level, lambda: build_opening_frames(
+            level, materials, suffix=tag, shell=shell, names=built.names, shared=meshes,
+            over_nothing=shafts))
         made["trim"] = built.get(plan + ("trim",), level, lambda: build_trim(
             shell, materials, name="Trim" + tag))
         wells = [w.ring for w in wells_of(level, below)]
-        made["guards"] = built.get(plan + ("guards", raised, repr(wells)), level, lambda:
+        made["guards"] = built.get(plan + ("guards", raised, repr(wells), through), level, lambda:
                                    build_guards(
-            shell, level, below, raised, materials.get("metal"), name="Guards" + tag))
+            shell, level, below, raised, materials.get("metal"), name="Guards" + tag,
+            over_nothing=shafts))
 
         kinds = {"walls": "wall", "floor": "floor", "room_floors": "floor",
                  "ceiling": "roof", "roof": "roof", "openings": "opening",
                  # Something to stand on, and never hidden with the roof.
-                 "stairs": "floor", "thresholds": "floor",
+                 "stairs": "floor", "thresholds": "floor", "shaft_floors": "floor",
                  # Fixed to the building; hidden and shown with its structure.
                  "trim": "structure", "guards": "structure"}
         for key, group in made.items():

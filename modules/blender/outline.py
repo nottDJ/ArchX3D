@@ -79,6 +79,22 @@ def inside(p: XY, ring: Ring) -> bool:
     return hit
 
 
+def within(ring: Ring) -> XY:
+    """Some point well inside a polygon: its middle, when that is inside it."""
+    tidy = clean(ring) or [(float(p[0]), float(p[1])) for p in ring]
+    n = len(tidy)
+    middle = (sum(p[0] for p in tidy) / n, sum(p[1] for p in tidy) / n)
+    if inside(middle, tidy):
+        return middle
+    best, found = -1.0, middle
+    for k in range(n):
+        a, b, c = tidy[k - 1], tidy[k], tidy[(k + 1) % n]
+        p = ((a[0] + b[0] + c[0]) / 3.0, (a[1] + b[1] + c[1]) / 3.0)
+        if inside(p, tidy) and distance(p, tidy) > best:
+            best, found = distance(p, tidy), p
+    return found
+
+
 def distance(p: XY, ring: Ring) -> float:
     """How far a point is from a ring's line, inside or out."""
     best = math.inf
@@ -224,6 +240,35 @@ class Region:
     def area(self) -> float:
         return sum(signed_area([self.verts[i] for i in t]) for t in self.tris)
 
+    def without_slivers(self, width: float) -> "Region":
+        """The region less any separate piece narrower than ``width``.
+
+        Narrow by its area over half its outline, which is a strip's width.
+        """
+        joined = {}
+
+        def find(i: int) -> int:
+            while joined.setdefault(i, i) != i:
+                joined[i] = joined[joined[i]]
+                i = joined[i]
+            return i
+        for a, b, c in self.tris:
+            joined[find(a)] = find(b)
+            joined[find(b)] = find(c)
+        area: Dict[int, float] = {}
+        around: Dict[int, float] = {}
+        for t in self.tris:
+            area[find(t[0])] = area.get(find(t[0]), 0.0) + \
+                signed_area([self.verts[i] for i in t])
+        for a, b in self.edges:
+            around[find(a)] = around.get(find(a), 0.0) + math.dist(self.verts[a], self.verts[b])
+        kept = [t for t in self.tris
+                if 2.0 * area[find(t[0])] >= width * around[find(t[0])]]
+        used = sorted({i for t in kept for i in t})
+        number = {i: k for k, i in enumerate(used)}
+        return Region([self.verts[i] for i in used],
+                      [tuple(number[i] for i in t) for t in kept])
+
     def loops(self) -> List[List[XY]]:
         """The outlines, each point where the line really turns."""
         after: Dict[int, List[int]] = {}
@@ -274,6 +319,7 @@ def region(layers: Dict[str, Sequence[Ring]],
     verts: List[object] = []
     faces: List[List[int]] = []
     names: List[str] = []
+    index: Dict[Tuple[int, int], int] = {}
     x0 = y0 = None
     for name in sorted(layers):
         for ring in layers[name]:
@@ -282,9 +328,21 @@ def region(layers: Dict[str, Sequence[Ring]],
                 continue
             if x0 is None:
                 x0, y0 = tidy[0]
-            # About the origin: a sheet can be kilometres from its own.
-            faces.append(list(range(len(verts), len(verts) + len(tidy))))
-            verts += [Vector((x - x0, y - y0)) for x, y in tidy]
+            # About the origin: a sheet can be kilometres from its own. And to
+            # a tenth of a millimetre, one point for each place: two storeys with
+            # one outline are placed a rounding error apart, and the overlay then
+            # loses track of which side of which line it is on.
+            face: List[int] = []
+            for x, y in tidy:
+                key = (round((x - x0) * 1e4), round((y - y0) * 1e4))
+                if key not in index:
+                    index[key] = len(verts)
+                    verts.append(Vector((key[0] / 1e4, key[1] / 1e4)))
+                if not face or index[key] != face[-1]:
+                    face.append(index[key])
+            if len(set(face)) < 3:
+                continue
+            faces.append(face)
             names.append(name)
     if not faces:
         return None
@@ -297,9 +355,9 @@ def region(layers: Dict[str, Sequence[Ring]],
     if not kept:
         return None
     used = sorted({i for t in kept for i in t})
-    index = {i: k for k, i in enumerate(used)}
+    number = {i: k for k, i in enumerate(used)}
     out = Region([(points[i][0] + x0, points[i][1] + y0) for i in used],
-                 [tuple(index[i] for i in t) for t in kept])
+                 [tuple(number[i] for i in t) for t in kept])
     if out.area < 0:
         out = Region(out.verts, [t[::-1] for t in out.tris])
     return out

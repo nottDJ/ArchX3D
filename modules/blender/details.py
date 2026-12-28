@@ -30,10 +30,12 @@ them, and guards leave the way on and off a stair open.
 from __future__ import annotations
 
 import math
+import re
 from typing import Dict, Iterable, List, NamedTuple, Optional, Sequence, Tuple
 
 from . import openings as fills
-from .outline import Areas, clean, distance, grown, runs, signed_area as ring_area, without
+from .outline import (Areas, clean, distance, grown, inside, runs, signed_area as ring_area,
+                      within, without)
 
 XY = Tuple[float, float]
 Span = Tuple[float, float]
@@ -61,6 +63,37 @@ PROBE = 0.02
 PROBE_FAR = 0.15
 
 
+#: Spaces that are not rooms: open to the sky, or running up through the storeys.
+COURTYARD, SHAFT = "courtyard", "shaft"
+#: What a lift is called on a plan.
+_LIFT = re.compile(r"\b(lifts?|elevators?|ascensor|ascenseur|aufzug|fahrstuhl|elevador|"
+                   r"ascensore)\b(?!.*\b(lobby|hall|foyer|corridor|passage|room)\b)",
+                   re.IGNORECASE)
+
+
+def spaces(level: dict, kind: str) -> List[dict]:
+    """A storey's courtyards, or its shafts: ``level["spaces"]``, when it has any."""
+    return [s for s in level.get("spaces") or ()
+            if s.get("room_type") == kind and len(s.get("polygon") or ()) >= 3]
+
+
+def lifts(level: dict) -> List[dict]:
+    """The lifts of a storey, whether listed as shafts or, as they were, as rooms."""
+    return [r for r in list(level.get("spaces") or ()) + list(level.get("rooms") or ())
+            if _LIFT.search(str(r.get("label") or "")) and len(r.get("polygon") or ()) >= 3]
+
+
+def openings_through(level: dict) -> List[Sequence[Sequence[float]]]:
+    """Every hole in a storey's outline: its courtyards and light wells.
+
+    ``footprint_holes`` has them. A courtyard listed only among the spaces is
+    one all the same.
+    """
+    holes = [h for h in level.get("footprint_holes") or () if len(h) >= 3]
+    return holes + [c["polygon"] for c in spaces(level, COURTYARD)
+                    if not any(inside(within(c["polygon"]), h) for h in holes)]
+
+
 class Setting:
     """What is around the walls of one storey.
 
@@ -82,8 +115,10 @@ class Setting:
         parts = level.get("footprint_parts") or (
             [level["footprint"]] if level.get("footprint") else [])
         self.envelope = Areas((clean(p), "in") for p in parts if p)
-        for hole in level.get("footprint_holes") or ():
+        for hole in openings_through(level):
             self.envelope.add(clean(hole), "hole")
+        #: Open to the sky, whatever else claims to be there.
+        self.courts = Areas((clean(c["polygon"]), "court") for c in spaces(level, COURTYARD))
         #: Where a stair stands on this floor.
         self.treads = Areas((step["polygon"], stair.get("id"))
                             for stair in level.get("stairs") or ()
@@ -109,6 +144,8 @@ class Setting:
     def _look(self, p: XY, farther: XY, wall_id: str, walls: Areas, floors: Areas) -> str:
         if any(w != wall_id for w in walls.at(p)):
             return COVERED
+        if self.courts.at(p):
+            return OUTSIDE
         found = self._room(p, floors) or self._room(farther, floors)
         if found is not None:
             return found
@@ -135,7 +172,7 @@ class Setting:
             return self._look(place(u0 + u, v + out * PROBE),
                               place(u0 + u, v + out * PROBE_FAR), wall_id, walls, floors)
 
-        cuts = walls.crossings(a, b) + floors.crossings(a, b)
+        cuts = walls.crossings(a, b) + floors.crossings(a, b) + self.courts.crossings(a, b)
         return [(u0 + s, u0 + e, answer)
                 for s, e, answer in runs(u1 - u0, cuts, say)]
 
@@ -425,16 +462,20 @@ def balcony_guards(mesh: "fills.Mesh", setting: Setting, z: float = FLOOR_FINISH
 
 
 class Well(NamedTuple):
-    """A hole in a floor with a stair coming up through it."""
+    """A hole in a floor, and how a stair comes up through it, if one does."""
 
     ring: List[XY]
-    last: List[XY]          # the tread one steps off on to this floor
-    climb: XY               # the way one is going when stepping off
+    last: List[XY] = []     # the tread one steps off on to this floor
+    climb: XY = (0.0, 0.0)  # the way one is going when stepping off
 
 
 def well_guards(mesh: "fills.Mesh", setting: Setting, wells: Sequence[Well],
                 z: float = FLOOR_FINISH) -> float:
-    """Railings round stairwells, open where the stairs arrive and go on up."""
+    """Railings round holes in a floor, open where a stair arrives or goes on up.
+
+    A courtyard seen from an upper storey is one of these: a gallery round it
+    has no wall on that side.
+    """
     made = 0.0
     onward = [(s["steps"][0]["polygon"], heading(s["steps"], 0))
               for s in setting.level.get("stairs") or () if s.get("steps")]
@@ -448,7 +489,7 @@ def well_guards(mesh: "fills.Mesh", setting: Setting, wells: Sequence[Well],
                 beyond = (p[0] + out[0] * 0.05, p[1] + out[1] * 0.05)
                 if not floors.at(beyond):
                     return False
-                if well.climb[0] * out[0] + well.climb[1] * out[1] > 0.5 and \
+                if well.last and well.climb[0] * out[0] + well.climb[1] * out[1] > 0.5 and \
                         distance(p, well.last) < 0.35:
                     return False
                 return not any(d[0] * out[0] + d[1] * out[1] < -0.5 and
