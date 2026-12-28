@@ -1978,7 +1978,7 @@ def _wall_source_prims(drawing: CadDrawing) -> Tuple[List[Prim], str]:
     walls = drawing.wall_prims()
     if C.has_usable_wall_layers(drawing.layer_survey, drawing.layer_counts):
         return walls, "layer"
-    allowed = {C.WALL, C.UNKNOWN, C.FOOTPRINT, C.STRUCTURE_BELOW, C.HATCH}
+    allowed = {C.WALL, C.UNKNOWN, C.COLUMN, C.FOOTPRINT, C.STRUCTURE_BELOW, C.HATCH}
     geo = [p for p in drawing.prims if p.role in allowed]
     if walls:
         # Unclassified geometry may *add* to walls we already know about; it
