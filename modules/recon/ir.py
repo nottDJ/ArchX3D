@@ -56,7 +56,7 @@ from __future__ import annotations
 
 import json
 import math
-from dataclasses import dataclass, field, asdict
+from dataclasses import dataclass, field, asdict, replace
 from typing import Dict, Iterator, List, Optional, Sequence, Tuple
 
 SCHEMA_VERSION = "archx3d.ir/3.0"
@@ -715,6 +715,17 @@ class Drawing:
         for b in self.buildings:
             for l in b.levels:
                 yield l
+
+    def as_drawn(self) -> "Drawing":
+        """This drawing with only the storeys that were drawn themselves.
+
+        For whatever reads the sheet rather than the building: a plan that
+        stands for nine storeys is on it once. Shares everything with this one.
+        """
+        if not any(l.repeats for l in self.levels()):
+            return self
+        return replace(self, buildings=[
+            replace(b, levels=[l for l in b.levels if not l.repeats]) for b in self.buildings])
 
     def building(self, building_id: str) -> Optional[Building]:
         return next((b for b in self.buildings if b.id == building_id), None)

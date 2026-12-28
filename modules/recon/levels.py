@@ -27,6 +27,13 @@ geometry is never stacked because it happens to be disconnected.
 * Structures carrying distinct level designations become storeys of one
   building, ordered by the designations and registered over each other by
   their walls.
+* One plan can stand for many storeys: ``TYPICAL FLOOR PLAN (1ST TO 9TH
+  FLOOR)`` is nine. It becomes one storey each, all with that plan's geometry
+  (see :mod:`modules.recon.storey_titles` for how the title is read, and
+  :func:`_storeys_of` for how several titles settle one another). A typical
+  plan that does not say which floors it is fills the ones the other titles
+  leave open between them; with nothing to bound it, it is built once. Both
+  are guesses and are put to the user.
 * Structures with no level evidence are separate buildings.
 * Structures with no level evidence whose footprints are *congruent* — the
   same floor plate repeated — could be storeys or twin buildings. That is
@@ -51,9 +58,10 @@ from __future__ import annotations
 
 import math
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Dict, List, Optional, Sequence, Tuple
 
+from . import storey_titles as T
 from .structure import Structure
 
 XY = Tuple[float, float]
@@ -83,11 +91,9 @@ MAX_CELLS = 640
 # Designations in text
 # ---------------------------------------------------------------------------
 
-_ORDINALS = {
-    "FIRST": 1, "SECOND": 2, "THIRD": 3, "FOURTH": 4, "FIFTH": 5, "SIXTH": 6,
-    "SEVENTH": 7, "EIGHTH": 8, "NINTH": 9, "TENTH": 10, "ELEVENTH": 11,
-    "TWELFTH": 12,
-}
+_ORDINALS = T.ORDINALS
+#: Longest first, so "TWENTY FIRST" is never read as "FIRST".
+_ORDINAL = "|".join(sorted(_ORDINALS, key=len, reverse=True))
 _STOREY = r"(?:FLOOR|FLR|LEVEL|LVL|STOREY|STORY)"
 
 #: Strings that mention a floor without naming a plan.
@@ -103,16 +109,8 @@ _SURVEY = re.compile(r"\b(T\s*S|S\s*F|SURVEY|PLOT|WARD|VILLAGE|PATTA|KHASRA)\b")
 # on every Dutch sheet. Text is accent-folded before matching (see _norm).
 _PLAN_WORDS = r"\b(?:PLANS?|PLATTEGROND|GRUNDRISS|PLANTA|PIANTA|PLAAN|PLANTE)\b"
 _FOREIGN_STOREY = (r"(?:VERDIEPING|ETAGE|OBERGESCHOSS|STOCKWERK|STOCK|PLANTA|PISO|"
-                   r"PIANO|KORRUSE|KORRUS|ANDAR|PAVIMENTO)")
-_FOREIGN_ORDINALS = {
-    "EERSTE": 1, "TWEEDE": 2, "DERDE": 3, "VIERDE": 4, "VIJFDE": 5, "ZESDE": 6,
-    "ERSTES": 1, "ZWEITES": 2, "DRITTES": 3, "VIERTES": 4, "FUNFTES": 5,
-    "PREMIER": 1, "PREMIERE": 1, "DEUXIEME": 2, "TROISIEME": 3, "QUATRIEME": 4,
-    "CINQUIEME": 5,
-    "PRIMERA": 1, "PRIMER": 1, "PRIMEIRO": 1, "SEGUNDA": 2, "SEGUNDO": 2,
-    "TERCERA": 3, "TERCER": 3, "TERCEIRO": 3, "CUARTA": 4, "QUINTA": 5,
-    "PRIMO": 1, "SECONDO": 2, "TERZO": 3, "QUARTO": 4, "QUINTO": 5,
-}
+                   r"PIANO|KORRUSE|KORRUS|ANDAR|PAVIMENTO|NIVEAU|NIVEL|LIVELLO)")
+_FOREIGN_ORDINALS = T.FOREIGN_ORDINALS
 _FOREIGN_GROUND = re.compile(
     r"\b(BEGANE GROND|GELIJKVLOERS|ERDGESCHOSS|REZ DE CHAUSSEE|PLANTA BAJA|"
     r"PIANO TERRA|PIANTERRENO|RES DO CHAO|PAVIMENTO TERREO|PARTERRE)\b")
@@ -162,13 +160,42 @@ class LevelTag:
 
     key: float                 # ordering: basement < ground < first < ... < roof
     name: str                  # canonical, e.g. "First floor"
-    kind: str = "level"        # level | roof | typical | site | elevation | section
+    kind: str = "level"        # level | roof | typical | sheet | site | elevation | section
     text: str = ""
     source: str = "title"      # title | layer
+    #: Every storey the plan stands for, when the title names more than one or
+    #: calls the plan typical. Lowest first; ``key`` is the first of them.
+    storeys: Tuple[float, ...] = ()
+    #: ``"odd"`` or ``"even"`` for a typical plan of only those floors.
+    parity: str = ""
+    #: The word that named a storey whose place depends on what else is drawn:
+    #: a stilt floor is the ground floor unless a ground floor is drawn too.
+    slot: str = ""
+    #: How many storeys the title spans, when that was too many to believe.
+    written: int = 0
+
+    @property
+    def top(self) -> bool:
+        """At the top whatever the storeys below are numbered: roof, attic."""
+        return self.kind == "roof" or self.slot in ("attic", "penthouse")
+
+    @property
+    def rank(self) -> float:
+        """Where it sorts. A 99th floor is still below the roof."""
+        return self.key + (1000.0 if self.top else 0.0)
+
+    @property
+    def numbered(self) -> bool:
+        """Whether ``key`` is a storey number, not a place between two."""
+        return not self.top and float(self.key).is_integer() and \
+            self.kind != "typical" and not self.slot
 
     def as_dict(self) -> dict:
-        return {"key": self.key, "name": self.name, "kind": self.kind,
-                "text": self.text, "source": self.source}
+        out = {"key": self.key, "name": self.name, "kind": self.kind,
+               "text": self.text, "source": self.source}
+        if self.storeys:
+            out["storeys"] = list(self.storeys)
+        return out
 
 
 def _norm(text: str) -> str:
@@ -183,20 +210,120 @@ def _norm(text: str) -> str:
     return re.sub(r"\s+", " ", s).strip()
 
 
+def _storey_name(key: float) -> str:
+    """What a numbered storey, or one between two of them, is called."""
+    if key < 0 and float(key).is_integer():
+        n = int(round(-key))
+        return "Basement" if n <= 1 else "Basement %d" % n
+    if key == 0:
+        return "Ground floor"
+    if PODIUM < key < PODIUM + 0.2:
+        return "Podium %d" % round((key - PODIUM) * 1000)
+    if key != int(key):
+        return "Mezzanine"
+    n = int(key)
+    if n <= 12:
+        return "%s floor" % next(k for k, v in _ORDINALS.items() if v == n).title()
+    ending = "th" if 10 < n % 100 < 14 else {1: "st", 2: "nd", 3: "rd"}.get(n % 10, "th")
+    return "%d%s floor" % (n, ending)
+
+
 def _canonical(key: float) -> str:
     if key >= 99:
         return "Roof"
     if key >= 98:
         return "Attic"
-    if key < 0:
-        n = int(round(-key))
-        return "Basement" if n <= 1 else "Basement %d" % n
-    if key == 0:
-        return "Ground floor"
-    if key != int(key):
-        return "Mezzanine"
-    names = {v: k.title() for k, v in _ORDINALS.items()}
-    return "%s floor" % names.get(int(key), "Level %d" % int(key))
+    return _storey_name(key)
+
+
+#: Where storeys without a number stand among those with one.
+UPPER_GROUND, MEZZANINE, PODIUM = 0.3, 0.5, 0.6
+PENTHOUSE, ATTIC, ROOF = 97.0, 98.0, 99.0
+
+#: What stands on a roof, from the bottom up. A sheet set draws several of
+#: them, and each of its plans would otherwise claim to be the one roof.
+_ROOFS = (("lower roof", r"LOWER (?:ROOF|TERRACE)", "Lower roof"),
+          ("terrace", r"TERRACE", "Terrace"),
+          ("headroom", r"HEADROOM|HEAD ROOM|MUMTY|STAIR CABIN", "Headroom"),
+          ("machine room", r"MACHINE ROOM|LMR", "Machine room"),
+          ("tank", r"OHT|(?:OVERHEAD|OVER HEAD|WATER) TANK", "Tank"),
+          ("roof", r"ROOF", "Roof"),
+          ("upper roof", r"UPPER (?:ROOF|TERRACE)|TOP ROOF", "Upper roof"))
+_ROOF_ORDER = ["lower roof", "terrace", "headroom", "machine room", "tank", "roof", "upper roof"]
+
+_ROMAN = {"I": 1, "II": 2, "III": 3, "IV": 4, "V": 5}
+_WHICH = r"(?:\d|I{1,3}|IV|V)"
+
+
+def _which(word: Optional[str]) -> int:
+    return 1 if not word else _ROMAN.get(word) or int(word)
+
+
+def _place_word(s: str, has_plan: bool) -> Optional[Tuple[float, Optional[str], str, str]]:
+    """``(key, name, kind, slot)`` for a storey named by a word, not a number."""
+    storey = bool(re.search(_STOREY, s))
+    m = re.search(r"\bBASEMENT(?: %s)?(?: (%s))?\b" % (_STOREY, _WHICH), s) or \
+        re.search(r"\b(%s) BASEMENT\b" % _WHICH, s)
+    if m:
+        n = _which(m.group(1))
+        ordinal = re.search(r"\b(?:(\d)(?:ST|ND|RD|TH)|(%s)) BASEMENT\b" % _ORDINAL, s)
+        if ordinal:
+            n = int(ordinal.group(1) or _ORDINALS[ordinal.group(2)])
+        elif not m.group(1) and re.search(r"\b(?:LOWER|SUB) BASEMENT\b", s):
+            return -2.0, "Lower basement", "level", ""
+        elif not m.group(1) and re.search(r"\bUPPER BASEMENT\b", s):
+            return -1.0, "Upper basement", "level", ""
+        return -float(max(n, 1)), None, "level", ""
+    if re.search(r"\bCELLAR\b", s):
+        return -1.0, None, "level", ""
+    if re.search(r"\bLOWER GROUND\b", s):
+        return -0.5, "Lower ground floor", "level", ""
+    if re.search(r"\bUPPER GROUND\b", s):
+        return UPPER_GROUND, "Upper ground floor", "level", ""
+    if re.search(r"\bSTILT\b", s):
+        return 0.0, "Stilt floor", "level", "stilt"
+    m = re.search(r"\bPODIUM(?: %s)?(?: (%s))?\b" % (_STOREY, _WHICH), s)
+    if m and (storey or has_plan):
+        if not m.group(1):
+            return PODIUM, "Podium", "level", "podium"
+        return PODIUM + _which(m.group(1)) / 1000.0, None, "level", "podium"
+    m = re.search(r"\bPARKING %s(?: P?(\d))?\b" % _STOREY, s) or \
+        re.search(r"\b(?:LEVEL|FLOOR) P(\d)\b", s)
+    if m:
+        if m.group(1):
+            return -float(m.group(1)), "Parking %s" % m.group(1), "level", "parking level"
+        return 0.0, "Parking floor", "level", "parking"
+    if re.search(r"\bGROUND %s\b" % _STOREY, s) or \
+            (has_plan and re.search(r"\bGF\b|\bGROUND\b", s)):
+        return 0.0, None, "level", ""
+    m = re.search(r"\bMEZZ(?:ANINE)?(?: %s)?(?: (%s))?\b" % (_STOREY, _WHICH), s)
+    if m:
+        n = _which(m.group(1))
+        return MEZZANINE + (n - 1) / 1000.0, None if n == 1 else "Mezzanine %d" % n, "level", ""
+    m = re.search(r"\b(LOWER |UPPER )?PENTHOUSE(?: (?:%s ?)?(%s)\b)?" % (_STOREY, _WHICH), s)
+    if m and (storey or has_plan or len(s.split()) <= 2):
+        n = 2 if m.group(1) == "UPPER " else _which(m.group(2))
+        return PENTHOUSE + (n - 1) / 1000.0, "Penthouse" if n == 1 and not m.group(1) else \
+            "Penthouse %d" % n, "level", "penthouse"
+    return None
+
+
+def _roof_word(s: str, has_plan: bool) -> Optional[Tuple[float, Optional[str], str, str]]:
+    if not (has_plan or re.search(_STOREY, s)):
+        return None
+    for slot, pattern, _name in sorted(_ROOFS, key=lambda r: -len(r[0])):
+        if re.search(r"\b(?:%s)\b" % pattern, s):
+            return ROOF, "Roof", "roof", slot
+    if re.search(r"\b(?:ATTIC|LOFT)\b", s):
+        return ATTIC, "Attic", "level", "attic"
+    return None
+
+
+#: Storeys a building has one of, somewhere among the numbered ones.
+_ONCE = re.compile(r"\b(REFUGE|SERVICE|MECHANICAL|TRANSFER|PLANT ROOM|AMENITY|AMENITIES) %s\b"
+                   % _STOREY)
+#: And ones that stand at the entrance, whatever the ground is called.
+_ENTRANCE = re.compile(r"\b(MAIN|ENTRY|ENTRANCE|LOBBY|STREET) %s\b" % _STOREY)
 
 
 def parse_level(text: str) -> Optional[LevelTag]:
@@ -209,53 +336,74 @@ def parse_level(text: str) -> Optional[LevelTag]:
     if not s:
         return None
     s = re.sub(r"\bSCALE\b.*$", "", s).strip()
+    if not s:
+        return None
+
+    def tag(key: float, name: Optional[str] = None, kind: str = "level", **more) -> LevelTag:
+        return LevelTag(key=key, name=name or _canonical(key), kind=kind,
+                        text=text.strip(), **more)
+
+    stated = T.read(text)
+    if stated is not None:
+        rest = stated.rest
+        if _NOT_A_TITLE.search(rest) or len(rest.split()) > 8 or \
+                re.search(r"\b(?:SECTION(?:AL)?|ELEVATIONS?|STAIRS?|STAIRCASE|LIFT|SHAFT|"
+                          r"TOILETS?|DOORS?|WINDOWS?|UNIT PLANS?)\b", rest):
+            stated = None
+            if len(s.split()) > 8 or _NOT_A_TITLE.search(s):
+                return None
+        elif stated.several_plans:
+            return tag(0.0, "Several plans", "sheet")
+        elif stated.storeys:
+            keys = tuple(float(v) for v in stated.storeys)
+            if re.search(r"\bPODIUM\b", rest) and min(keys) > 0 and max(keys) < 20 and \
+                    not re.search(r"\d(?:ST|ND|RD|TH)\b", T.fold(text)):
+                # "PODIUM LEVELS 1 TO 4" counts podiums, under the 1st floor.
+                keys = tuple(PODIUM + k / 1000.0 for k in keys)
+            return tag(keys[0], _storey_name(keys[0]), storeys=keys, parity=stated.parity,
+                       written=stated.written)
+        else:
+            found = _place_word(rest, True) or _roof_word(rest, True)
+            if found is not None and found[3] not in ("parking",):
+                key, name, kind, slot = found
+                return tag(key, name, kind, slot=slot)
+            return tag(1.5, "Typical floor", "typical", parity=stated.parity)
+
     words = s.split()
-    if not words or len(words) > 8:
+    if len(words) > 8:
         return None
     if _NOT_A_TITLE.search(s):
         return None
     has_plan = bool(re.search(_PLAN_WORDS, s))
-
-    def tag(key: float, name: Optional[str] = None, kind: str = "level") -> LevelTag:
-        return LevelTag(key=key, name=name or _canonical(key), kind=kind,
-                        text=text.strip())
 
     if re.search(r"\bELEVATIONS?\b", s) and not re.search(_STOREY, s):
         return tag(0, "Elevation", "elevation")
     if re.search(r"\bSECTION(AL)?\b", s):
         return tag(0, "Section", "section")
 
-    m = re.search(r"\bBASEMENT(?:\s+(\d+))?\b", s)
+    # "LEVEL -1", and not "LEVEL - 1" or "LEVEL-1", is below the ground.
+    if re.search(r"\b(?:LEVEL|FLOOR|NIVEAU|NIVEL|LIVELLO|PLANTA|PISO|PIANO|ETAGE) -(\d)\b(?!\d)",
+                 T.fold(text)):
+        m = re.search(r" -(\d)\b", T.fold(text))
+        return tag(-float(m.group(1)))
+
+    number = _number_of(s, has_plan, words)
+    if number is not None and not re.search(r"\bBASEMENT\b", s) and \
+            _roof_word(s, has_plan) is None:
+        placed = _place_word(s, has_plan)
+        if placed is None or placed[3] in ("stilt", "podium", "parking"):
+            return tag(number)          # "PODIUM FLOOR PLAN (2ND FLOOR)"
+    placed = _place_word(s, has_plan) or _roof_word(s, has_plan)
+    if placed is not None:
+        key, name, kind, slot = placed
+        return tag(key, name, kind, slot=slot)
+    m = _ONCE.search(s)
     if m:
-        return tag(-float(m.group(1) or 1))
-    if re.search(r"\bCELLAR\b", s):
-        return tag(-1.0)
-    if re.search(r"\bLOWER GROUND\b", s):
-        return tag(-0.5, "Lower ground floor")
-    if re.search(r"\bUPPER GROUND\b", s):
-        return tag(0.5, "Upper ground floor")
-    if re.search(r"\bSTILT\b|\bPARKING %s\b|\bPODIUM\b" % _STOREY, s):
-        return tag(0.0, "Stilt floor")
-    if re.search(r"\bGROUND %s\b" % _STOREY, s) or \
-            (has_plan and re.search(r"\bGF\b|\bGROUND\b", s)):
-        return tag(0.0)
-    if re.search(r"\bMEZZ(ANINE)?\b", s):
-        return tag(0.5)
-    if re.search(r"\bTYPICAL %s\b" % _STOREY, s):
-        return tag(1.5, "Typical floor", "typical")
-    if re.search(r"\b(ROOF|TERRACE|HEADROOM)\b", s) and \
-            (has_plan or re.search(_STOREY, s)):
-        return tag(99.0, "Roof", "roof")
-    m = re.search(r"\b(%s) %s\b" % ("|".join(_ORDINALS), _STOREY), s)
-    if m:
-        return tag(float(_ORDINALS[m.group(1)]))
-    # "FLOOR - FIRST": the way a title block's form is filled in.
-    m = re.search(r"\b%s (%s|GROUND)\b" % (_STOREY, "|".join(_ORDINALS)), s)
-    if m and (has_plan or len(words) == 2):
-        return tag(float(_ORDINALS.get(m.group(1), 0)))
-    m = re.search(r"\b(\d{1,2}) ?(?:ST|ND|RD|TH) %s\b" % _STOREY, s)
-    if m:
-        return tag(float(int(m.group(1))))
+        return tag(1.5, "%s floor" % m.group(1).capitalize(), "typical", slot="once")
+    if _ENTRANCE.search(s):
+        return tag(0.0, "%s floor" % _ENTRANCE.search(s).group(1).capitalize(), slot="entrance")
+    if re.search(r"\bGARDEN (?:LEVEL|LVL)\b", s):
+        return tag(-0.5, "Garden level")
     m = re.search(r"\b%s (\d{1,2})\b" % _STOREY, s)
     if m and (has_plan or len(words) <= 3):
         return tag(float(int(m.group(1))))
@@ -270,15 +418,32 @@ def parse_level(text: str) -> Optional[LevelTag]:
             if re.search(r"\b%s\b" % token, s):
                 return tag(key)
         if re.search(r"\bUPPER %s\b" % _STOREY, s):
-            return tag(1.0, "Upper floor")
+            return tag(1.0, "Upper floor", slot="upper")
         if re.search(r"\bLOWER %s\b" % _STOREY, s):
-            return tag(0.0, "Lower floor")
+            return tag(0.0, "Lower floor", slot="lower")
+        if re.search(r"\b(?:MIDDLE|MID|INTERMEDIATE) %s\b" % _STOREY, s):
+            return tag(MEZZANINE, "Middle level")
         if re.search(r"\b(SITE|LOCATION|KEY|LAYOUT)\b", s):
             return tag(0.0, "Site plan", "site")
     foreign = _parse_foreign(s, has_plan)
     if foreign is not None:
         key, name, kind = foreign
-        return tag(key, name, kind)
+        return tag(key, name, kind, slot="attic" if key == ATTIC else "")
+    return None
+
+
+def _number_of(s: str, has_plan: bool, words: Sequence[str]) -> Optional[float]:
+    """The one storey a title numbers in English, by ordinal."""
+    m = re.search(r"\b(%s) %s\b" % (_ORDINAL, _STOREY), s)
+    if m:
+        return float(_ORDINALS[m.group(1)])
+    # "FLOOR - FIRST": the way a title block's form is filled in.
+    m = re.search(r"\b%s (%s|GROUND)\b" % (_STOREY, _ORDINAL), s)
+    if m and (has_plan or len(words) == 2):
+        return float(_ORDINALS.get(m.group(1), 0))
+    m = re.search(r"\b(\d{1,3}) ?(?:ST|ND|RD|TH) %s\b" % _STOREY, s)
+    if m and int(m.group(1)) <= T.MAX_STOREY:
+        return float(int(m.group(1)))
     return None
 
 
@@ -289,13 +454,20 @@ def parse_building(text: str) -> Optional[str]:
     and are excluded: they name a parcel, not a structure.
     """
     s = _norm(text)
-    if not s or _SURVEY.search(s) or len(s.split()) > 8:
+    if not s or _SURVEY.search(s) or len(s.split()) > 10:
         return None
-    m = re.search(r"\b(BLOCK|BLDG|BUILDING|TOWER|WING)\s+(?:NO\s+)?([A-Z]|\d{1,3})\b", s)
+    m = _BUILDING.search(T.fold(text).replace(".", " ").replace("-", " "))
     if not m:
         return None
     word = {"BLDG": "BUILDING"}.get(m.group(1), m.group(1))
-    return "%s %s" % (word, m.group(2))
+    names = [m.group(2)] + re.findall(r"\b([A-Z]|\d{1,3})\b", m.group(3))
+    return "%s %s" % (word, " & ".join(names))
+
+
+#: A designation of one building, or of several alike: ``TOWER A & B``.
+_BUILDING = re.compile(
+    r"\b(BLOCK|BLDG|BUILDING|TOWER|WING)(?:S\b)?\s+(?:NO\s+)?([A-Z]|\d{1,3})\b"
+    r"((?:\s*(?:&|,|/|\bAND\b)\s*(?:[A-Z]|\d{1,3})\b(?!\s*(?:FLOORS?|LEVELS?|BHK)\b))*)")
 
 
 #: Level tokens in layer names: ``GF-WALL``, ``L02_A-WALL``, ``1F-WALLS``.
@@ -352,19 +524,85 @@ class Title:
 def collect_titles(labels: Sequence) -> List[Title]:
     """Every label that reads as a plan or building title, schedules removed."""
     out: List[Title] = []
-    for t in labels:
-        level = parse_level(t.text)
-        building = parse_building(t.text)
+    joined, spent = _joined_lines(labels)
+    for t, text, extent in joined + [(t, t.text, _extent(t)) for t in labels
+                                     if t.id not in spent]:
+        level = parse_level(text)
+        building = parse_building(text)
         if level is None and building is None:
             continue
-        extent = t.extent or (t.point[0], t.point[1],
-                              t.point[0] + max(t.height, 0.1),
-                              t.point[1] + max(t.height, 0.1))
-        out.append(Title(label_id=t.id, text=t.text.strip(), extent=extent,
+        sheet = level is not None and level.kind == "sheet"
+        out.append(Title(label_id=t.id, text=text.strip(), extent=extent,
                          height=max(t.height, 1e-6), point=t.point,
-                         level=level, building=building))
+                         level=level, building=building,
+                         rejected="it names several plans, not one of them" if sheet else ""))
     _reject_schedules(out)
     return out
+
+
+def _extent(t) -> Tuple[float, float, float, float]:
+    return t.extent or (t.point[0], t.point[1],
+                        t.point[0] + max(t.height, 0.1), t.point[1] + max(t.height, 0.1))
+
+
+#: A line that breaks off where the storeys of a title continue on the next.
+_BREAKS_OFF = re.compile(r"(?:\b(?:TO|THRU|THROUGH|AND|FROM|TYP|TYPICAL)|[-,&/(])\W*$")
+
+
+def _joined_lines(labels: Sequence) -> Tuple[List[tuple], set]:
+    """Titles written on two lines, joined: ``(label, text, extent)``.
+
+    ``TYPICAL FLOOR PLAN`` over ``(1ST TO 9TH FLOOR)`` is one title. Read
+    apart, the first line does not say which storeys it means and the two look
+    like rows of a floor schedule. Lines are joined only where the first one
+    is unfinished: a typical plan that names no floor, or a line that breaks
+    off in the middle of a range. Two rows of a schedule are neither.
+    """
+    def unfinished(text: str) -> bool:
+        if _BREAKS_OFF.search(T.fold(text)):
+            return True
+        said = T.read(text)
+        return said is not None and not said.several_plans and not said.storeys
+
+    out: List[tuple] = []
+    spent: set = set()
+    firsts = [t for t in labels if len(t.text or "") <= 60 and unfinished(t.text)]
+    if not firsts:
+        return out, spent
+    others = [t for t in labels if len(t.text or "") <= 60 and
+              (re.search(r"\d", t.text or "") or T.read(t.text) is not None or
+               parse_level(t.text) is not None)]
+    for a in firsts:
+        ax0, ay0, ax1, ay1 = _extent(a)
+        best = None
+        for b in others:
+            if b is a or b.id in spent or a.id in spent:
+                continue
+            bx0, by0, bx1, by1 = _extent(b)
+            h = max(a.height, b.height, 1e-6)
+            if min(a.height, b.height) < 0.4 * h:
+                continue
+            below = by1 <= ay0 + 0.5 * h and ay0 - by1 <= 1.5 * h and \
+                min(ax1, bx1) > max(ax0, bx0)
+            beside = bx0 >= ax1 - 0.5 * h and bx0 - ax1 <= 3.0 * h and \
+                min(ay1, by1) - max(ay0, by0) >= 0.5 * min(ay1 - ay0, by1 - by0)
+            if not (below or beside):
+                continue
+            both = "%s %s" % (a.text.strip(), b.text.strip())
+            said = T.read(both)
+            alone = T.read(b.text)
+            if said is None or len(said.storeys) < 2 or (
+                    alone is None and parse_level(b.text) is not None
+                    and not _BREAKS_OFF.search(T.fold(a.text))):
+                continue            # the next row, naming a storey of its own
+            gap = max(ay0 - by1, bx0 - ax1, 0.0)
+            if best is None or gap < best[0]:
+                best = (gap, b, both, (min(ax0, bx0), min(ay0, by0),
+                                       max(ax1, bx1), max(ay1, by1)))
+        if best is not None:
+            spent.update((a.id, best[1].id))
+            out.append((a, best[2], best[3]))
+    return out, spent
 
 
 def _reject_schedules(titles: List[Title]) -> None:
@@ -374,7 +612,7 @@ def _reject_schedules(titles: List[Title]) -> None:
     x; a plan title stands alone under its plan. Two or more level
     designations in such a column are all rejected.
     """
-    cands = [t for t in titles if t.level is not None]
+    cands = [t for t in titles if t.level is not None and not t.rejected]
     cands.sort(key=lambda t: (round(t.point[0], 1), -t.point[1]))
     used = set()
     for i, a in enumerate(cands):
@@ -386,7 +624,8 @@ def _reject_schedules(titles: List[Title]) -> None:
             if abs(b.point[0] - a.point[0]) <= 2.0 * h and \
                     abs(b.point[1] - a.point[1]) <= 3.0 * h * max(len(column), 1):
                 column.append(b)
-        if len(column) >= 2:
+        # The same storey named twice is a title in two languages, not a list.
+        if len({(t.level.kind, t.level.key, t.level.storeys) for t in column}) >= 2:
             for t in column:
                 if id(t) not in used:
                     used.add(id(t))
@@ -704,52 +943,63 @@ _FLOOR_MARK = r"(?:F\.? ?F\.? ?L|F\.? ?G\.? ?L|FIN(?:ISHED|\.)? FLOOR LEVEL)\.?"
 _SLAB_MARK = r"(?:S\.? ?S\.? ?L|S\.? ?F\.? ?L|T\.? ?O\.? ?S)\.?"
 _PLAIN_MARK = r"(?:LVL|LEVEL|LEV|EL|ELEV|RL)\.?"
 _MARK = re.compile(
-    r"(?P<prefix>%s|%s|%s)?\s*[:=@]?\s*(?P<sign>[+\-\u00b1\u2212])?"
+    r"(?P<prefix>%s|%s|%s)?\s*[:=@]?\s*(?:(?P<sign>[+\u00b1])\s*|(?P<minus>[\-\u2212]))?"
     r"(?P<value>\d+'\s*-?\s*\d+(?:\s+\d+/\d+)?\"|\d+(?:[.,]\d+)?)\s*(?P<unit>MM|M)?\.?"
-    % (_FLOOR_MARK, _SLAB_MARK, _PLAIN_MARK))
+    r"(?:\s*(?P<suffix>%s|%s|%s)(?![A-Z0-9]))?"
+    % ((_FLOOR_MARK, _SLAB_MARK, _PLAIN_MARK) * 2))
 
 
 def parse_mark(text: str, *, within: bool = False) -> Optional[Tuple[float, int]]:
     """A floor level written on a plan, as ``(metres, rank)``.
 
     Rank 0 names a finished floor (``FFL +3.150``), 1 a structural one
-    (``SSL +3.100``), 2 is a bare mark (``+3.150``). A bare number counts only
-    with a sign and written the way levels are, to two or three decimals or in
-    feet and inches: ``3150`` is a dimension, ``+3.150`` is a level.
-    ``within`` also finds a mark inside a longer text, such as a title.
+    (``SSL +3.100``), 2 is a bare mark (``+3.150``, ``+3.00 LVL``). A bare
+    number counts only with a sign and written the way levels are, to two or
+    three decimals or in feet and inches: ``3150`` is a dimension, ``+3.150``
+    is a level. ``within`` also finds a mark inside a longer text, such as a
+    title.
     """
+    return next(iter(_marks(text, within=within)), None)
+
+
+def _marks(text: str, *, within: bool) -> List[Tuple[float, int]]:
+    """Every floor level in a text, in the order written; see :func:`parse_mark`."""
     from .dimensions import parse, plain
     s = re.sub(r"%%[pP]", "\u00b1", text or "")
     s = plain(re.sub(r"[()\[\]]", " ", s))
+    out: List[Tuple[float, int]] = []
     for m in ([_MARK.fullmatch(s)] if not within else _MARK.finditer(s)):
         if m is None:
             continue
-        prefix, sign, number = m.group("prefix"), m.group("sign"), m.group("value")
+        word = m.group("prefix") or m.group("suffix")
+        sign, number = m.group("sign") or m.group("minus"), m.group("value")
         rank = 2
-        if prefix:
-            rank = 0 if re.fullmatch(_FLOOR_MARK, prefix) else \
-                1 if re.fullmatch(_SLAB_MARK, prefix) else 2
+        if word:
+            rank = 0 if re.fullmatch(_FLOOR_MARK, word) else \
+                1 if re.fullmatch(_SLAB_MARK, word) else 2
         if within and not (rank < 2 or sign):
             continue
         if "'" in number:
             written = parse(number)
-            if written is None or not (sign or prefix):
+            if written is None or not (sign or word):
                 continue
             value = written.value * 0.0254
         else:
             decimals = re.split(r"[.,]", number)
             value = float(number.replace(",", "."))
-            if len(decimals) == 2 and len(decimals[1]) in (2, 3) and m.group("unit") != "MM":
+            if len(decimals) == 2 and m.group("unit") != "MM" and (
+                    len(decimals[1]) in (2, 3) or word and sign):
                 pass                                    # metres, as levels are written
             elif len(decimals) == 1 and m.group("unit") == "MM" or \
-                    len(decimals) == 1 and rank < 2 and (value == 0 or value >= 100):
-                value *= 0.001                          # FFL 3150
+                    len(decimals) == 1 and rank < 2 and (value == 0 or value >= 100) or \
+                    len(decimals) == 1 and word and sign and (value == 0 or value >= 1000):
+                value *= 0.001                          # FFL 3150, +6400 LVL
             else:
                 continue
-            if not (sign or prefix):
+            if not (sign or word):
                 continue
-        return (-value if sign in ("-", "\u2212") else value), rank
-    return None
+        out.append((-value if sign in ("-", "\u2212") else value, rank))
+    return out
 
 
 def _storey_mark(spec: "LevelSpec", labels: Sequence) -> Tuple[Optional[float], str]:
@@ -784,6 +1034,49 @@ def _storey_mark(spec: "LevelSpec", labels: Sequence) -> Tuple[Optional[float], 
         counts[best], "" if counts[best] == 1 else "s", text.strip())
 
 
+def _plan_marks(specs: Sequence["LevelSpec"], labels: Sequence
+                ) -> Tuple[Dict[int, Tuple[float, str]], str]:
+    """Floor levels written on one plan for the storeys it stands for.
+
+    ``(by position in specs, why not)``. A typical plan carries a level for
+    every storey (``+3.00, +6.00, +9.00``), or its first and last, or only its
+    first. Any other number of levels says nothing about which is which.
+    """
+    base = specs[0]
+    titled = [v for v, _r in _marks(base.title or "", within=True)]
+    if titled:
+        values, why = titled, "its title %r" % base.title
+    else:
+        x0, y0, x1, y1 = base.structure.bounds
+        ranked: Dict[int, List[float]] = {}
+        for t in labels:
+            if not (x0 - MARK_REACH <= t.point[0] <= x1 + MARK_REACH and
+                    y0 - MARK_REACH <= t.point[1] <= y1 + MARK_REACH):
+                continue
+            got = _marks(t.text, within=False)
+            if not got:
+                several = _marks(t.text, within=True)
+                got = several if len(several) >= 2 else []
+            for value, rank in got:
+                ranked.setdefault(rank, []).append(value)
+        if not ranked:
+            return {}, ""
+        values, why = ranked[min(ranked)], "the levels marked on its plan"
+    levels = sorted({round(v, 3) for v in values})
+    last = len(specs) - 1
+    if len(levels) == len(specs):
+        return {n: (v, why) for n, v in enumerate(levels)}, ""
+    if len(levels) == 2 and STOREY_BAND[0] <= (levels[1] - levels[0]) / last <= STOREY_BAND[1]:
+        return {0: (levels[0], why), last: (levels[1], why)}, ""
+    if len(levels) == 1:
+        return {0: (levels[0], why)}, ""
+    value, said = _storey_mark(base, labels)
+    if value is not None:
+        return {0: (value, said)}, ""
+    return {}, "%d different levels are marked on it, for %d storeys" % (
+        len(levels), len(specs))
+
+
 def written_elevations(levels: Sequence["LevelSpec"], ground: int, labels: Sequence,
                        review: List[Dict[str, object]]
                        ) -> Dict[int, Tuple[float, str]]:
@@ -797,6 +1090,14 @@ def written_elevations(levels: Sequence["LevelSpec"], ground: int, labels: Seque
     found: Dict[int, Tuple[float, str]] = {}
     unclear: List[str] = []
     for n, spec in enumerate(levels):
+        same = [m for m, other in enumerate(levels) if other.structure is spec.structure]
+        if len(same) > 1:
+            if n == same[0]:
+                marks, why = _plan_marks([levels[m] for m in same], labels)
+                found.update({same[k]: v for k, v in marks.items()})
+                if why:
+                    unclear.append("%s: %s" % (spec.tag.name, why))
+            continue
         value, why = _storey_mark(spec, labels)
         if value is not None:
             found[n] = (value, why)
@@ -852,6 +1153,8 @@ class LevelSpec:
     name: str = "Level 0"
     confidence: float = 1.0
     evidence: List[str] = field(default_factory=list)
+    #: The storey this one copies, when their one plan stands for several.
+    repeats: Optional["LevelSpec"] = None
 
 
 @dataclass
@@ -986,17 +1289,401 @@ def _chosen(storeys, plans: Sequence[Structure]) -> Optional[List[List[str]]]:
     return groups
 
 
-def _tag_stack(specs: List["LevelSpec"]) -> None:
-    """Names for storeys put in order by hand, keeping those the drawing gives."""
-    keys = [s.tag.key if s.tag is not None else None for s in specs]
-    if None not in keys and all(a < b for a, b in zip(keys, keys[1:])):
-        return
-    first = next(((n, k) for n, k in enumerate(keys)
-                  if k is not None and float(k).is_integer() and k < 90), (0, 0.0))
+def _tag_stack(specs: List["LevelSpec"], review: List[Dict[str, object]],
+               top: Optional[int] = None) -> List["LevelSpec"]:
+    """The storeys of plans put in order by hand, named as the drawing names them.
+
+    A plan that stands for several storeys still does: the order says which
+    plan is above which, not how many floors there are. Where the order given
+    is the drawing's own, the storeys are the drawing's own too, so plans for
+    odd and even floors go on alternating. Otherwise each plan's storeys are
+    stacked together, in the order given.
+    """
+    if all(s.tag is not None for s in specs):
+        mine: List[Dict[str, object]] = []
+        storeys, _why = _storeys_of(specs, mine, top)
+        if storeys is not None and [s.structure.id for s in storeys if s.repeats is None] == \
+                [s.structure.id for s in specs]:
+            review.extend(mine)
+            return storeys
+        review.extend(r for r in mine if r["code"] != "STOREYS_NOT_DRAWN")
+    counts = [max(1, len(s.tag.storeys)) if s.tag is not None else 1 for s in specs]
+    starts = [sum(counts[:n]) for n in range(len(specs))]
+    first = next(((starts[n], s.tag.key) for n, s in enumerate(specs)
+                  if s.tag is not None and float(s.tag.key).is_integer()
+                  and s.tag.key < 90 and not s.tag.top), (0, 0.0))
+    out: List[LevelSpec] = []
     for n, spec in enumerate(specs):
-        key = float(first[1] + n - first[0])
-        if spec.tag is None or spec.tag.key != key:
-            spec.tag = LevelTag(key=key, name=_canonical(key), source="confirmed")
+        base = None
+        for k in range(counts[n]):
+            key = float(first[1] + starts[n] + k - first[0])
+            tag = spec.tag
+            if tag is None or tag.key != key or tag.storeys:
+                # A roof put on top is still a roof; it is not the tenth floor.
+                keep = tag is not None and tag.top and n == len(specs) - 1 and max(counts) > 1
+                if not keep:
+                    tag = LevelTag(key=key, name=_canonical(key), source="confirmed")
+            if base is None:
+                spec.tag = tag
+                base = spec
+                out.append(spec)
+            else:
+                out.append(_copy_of(base, tag))
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Which storeys the plans of one building are
+# ---------------------------------------------------------------------------
+
+def _copy_of(original: "LevelSpec", tag: LevelTag) -> "LevelSpec":
+    return LevelSpec(structure=original.structure, tag=tag,
+                     designation=original.designation, title=original.title,
+                     evidence=["repeats the plan of the %s" % original.tag.name.lower()],
+                     repeats=original)
+
+
+def _merge_tags(tags: Sequence[LevelTag]) -> Optional[LevelTag]:
+    """One reading of a plan that carries several titles, or ``None``.
+
+    Titles agree when they name the same storeys, or when one says more than
+    the other: ``TYPICAL FLOOR PLAN`` beside ``1ST TO 9TH FLOOR``.
+    """
+    def covers(t: LevelTag) -> set:
+        return set(t.storeys) or ({t.key} if t.kind != "typical" else set())
+    best = max(tags, key=lambda t: (len(covers(t)), t.kind != "typical"))
+    whole = covers(best)
+    for t in tags:
+        if t.kind != best.kind and t.kind != "typical":
+            return None
+        if not covers(t) <= whole:
+            return None
+    return best
+
+
+def _names(keys: Sequence[float]) -> str:
+    """Storeys for a sentence: ``first to ninth floor``."""
+    keys = sorted(keys)
+    said: List[str] = []
+    n = 0
+    while n < len(keys):
+        m = n
+        while m + 1 < len(keys) and keys[m + 1] - keys[m] == 1:
+            m += 1
+        a, b = _storey_name(keys[n]).lower(), _storey_name(keys[m]).lower()
+        said += [a] if m == n else [a, b] if m == n + 1 else [
+            "%s to %s" % (re.sub(r" floor$", "", a) if b.endswith(" floor") else a, b)]
+        n = m + 1
+    return ", ".join(said[:6]) + (" and %d more" % (len(said) - 6) if len(said) > 6 else "")
+
+
+def _settle_words(specs: Sequence["LevelSpec"]) -> None:
+    """Places for storeys named by a word, among the ones drawn beside them.
+
+    ``STILT FLOOR`` is the ground floor, until the set has a ``GROUND FLOOR``
+    as well; then it is the one under it. The same goes for the other words
+    that take a number's place only where nothing else has it.
+    """
+    def others(spec, key):
+        return any(o is not spec and o.tag.kind != "typical" and not o.tag.top and
+                   key in (o.tag.storeys or (o.tag.key,)) for o in specs)
+
+    def move(spec, key, name=None):
+        spec.tag = replace(spec.tag, key=key, name=name or spec.tag.name)
+
+    for spec in specs:
+        slot = spec.tag.slot
+        if slot == "stilt" and others(spec, 0.0):
+            move(spec, -0.2)
+        elif slot == "parking" and others(spec, 0.0):
+            move(spec, -0.3)
+        elif slot == "lower" and others(spec, 0.0):
+            move(spec, -0.5)
+        elif slot == "upper" and others(spec, 1.0):
+            # "FIRST FLOOR" and "UPPER FLOOR" are the two floors of a house.
+            move(spec, 1.0 + max(k for o in specs if o is not spec and not o.tag.top
+                                 and o.tag.kind != "typical"
+                                 for k in (o.tag.storeys or (o.tag.key,))))
+    roofs = [s for s in specs if s.tag.kind == "roof"]
+    if len(roofs) > 1 and len({s.tag.slot for s in roofs}) == len(roofs):
+        for spec in roofs:
+            place = _ROOF_ORDER.index(spec.tag.slot) if spec.tag.slot in _ROOF_ORDER else 5
+            move(spec, ROOF + place / 100.0,
+                 next((n for slot, _p, n in _ROOFS if slot == spec.tag.slot), None))
+
+
+def _storeys_of(specs: Sequence["LevelSpec"], review: List[Dict[str, object]],
+                top: Optional[int] = None
+                ) -> Tuple[Optional[List["LevelSpec"]], str]:
+    """Every storey of one building, lowest first, or ``None`` and why not.
+
+    ``specs`` are its titled plans. One that stands for several storeys comes
+    back as that many, the lowest being the plan itself and the rest marked as
+    repeating it. ``top`` is the highest storey the sheet says the building has
+    (``G+9``), if it says.
+
+    Where two titles claim one storey, the narrower claim has it: a set with a
+    typical plan for the 1st to 14th floors and one for the 7th means that the
+    7th is different. A typical plan that names no storeys has the ones nobody
+    claims.
+    """
+    _settle_words(specs)
+    claims: Dict[int, set] = {}
+    for n, spec in enumerate(specs):
+        tag = spec.tag
+        if tag.kind == "typical":
+            claims[n] = set()
+        else:
+            claims[n] = {k + (1000.0 if tag.top else 0.0) for k in (tag.storeys or (tag.key,))}
+        if tag.written:
+            review.append({
+                "code": "STOREY_COUNT_CAPPED",
+                "message": "%r stands for %d storeys, which is more than are built "
+                           "from one plan; the first %d were built"
+                           % (tag.text, tag.written, len(tag.storeys)),
+                "structures": [spec.structure.id]})
+
+    size = {n: len(c) for n, c in claims.items()}
+    for key in sorted(set().union(*claims.values())):
+        who = [n for n in claims if key in claims[n]]
+        if len(who) < 2:
+            continue
+        narrow = min(size[n] for n in who)
+        mine = [n for n in who if size[n] == narrow]
+        if len(mine) > 1:
+            return None, "the %s is titled more than once" % _claimed_name(specs, claims, key)
+        for n in who:
+            if n != mine[0]:
+                claims[n].discard(key)
+                specs[n].evidence.append("the %s has a plan of its own" % _storey_name(key).lower())
+    for n, spec in enumerate(specs):
+        if not claims[n] and spec.tag.kind != "typical":
+            return None, "every storey of %r is titled on another plan" % spec.title
+
+    def whole(keys) -> List[int]:
+        return sorted(int(k) for k in keys if float(k).is_integer() and k < 1000.0)
+
+    taken = whole(set().union(*claims.values()))
+    ground = any(-0.4 < k < 1.0 for c in claims.values() for k in c)
+    below_top = max(taken, default=0)
+    if top is not None and top > below_top and any(
+            s.tag.kind == "typical" or (s.tag.storeys and T.read(s.title or "") and
+                                        T.read(s.title or "").typical) for s in specs):
+        below_top = top + 1
+    start = 1 if ground else min((k for k in taken if k >= 1), default=1)
+    gaps = [k for k in range(start, below_top) if k not in taken] if ground or taken else []
+
+    typical = [n for n, s in enumerate(specs) if s.tag.kind == "typical" and s.tag.slot != "once"]
+    once = [n for n, s in enumerate(specs) if s.tag.slot == "once" and s.tag.kind == "typical"]
+    parities = [specs[n].tag.parity for n in typical]
+    if len(set(parities)) < len(parities) or ("" in parities and len(parities) > 1):
+        return None, "%d plans are titled typical and none says which floors it is" % len(typical)
+
+    # A plan called typical that names one floor, below floors nobody drew.
+    if gaps and not typical and not once:
+        lead = [n for n, s in enumerate(specs) if len(claims[n]) == 1 and s.tag.storeys]
+        if len(lead) == 1 and T.read(specs[lead[0]].title or "") and \
+                T.read(specs[lead[0]].title or "").typical:
+            here = next(iter(claims[lead[0]]))
+            run = []
+            while here + 1 + len(run) in gaps:
+                run.append(int(here + 1 + len(run)))
+            if run:
+                claims[lead[0]].update(float(k) for k in run)
+                gaps = [k for k in gaps if k not in run]
+                review.append(_inferred(specs[lead[0]], run, top))
+
+    def placed_once(n: int) -> None:
+        spec = specs[n]
+        above = max((k for c in claims.values() for k in c if k < 1000.0), default=0.0)
+        key = float(math.floor(above) + 1) if above > -0.4 or not ground else 1.0
+        claims[n] = {max(key, 1.0)}
+        spec.tag = replace(spec.tag, key=max(key, 1.0))
+        review.append({
+            "code": "TYPICAL_FLOOR_COUNT_UNKNOWN",
+            "message": "%r does not say which floors it is, and nothing else on the "
+                       "sheet does; it was built once, above the %s. Write the floors "
+                       "in its title, such as TYPICAL FLOOR PLAN (1ST TO 9TH FLOOR), to "
+                       "build them all" % (spec.title or spec.tag.name,
+                                           _storey_name(above).lower())
+            if len(specs) > 1 else
+            "%r stands for several floors but does not say which; it was built once"
+            % (spec.title or spec.tag.name),
+            "structures": [spec.structure.id]})
+
+    for n in once:
+        # The one floor left between the ranges written for the typical plans.
+        if len(gaps) == 1 and not typical:
+            claims[n] = {float(gaps[0])}
+            specs[n].tag = replace(specs[n].tag, key=float(gaps[0]))
+            specs[n].evidence.append("the one floor no other plan is titled as")
+            gaps = []
+    for n in typical:
+        want = specs[n].tag.parity
+        fill = [k for k in gaps if not want or k % 2 == (want == "odd")]
+        if not fill:
+            continue
+        gaps = [k for k in gaps if k not in fill]
+        claims[n] = {float(k) for k in fill}
+        name = _storey_name(float(fill[0]))
+        specs[n].tag = replace(specs[n].tag, key=float(fill[0]), name=name)
+        review.append(_inferred(specs[n], fill, top))
+    for n in typical + once:
+        if not claims[n]:
+            placed_once(n)
+
+    if gaps:
+        review.append({
+            "code": "STOREYS_NOT_DRAWN",
+            "message": "no plan is titled as the %s; the storeys above were built "
+                       "directly on the ones below" % _names([float(k) for k in gaps]),
+            "structures": [s.structure.id for s in specs]})
+
+    out: List[LevelSpec] = []
+    for n, spec in enumerate(specs):
+        keys = sorted(claims[n])
+        base = spec.tag
+        for k in keys:
+            real = k - 1000.0 if k >= 1000.0 else k
+            tag = base
+            if base.storeys or len(keys) > 1:
+                tag = replace(base, key=real, name=_storey_name(real), kind="level",
+                              storeys=tuple(keys), slot="" if base.slot == "once" else base.slot)
+            if k == keys[0]:
+                spec.tag = tag
+                if len(keys) > 1:
+                    spec.evidence.append("one plan for %d storeys: %s" % (len(keys), _names(keys)))
+                out.append(spec)
+            else:
+                out.append(_copy_of(spec, tag))
+    out.sort(key=lambda l: l.tag.rank)
+    if any(s.tag.slot == "parking level" for s in specs) and len(specs) > 1:
+        review.append({
+            "code": "PARKING_ORDER_ASSUMED",
+            "message": "numbered parking levels were taken to be below the ground; "
+                       "check the floor order if they are above it",
+            "structures": [s.structure.id for s in specs if s.tag.slot == "parking level"]})
+    return out, ""
+
+
+def _claimed_name(specs, claims, key: float) -> str:
+    return next((s.tag.name.lower() for n, s in enumerate(specs)
+                 if claims[n] == {key} and not s.tag.storeys), _storey_name(key % 1000.0).lower())
+
+
+def _inferred(spec: "LevelSpec", keys: Sequence[int], top: Optional[int]) -> Dict[str, object]:
+    return {"code": "TYPICAL_STOREYS_INFERRED",
+            "message": "%r does not say which floors it is; it was built as the %s, the "
+                       "floors the other titles leave open%s. Check the number of floors"
+                       % (spec.title or spec.tag.name, _names([float(k) for k in keys]),
+                          " up to the G+%d the sheet states" % top if top in keys else ""),
+            "structures": [spec.structure.id]}
+
+
+#: "G+9": a ground floor and nine above it.
+_RISE = re.compile(r"\b(?:G|GF|GROUND|STILT|LG|UG) ?\+ ?(\d{1,2})\b(?! ?(?:MM|CM|M|BHK|\d)\b)")
+
+
+def highest_storey(labels: Sequence) -> Optional[int]:
+    """The top floor a sheet gives by writing the building as ``G+9``, if it does."""
+    found = set()
+    for t in labels:
+        if len(t.text or "") <= 120 and "+" in t.text:
+            found.update(int(n) for n in _RISE.findall(T.fold(t.text)))
+    return found.pop() if len(found) == 1 and 2 <= max(found) <= T.MAX_REPEATS else None
+
+
+# ---------------------------------------------------------------------------
+# Which building each plan is of
+# ---------------------------------------------------------------------------
+
+#: A building's name belongs to the plans clearly nearer to it than to another's.
+HEADING_MARGIN = 1.25
+
+
+def _gap(a: Sequence[float], b: Sequence[float]) -> float:
+    return math.hypot(max(a[0] - b[2], b[0] - a[2], 0.0), max(a[1] - b[3], b[1] - a[3], 0.0))
+
+
+def _share_headings(titles: Sequence[Title], plans: Sequence[Structure],
+                    level_of: Dict[str, "LevelSpec"], building_of: Dict[str, Optional[str]],
+                    review: List[Dict[str, object]]) -> None:
+    """Give plans titled only with a storey the building their sheet area names.
+
+    ``TOWER A`` is written once, over a row of plans that each say only
+    ``GROUND FLOOR PLAN``. Two such rows are two towers. A row's plans take the
+    heading nearest to them, all of them or none: it is believed only when it
+    leaves every building with each storey once, which is what the headings are
+    there to do.
+    """
+    bare = [s for s in plans if level_of[s.id].tag is not None and building_of[s.id] is None]
+    if not bare:
+        return
+    headings = [t for t in titles if t.building and t.level is None
+                and not t.rejected.startswith("inside a room")]
+    names = {t.building for t in headings} | {b for b in building_of.values() if b}
+    if not names:
+        return
+
+    def storeys(s: Structure) -> set:
+        tag = level_of[s.id].tag
+        return set(tag.storeys) or ({tag.rank} if tag.kind != "typical" else {tag.parity or "typical"})
+
+    if len(names) == 1:
+        # One building has a name, and nothing else is a storey twice.
+        name = next(iter(names))
+        seen: set = set()
+        for s in plans:
+            if level_of[s.id].tag is None:
+                continue
+            if storeys(s) & seen:
+                return
+            seen |= storeys(s)
+        for s in bare:
+            building_of[s.id] = name
+            level_of[s.id].evidence.append("%s is the only building the sheet names" % name)
+        return
+
+    # Each row is headed on the same side; plans that already carry a name
+    # (the heading is under or over just one of them) vouch for its row.
+    chosen: Dict[str, str] = {}
+    for s in bare:
+        near = {}
+        for t in headings:
+            d = _gap(t.extent, s.bounds)
+            near[t.building] = min(d, near.get(t.building, d))
+        order = sorted(near.items(), key=lambda kv: (kv[1], kv[0]))
+        if not order:
+            return
+        if len(order) > 1 and order[1][1] < order[0][1] * HEADING_MARGIN + 0.5:
+            chosen[s.id] = ""
+        else:
+            chosen[s.id] = order[0][0]
+    # A plan as near to two headings follows the plans of its own row.
+    for s in bare:
+        if chosen[s.id] == "":
+            row = [o for o in plans if o is not s and (chosen.get(o.id) or building_of[o.id])
+                   and min(o.bounds[3], s.bounds[3]) - max(o.bounds[1], s.bounds[1])
+                   > 0.5 * min(o.bounds[3] - o.bounds[1], s.bounds[3] - s.bounds[1])]
+            said = {chosen.get(o.id) or building_of[o.id] for o in row}
+            if len(said) != 1:
+                return
+            chosen[s.id] = said.pop()
+    for name in names:
+        seen = set()
+        for s in plans:
+            if level_of[s.id].tag is not None and (building_of[s.id] or chosen.get(s.id)) == name:
+                if storeys(s) & seen:
+                    return
+                seen |= storeys(s)
+    for s in bare:
+        building_of[s.id] = chosen[s.id]
+        level_of[s.id].evidence.append("drawn under the heading %s" % chosen[s.id])
+    review.append({
+        "code": "BUILDINGS_BY_HEADING",
+        "message": "plans were sorted into %s by the heading each is drawn nearest to"
+                   % ", ".join(sorted(names)),
+        "structures": [s.id for s in bare]})
 
 
 def infer(structures: Sequence[Structure], labels: Sequence, *,
@@ -1027,13 +1714,13 @@ def infer(structures: Sequence[Structure], labels: Sequence, *,
                            "message": "%s is titled as more than one building (%s)"
                                       % (s.id, ", ".join(blds)),
                            "structures": [s.id]})
-        keys = sorted({(t.level.kind, t.level.key) for t in levels})
         spec = LevelSpec(structure=s, tag=None)
-        if len(keys) == 1:
-            t = levels[0]
+        merged = _merge_tags([t.level for t in levels]) if levels else None
+        if merged is not None:
+            t = next(t for t in levels if t.level is merged)
             spec.tag, spec.designation, spec.title = t.level, "title", t.text
             spec.evidence.append("titled %r" % t.text)
-        elif len(keys) > 1:
+        elif levels:
             review.append({"code": "CONFLICTING_LEVEL_TITLES",
                            "message": "%s carries titles naming different storeys (%s)"
                                       % (s.id, "; ".join(t.text for t in levels)),
@@ -1084,10 +1771,13 @@ def infer(structures: Sequence[Structure], labels: Sequence, *,
             "message": "the floors set by hand do not match the plans in this "
                        "drawing, so they were not used",
             "structures": [s.id for s in plans]})
+    top = highest_storey(labels)
     for ids in chosen or ():
         specs = [level_of[i] for i in ids]
         if len(specs) > 1:
-            _tag_stack(specs)
+            specs = _tag_stack(specs, review, top)
+        elif specs[0].tag is not None:
+            specs = _storeys_of(specs, review, top)[0] or specs
         for spec in specs:
             spec.designation = "confirmed"
             spec.evidence.append("floor order set by hand")
@@ -1122,6 +1812,15 @@ def infer(structures: Sequence[Structure], labels: Sequence, *,
                     "structures": [s.id for s, _t in pairs_named]})
 
     # -- group into buildings ------------------------------------------------
+    if chosen is None:
+        _share_headings(titles, plans, level_of, building_of, review)
+        _drop_sheet_titles(plans, level_of, building_of, review)
+        for name in sorted({b for b in building_of.values() if b and "&" in b}):
+            review.append({
+                "code": "PLAN_OF_SEVERAL_BUILDINGS",
+                "message": "the plans titled %s are of several alike buildings; one was "
+                           "built, where the plans are drawn" % name,
+                "structures": [s.id for s in plans if building_of[s.id] == name]})
     groups: Dict[Optional[str], List[str]] = {}
     for s in plans if chosen is None else ():
         groups.setdefault(building_of[s.id], []).append(s.id)
@@ -1132,21 +1831,21 @@ def infer(structures: Sequence[Structure], labels: Sequence, *,
         untitled = [i for i in ids if level_of[i].tag is None]
 
         stack: List[str] = []
-        keys = [level_of[i].tag.key for i in titled]
-        if len(titled) >= 2 and len(set(keys)) == len(keys):
-            stack = sorted(titled, key=lambda i: level_of[i].tag.key)
-        elif len(titled) >= 2:
-            review.append({
-                "code": LEVELS_AMBIGUOUS,
-                "message": "plans %s are titled with the same storey more than "
-                           "once; they are kept as separate buildings"
-                           % ", ".join(titled),
-                "structures": list(titled)})
-            ambiguous = True
-            untitled = untitled + titled
-            titled = []
-        elif len(titled) == 1:
-            stack = titled
+        storeyed_specs: List[LevelSpec] = []
+        if titled:
+            found, why = _storeys_of([level_of[i] for i in titled], review, top)
+            if found is not None:
+                storeyed_specs = found
+                stack = [l.structure.id for l in found if l.repeats is None]
+            else:
+                review.append({
+                    "code": LEVELS_AMBIGUOUS,
+                    "message": "plans %s cannot be stacked: %s; they are kept as "
+                               "separate buildings" % (", ".join(titled), why),
+                    "structures": list(titled)})
+                ambiguous = True
+                untitled = untitled + titled
+                titled = []
 
         singles = list(untitled)
         if designation is not None and not stack and len(singles) > 1:
@@ -1158,8 +1857,7 @@ def infer(structures: Sequence[Structure], labels: Sequence, *,
             ambiguous = True
 
         if stack:
-            b = BuildingSpec(levels=[level_of[i] for i in stack],
-                             designation=designation)
+            b = BuildingSpec(levels=storeyed_specs, designation=designation)
             if len(stack) > 1:
                 b.evidence.append("%d plans titled as distinct storeys: %s" % (
                     len(stack), ", ".join(repr(level_of[i].title or level_of[i].tag.name)
@@ -1206,7 +1904,7 @@ def infer(structures: Sequence[Structure], labels: Sequence, *,
     for b in buildings:
         _place_levels(b, wall_height, review, labels, rises or {})
         b.evidence.insert(0, "wall network %s" % ", ".join(
-            l.structure.id for l in b.levels))
+            l.structure.id for l in b.levels if l.repeats is None))
         if b.designation:
             b.evidence.append("designated %r in the drawing" % b.designation)
 
@@ -1246,6 +1944,16 @@ def infer(structures: Sequence[Structure], labels: Sequence, *,
         reason = ("one plan" if len(plans) == 1 else
                   "%d separate single-storey structures" % len(plans))
 
+    loose = [s for s in plans if building_of[s.id] is None and level_of[s.id].tag is not None]
+    if chosen is None and loose and len({b for b in building_of.values() if b}) > 1:
+        review.append({
+            "code": "STOREY_WITHOUT_BUILDING",
+            "message": "%s name a storey but not which of the sheet's buildings it is "
+                       "of; they were built apart"
+                       % ", ".join(repr(level_of[s.id].title or level_of[s.id].tag.name)
+                                   for s in loose),
+            "structures": [s.id for s in loose]})
+
     return LevelPlan(
         buildings=buildings, status=status, reason=reason, review=review,
         dropped=dropped,
@@ -1264,6 +1972,59 @@ def infer(structures: Sequence[Structure], labels: Sequence, *,
         })
 
 
+def _drop_sheet_titles(plans: Sequence[Structure], level_of: Dict[str, "LevelSpec"],
+                       building_of: Dict[str, Optional[str]],
+                       review: List[Dict[str, object]]) -> None:
+    """Take back a title that names as many storeys as the sheet has plans.
+
+    ``GROUND & FIRST FLOOR PLAN`` under two untitled plans is the sheet's
+    title. Taken as the title of the plan nearest to it, it would build that
+    one twice and leave the other out.
+    """
+    for s in plans:
+        spec = level_of[s.id]
+        if spec.tag is None or spec.designation != "title" or len(spec.tag.storeys) < 2:
+            continue
+        said = T.read(spec.title or "")
+        if said is None or said.typical or said.parity:
+            continue
+        untitled = [o for o in plans if level_of[o.id].tag is None
+                    and building_of[o.id] in (None, building_of[s.id])
+                    and min(o.region.area, s.region.area) >
+                    0.5 * max(o.region.area, s.region.area)]
+        if len(untitled) + 1 == len(spec.tag.storeys):
+            review.append({
+                "code": "SHEET_TITLE_NOT_USED",
+                "message": "%r names as many storeys as there are plans, so it is the "
+                           "sheet's title and does not say which plan is which" % spec.title,
+                "structures": [s.id] + [o.id for o in untitled]})
+            spec.evidence.append("%r is the title of the whole sheet" % spec.title)
+            spec.tag, spec.designation, spec.title = None, "assumed", None
+
+
+def _heights(levels: Sequence[LevelSpec], wall_height: float,
+             written: Dict[int, Tuple[float, str]],
+             climbs: Dict[int, Tuple[float, str]]) -> Dict[int, float]:
+    """Storey heights that follow from the levels written around a storey.
+
+    Between two written levels some storeys may have none of their own, as
+    most of a typical plan's do not. They share the height there is, unless
+    their stairs already account for it: an assumed height would leave a gap
+    under the next written level, or run past it.
+    """
+    out: Dict[int, float] = {}
+    marks = sorted(written)
+    for a, b in zip(marks, marks[1:]):
+        total = written[b][0] - written[a][0]
+        if b - a == 1:
+            continue
+        if all(n in climbs for n in range(a, b)) and \
+                abs(sum(climbs[n][0] for n in range(a, b)) - total) < 0.02:
+            continue
+        out.update({n: total / (b - a) for n in range(a, b)})
+    return out
+
+
 def _elevations(levels: Sequence[LevelSpec], ground: int, wall_height: float,
                 written: Dict[int, Tuple[float, str]],
                 climbs: Dict[int, Tuple[float, str]] = {}) -> List[float]:
@@ -1271,8 +2032,10 @@ def _elevations(levels: Sequence[LevelSpec], ground: int, wall_height: float,
 
     That height is what the storey's stairs climb, when they say.
     """
+    shared = _heights(levels, wall_height, written, climbs)
+
     def height(n: int) -> float:
-        return climbs[n][0] if n in climbs else wall_height
+        return shared[n] if n in shared else climbs[n][0] if n in climbs else wall_height
     out = [0.0] * len(levels)
     for n in range(ground + 1, len(levels)):
         out[n] = written[n][0] if n in written else out[n - 1] + height(n - 1)
@@ -1309,8 +2072,9 @@ def _place_levels(b: BuildingSpec, wall_height: float,
         spec.evidence.append("single storey of this building")
         return
 
-    levels.sort(key=lambda l: l.tag.key)
-    ground = next((n for n, l in enumerate(levels) if l.tag.key >= 0), 0)
+    levels.sort(key=lambda l: l.tag.rank)
+    # A stilt or parking floor under a ground floor stands on the ground.
+    ground = next((n for n, l in enumerate(levels) if l.tag.rank > -0.4), 0)
     base = levels[ground]
     written = written_elevations(levels, ground, labels, review)
     # The top storey has nothing above it for its stairs to give a height to.
@@ -1320,6 +2084,7 @@ def _place_levels(b: BuildingSpec, wall_height: float,
     if any(b <= a for a, b in zip(elevations, elevations[1:])):
         # An assumed height under a written one that leaves no room for it.
         written, elevations = {}, _elevations(levels, ground, wall_height, {}, climbs)
+    shared = _heights(levels, wall_height, written, climbs)
     for n, spec in enumerate(levels):
         spec.index = n - ground
         spec.elevation = elevations[n]
@@ -1334,6 +2099,18 @@ def _place_levels(b: BuildingSpec, wall_height: float,
             spec.evidence = [e for e in spec.evidence if "is assumed" not in e]
             spec.evidence.append("storey height %.3f m, from its stairs: %s"
                                  % climbs[n])
+        elif n in shared:
+            spec.height = round(elevations[n + 1] - elevations[n], 4)
+            spec.evidence = [e for e in spec.evidence if "is assumed" not in e]
+            spec.evidence.append("storey height %.3f m, an equal share of the height between "
+                                 "the floor levels written below and above" % spec.height)
+        elif spec.repeats is not None and n + 1 == len(levels) and \
+                (alike := next((l.height for l in reversed(levels[:n])
+                                if l.structure is spec.structure), None)):
+            spec.height = alike
+            spec.evidence = [e for e in spec.evidence if "is assumed" not in e]
+            spec.evidence.append("storey height %.3f m, as the storeys below it that are "
+                                 "the same plan" % spec.height)
         if n in written and spec.index != 0:
             spec.elevation_source = "measured"
             spec.evidence.append("elevation %.3f m above the ground floor, from %s"
@@ -1342,6 +2119,12 @@ def _place_levels(b: BuildingSpec, wall_height: float,
             spec.elevation_source = "stairs"
             spec.evidence.append("elevation %.3f m above the ground floor, from the "
                                  "risers of the stairs between" % spec.elevation)
+        elif spec.index != 0 and n in shared and n - 1 in shared and \
+                _one_plan_between(levels, n, written):
+            spec.elevation_source = "measured"
+            spec.evidence.append("elevation %.3f m above the ground floor: the floor levels "
+                                 "written below and above, shared equally by the storeys of "
+                                 "one plan" % spec.elevation)
         elif spec.index != 0:
             # Most plans do not state their level heights, and then this is a
             # stack of equal storeys, not a measurement. Say which it is: a
@@ -1355,26 +2138,76 @@ def _place_levels(b: BuildingSpec, wall_height: float,
                 "elevation %.3f m estimated from the %.3f m storey height; "
                 "the drawing does not state this storey's level"
                 % (spec.elevation, wall_height))
+    for spec in levels:
         if spec is base:
             spec.placement = (0.0, 0.0)
             spec.evidence.append("reference storey for placement")
             continue
-        shift, score, agreed = register(base.structure, spec.structure)
+        if spec.repeats is not None:
+            continue                    # placed with the plan it copies, below
+        shift, score, agreed, over = _register_in(spec, levels, base)
         spec.placement = (round(shift[0], 4), round(shift[1], 4))
         spec.confidence = round(max(0.0, min(1.0, score)), 3)
         spec.evidence.append("registered over %s by wall correlation "
-                             "(score %.2f)" % (base.name, score))
+                             "(score %.2f)" % (over.name, score))
         if agreed > 0.0:
             spec.evidence.append(
                 "placed to the millimetre: at least %.1f m of wall in each "
-                "direction carries on from %s" % (agreed, base.name))
+                "direction carries on from %s" % (agreed, over.name))
         else:
             spec.evidence.append(
                 "placed to the nearest few centimetres: too little wall "
-                "carries on from %s to place it exactly" % base.name)
+                "carries on from %s to place it exactly" % over.name)
         if score < MIN_REGISTRATION:
             review.append({
                 "code": "LOW_LEVEL_REGISTRATION",
                 "message": "%s could not be reliably placed over %s (score %.2f); "
-                           "its position in 3D may be wrong" % (spec.name, base.name, score),
-                "structures": [spec.structure.id, base.structure.id]})
+                           "its position in 3D may be wrong" % (spec.name, over.name, score),
+                "structures": [spec.structure.id, over.structure.id]})
+    for spec in levels:
+        if spec.repeats is not None:
+            spec.placement, spec.confidence = spec.repeats.placement, spec.repeats.confidence
+
+
+def _one_plan_between(levels: Sequence[LevelSpec], n: int,
+                      written: Dict[int, Tuple[float, str]]) -> bool:
+    """Whether the storeys between the written levels around ``n`` are one plan."""
+    lo = max(m for m in written if m < n)
+    hi = min(m for m in written if m > n)
+    return len({id(l.structure) for l in levels[lo:hi]}) == 1
+
+
+#: A storey whose walls agree with the reference storey's this well is placed
+#: by it; one that agrees less is tried against the storeys drawn since.
+FIRM_REGISTRATION = 0.5
+
+
+def _register_in(spec: LevelSpec, levels: Sequence[LevelSpec], base: LevelSpec
+                 ) -> Tuple[XY, float, float, LevelSpec]:
+    """Place a storey over the building: ``(shift, score, metres agreed, over)``.
+
+    The ground storey is the reference. A tower on a podium shares little
+    with it, though, and everything with the tower floor below, and so do a
+    penthouse and a roof; those are placed by the storey they agree with most,
+    which has already been placed itself.
+    """
+    shift, score, agreed = register(base.structure, spec.structure)
+    best = (shift, score, agreed, base)
+    if score >= FIRM_REGISTRATION and agreed > 0.0:
+        return best
+    n = next(i for i, l in enumerate(levels) if l is spec)
+    seen = {id(base.structure), id(spec.structure)}
+    # Nearest below first. Those below the ground storey are placed first
+    # themselves, from the lowest, and look only to the reference.
+    for other in reversed(levels[:n]):
+        if id(other.structure) in seen or levels.index(other) < levels.index(base):
+            continue
+        seen.add(id(other.structure))
+        origin = other.repeats or other
+        got, how_well, metres = register(origin.structure, spec.structure)
+        if (metres > 0.0, how_well) > (best[2] > 0.0, best[1] + 0.1):
+            best = ((got[0] + origin.placement[0], got[1] + origin.placement[1]),
+                    how_well, metres, origin)
+        if len(seen) > 4:
+            break
+    return best

@@ -35,6 +35,7 @@ import json
 import os
 import sys
 import time
+from dataclasses import replace
 from typing import Dict, List, Optional, Sequence
 
 if __package__ in (None, ""):    # allow `python modules/recon/pipeline.py`
@@ -158,7 +159,8 @@ def reconstruct(path: str, *,
         drawing = _assemble(path, cad, part, plan, wall_height=wall_height)
         SR.settle(drawing.buildings, runs, part.structures, odd, drawing.review)
         t = time.perf_counter()
-        drawing.source_evidence = EV.source_evidence(cad, drawing)
+        # Of the storeys drawn: a copy rests on the same entities as its original.
+        drawing.source_evidence = EV.source_evidence(cad, drawing.as_drawn())
         try:
             drawing.semantic_document = EV.to_cad_document(cad).to_dict()
         except Exception as exc:  # enrichment must never cost the geometry
@@ -278,6 +280,43 @@ def _structure_extras(cad, structures) -> Dict[str, List[list]]:
     return out
 
 
+def _repeat(original: Level, lid: str, ls: "LV.LevelSpec", wall_height: float) -> Level:
+    """Another storey with the plan of ``original``, and ids of its own.
+
+    An element's id is the original's with the storey's own ending, so
+    ``w12`` on ``b1.l1`` is ``w12.l4`` on ``b1.l4``. The coordinates are shared
+    rather than copied: they are the same plan, and are never changed.
+    """
+    end = "." + lid.split(".")[-1]
+    height = ls.height or wall_height
+
+    def of(ids):
+        return [i + end for i in ids]
+    return Level(
+        id=lid, name=ls.name, index=ls.index, elevation=ls.elevation,
+        elevation_source=ls.elevation_source, height=height,
+        placement=ls.placement, title=ls.title, designation=ls.designation,
+        evidence=list(ls.evidence), confidence=ls.confidence,
+        building_id=original.building_id, repeats=original.id,
+        walls=[replace(w, id=w.id + end, level_id=lid, opening_ids=of(w.opening_ids),
+                       height=ls.height or (wall_height if w.height else None),
+                       node_ids=tuple(n + end if n else n for n in w.node_ids))
+               for w in original.walls],
+        rooms=[replace(r, id=r.id + end, level_id=lid, opening_ids=of(r.opening_ids),
+                       boundary_wall_ids=of(r.boundary_wall_ids),
+                       neighbour_ids=of(r.neighbour_ids)) for r in original.rooms],
+        openings=[replace(o, id=o.id + end, level_id=lid, wall_id=o.wall_id + end,
+                          rooms=of(o.rooms), leaves=[dict(leaf) for leaf in o.leaves])
+                  for o in original.openings],
+        nodes=[replace(n, id=n.id + end, wall_ids=of(n.wall_ids)) for n in original.nodes],
+        footprint=original.footprint, footprint_holes=original.footprint_holes,
+        footprint_parts=original.footprint_parts,
+        bounds_min=original.bounds_min, bounds_max=original.bounds_max,
+        units=original.units, source_path=original.source_path,
+        stats={"structure": original.stats.get("structure")},
+    )
+
+
 def _assemble(path, cad, part: ST.Partition, plan: LV.LevelPlan, *,
               wall_height: float) -> Drawing:
     from .ir import LEVELS_AMBIGUOUS  # noqa: F401 - documented outcome
@@ -304,10 +343,15 @@ def _assemble(path, cad, part: ST.Partition, plan: LV.LevelPlan, *,
             evidence=list(spec.evidence),
             confidence=spec.confidence,
         )
-        for ls in spec.levels:
+        ids = {id(ls): "%s.l%d" % (bid, ls.index) if ls.index >= 0 else
+               "%s.b%d" % (bid, -ls.index) for ls in spec.levels}
+        drawn: Dict[str, Level] = {}
+        for ls in sorted(spec.levels, key=lambda ls: ls.repeats is not None):
             s = ls.structure
-            lid = "%s.l%d" % (bid, ls.index) if ls.index >= 0 else \
-                "%s.b%d" % (bid, -ls.index)
+            lid = ids[id(ls)]
+            if ls.repeats is not None:
+                building.levels.append(_repeat(drawn[ids[id(ls.repeats)]], lid, ls, wall_height))
+                continue
             bmin, bmax = _bounds(s.walls, s.footprint_parts, extras.get(s.id, ()))
             level = Level(
                 id=lid, name=ls.name, index=ls.index, elevation=ls.elevation,
@@ -331,6 +375,7 @@ def _assemble(path, cad, part: ST.Partition, plan: LV.LevelPlan, *,
             for o in level.openings:
                 o.level_id = lid
             level.stats["structure"] = s.id
+            drawn[lid] = level
             building.levels.append(level)
         building.levels.sort(key=lambda l: l.index)
         drawing.buildings.append(building)
@@ -386,6 +431,14 @@ def describe(drawing: Drawing) -> List[str]:
     for b in drawing.buildings:
         lines.append("  %s %s" % (b.id, b.name))
         for l in b.levels:
+            if l.repeats:
+                same = [x for x in b.levels if x.repeats == l.repeats]
+                if l is same[0]:
+                    lines.append("    %-8s repeated as %s, up to z=%.2f" % (
+                        l.repeats, ", ".join(x.name for x in same[:3]) +
+                        (" ... %s (%d in all)" % (same[-1].name, len(same))
+                         if len(same) > 3 else ""), same[-1].elevation))
+                continue
             ls = l.summary()
             lines.append("    %-8s %-18s %6.2f x %-6.2f m  z=%-5.2f walls %-4d rooms %-4d "
                          "doors %-3d windows %-3d%s" % (
