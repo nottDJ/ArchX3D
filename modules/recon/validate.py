@@ -461,6 +461,12 @@ def validate_drawing(drawing: Drawing) -> Report:
                   default=None)
     per_level: Dict[str, dict] = {}
     for level in levels:
+        original = drawing.level(level.repeats) if level.repeats else None
+        if original is not None:
+            # The same plan, already checked, and its findings said once.
+            level.validation = dict(original.validation)
+            per_level[level.id] = {"repeats": original.id, "ok": original.validation.get("ok")}
+            continue
         sub = validate(level, primary=level is primary)
         per_level[level.id] = sub.as_dict()
         where = ("%s: " % level.id) if multi else ""

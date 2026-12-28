@@ -26,6 +26,13 @@ stages see plans that do not overlap. Each wall, room and opening carries its
 ``building_id`` and ``level_id``, and ``metadata.levels`` carries each storey's
 ``placement`` and ``elevation`` — the only two numbers the 3D stage needs to
 stack them, which it applies to anything a 2D stage placed in a room.
+
+A plan that stands for several storeys is on the sheet once, so its walls,
+rooms and openings are here once, under the storey it was built as first. The
+storeys that repeat it are in ``metadata.levels`` with ``repeats`` naming that
+storey and ``suffix`` the ending their element ids carry in ``building.json``:
+room ``r7`` on the third floor is ``r7.l3``. Whoever fills the rooms does it
+once and copies the result (see :mod:`modules.furnish.repeats`).
 """
 
 from __future__ import annotations
@@ -50,8 +57,12 @@ def to_geometry_json(drawing: Drawing) -> dict:
 
     for b in drawing.buildings:
         lower, top = None, max(b.levels, key=lambda l: l.index, default=None)
+        # What stairs take of a plan is what they take on any of its storeys, so
+        # that whatever is stood in it once can stand there on all of them.
+        shared = _stairs_through(b)
         for l in sorted(b.levels, key=lambda l: l.index):
             below, lower = lower, l
+            ceiling = round(l.height - (0.0 if l is top else CEILING_DROP), 4)
             levels_meta.append({
                 "id": l.id, "building_id": b.id, "building": b.name,
                 "name": l.name, "index": l.index,
@@ -62,7 +73,12 @@ def to_geometry_json(drawing: Drawing) -> dict:
                 "title": l.title, "designation": l.designation,
                 "bounds_min": [round(v, 4) for v in l.bounds_min],
                 "bounds_max": [round(v, 4) for v in l.bounds_max],
+                "ceiling_height": ceiling,
+                "repeats": l.repeats,
+                "suffix": "." + l.id.split(".")[-1] if l.repeats else "",
             })
+            if l.repeats:
+                continue
             for w in l.walls:
                 walls.append({
                     "start": [round(w.start[0], 4), round(w.start[1], 4)],
@@ -77,6 +93,10 @@ def to_geometry_json(drawing: Drawing) -> dict:
                 })
             for r in l.rooms:
                 clear, open_above = in_room(r, l, below)
+                for copy, under in shared.get(l.id, ()):
+                    more = in_room(r, copy, under)
+                    clear += [ring for ring in more[0] if ring not in clear]
+                    open_above += [ring for ring in more[1] if ring not in open_above]
                 rooms.append({
                     "id": r.id,
                     "label": r.label,
@@ -90,8 +110,7 @@ def to_geometry_json(drawing: Drawing) -> dict:
                     "boundary_wall_ids": list(r.boundary_wall_ids),
                     "neighbour_ids": list(r.neighbour_ids),
                     "opening_ids": list(r.opening_ids),
-                    "ceiling_height": round(
-                        l.height - (0.0 if l is top else CEILING_DROP), 4),
+                    "ceiling_height": ceiling,
                     # Stairs: floor nothing may stand on, ceiling nothing may hang from.
                     "keep_clear": clear,
                     "open_above": open_above,
@@ -162,6 +181,16 @@ def to_geometry_json(drawing: Drawing) -> dict:
         # same frame. Absent only for a model loaded back from building.json.
         **({"cad": drawing.semantic_document} if drawing.semantic_document else {}),
     }
+
+
+def _stairs_through(building) -> Dict[str, List[tuple]]:
+    """The storeys repeating each plan, with the storey under each."""
+    out: Dict[str, List[tuple]] = {}
+    levels = sorted(building.levels, key=lambda l: l.index)
+    for under, l in zip([None, *levels], levels):
+        if l.repeats:
+            out.setdefault(l.repeats, []).append((l, under))
+    return out
 
 
 def _ring_area(ring) -> float:

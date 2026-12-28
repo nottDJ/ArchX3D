@@ -428,6 +428,15 @@ def settle(buildings: Sequence, runs: Sequence[Run], structures: Sequence, odd: 
         if s is not None:
             at[s.id].append(run)
     made = 0
+    said: set = set()
+
+    def report(level, found: List[dict]) -> None:
+        """Once for a plan, however many storeys repeat it."""
+        for item in found:
+            key = (level.repeats or level.id, item["message"].split(": ", 1)[-1])
+            if key not in said:
+                said.add(key)
+                review.append(item)
     for b in buildings:
         levels = sorted(b.levels, key=lambda l: l.index)
         for n, level in enumerate(levels):
@@ -441,12 +450,14 @@ def settle(buildings: Sequence, runs: Sequence[Run], structures: Sequence, odd: 
             dy = level.placement[1] - above.placement[1]
             cover = [_ring(p) for p in above.footprint_parts]
             for run in own:
-                stair = _build(run, "st%d" % (made + 1), level, above, review)
+                refused: List[dict] = []
+                stair = _build(run, "st%d" % (made + 1), level, above, refused)
                 if stair is None:
+                    report(level, refused)
                     continue
                 shifted = [(round(x + dx, 5), round(y + dy, 5)) for x, y in stair.void]
                 if not any(p.buffer(0.05).covers(Point(q)) for p in cover for q in shifted):
-                    review.append(_left_out(level, "%s does not reach over it" % above.name))
+                    report(level, [_left_out(level, "%s does not reach over it" % above.name)])
                     continue
                 made += 1
                 level.stairs.append(stair)

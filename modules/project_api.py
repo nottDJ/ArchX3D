@@ -1178,10 +1178,19 @@ def _floors(root: str) -> Optional[Dict[str, Any]]:
             plan_id = (level.get("stats") or {}).get("structure")
             if not plan_id:
                 return None
+            if level.get("repeats"):
+                # One plan of several floors is one thing to put in order. The
+                # floors above it follow, as many as the drawing says.
+                first = next(p for p in plans if p["id"] == plan_id)
+                first["storeys"] += 1
+                first["top_name"] = level.get("name", "")
+                continue
             low, high = level.get("bounds_min") or (0, 0), level.get("bounds_max") or (0, 0)
             stack.append(plan_id)
             plans.append({
                 "id": plan_id, "name": level.get("name", ""), "title": level.get("title"),
+                # How many floors the plan stands for, and the highest of them.
+                "storeys": 1, "top_name": level.get("name", ""),
                 "designation": level.get("designation", "assumed"),
                 "elevation": level.get("elevation", 0.0),
                 "elevation_source": level.get("elevation_source", "datum"),

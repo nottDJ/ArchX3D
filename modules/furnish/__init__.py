@@ -27,6 +27,10 @@ Three layers:
     an observation always beats a convention — and reports every item it
     could not place, with the reason.
 
+``repeats``
+    One plan can stand for thirty storeys. It is furnished once and the result
+    copied, so a tower takes as long as the plans it is made of.
+
 Everything generated is flagged ``procedural`` so a user can always tell a
 design decision from an observation.
 """
@@ -39,6 +43,7 @@ from .furnisher import (
     RoomFurnishing,
     furnish,
 )
+from .repeats import repeat_storeys
 from .placement import (
     MIN_CIRCULATION_M,
     Placement,
@@ -81,4 +86,5 @@ __all__ = [
     "programme_for",
     "rect_corners",
     "rects_overlap",
+    "repeat_storeys",
 ]
