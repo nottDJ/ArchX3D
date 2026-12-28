@@ -490,6 +490,20 @@ obj["archx3d_group"]      # furniture | decor | appliance
 obj["archx3d_confidence"] # detection confidence
 ```
 
+Objects the builder adds round the walls carry an `archx3d_part` as well. The
+kind alone is enough to show, hide and collide with them:
+
+| Object | Kind | `archx3d_part` |
+| --- | --- | --- |
+| `Roof.<storey>` | `roof` | `roof` — slab and upstand |
+| `Trim.<storey>` | `structure` | `trim` — skirting, casings, sills |
+| `Guards.<storey>` | `structure` | `guard` — railings |
+| `Thresholds.<storey>`, `ShaftFloors.<storey>` | `floor` | — |
+| `FixedDoors.<storey>` | `opening` | — doors on to a shaft with no floor; they do not open |
+| `Ground` | `floor` | `ground` — belongs to no storey |
+
+A storey that repeats another has nodes of its own over the same meshes.
+
 `export_extras=True` carries these into glTF node `extras`, which `GLTFLoader`
 puts on `object.userData`. Without that flag the properties were written and
 silently dropped — they already existed in the `.blend` for debugging.
