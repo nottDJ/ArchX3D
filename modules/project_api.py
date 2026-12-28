@@ -1160,6 +1160,12 @@ _FLOOR_QUESTIONS = {
     "LOW_LEVEL_REGISTRATION":
         "Some floors could not be lined up reliably with the floor below. Check that they "
         "belong to the same building.",
+    "TYPICAL_STOREYS_INFERRED":
+        "A typical floor plan does not say which floors it is, so it was used for the ones "
+        "the other plans leave open. Check how many floors were built.",
+    "TYPICAL_FLOOR_COUNT_UNKNOWN":
+        "A typical floor plan does not say how many floors it is, so it was built once. "
+        "Naming them in its title, as in TYPICAL FLOOR PLAN (1ST TO 9TH FLOOR), builds them all.",
 }
 
 
@@ -1178,10 +1184,19 @@ def _floors(root: str) -> Optional[Dict[str, Any]]:
             plan_id = (level.get("stats") or {}).get("structure")
             if not plan_id:
                 return None
+            if level.get("repeats"):
+                # One plan of several floors is one thing to put in order. The
+                # floors above it follow, as many as the drawing says.
+                first = next(p for p in plans if p["id"] == plan_id)
+                first["storeys"] += 1
+                first["top_name"] = level.get("name", "")
+                continue
             low, high = level.get("bounds_min") or (0, 0), level.get("bounds_max") or (0, 0)
             stack.append(plan_id)
             plans.append({
                 "id": plan_id, "name": level.get("name", ""), "title": level.get("title"),
+                # How many floors the plan stands for, and the highest of them.
+                "storeys": 1, "top_name": level.get("name", ""),
                 "designation": level.get("designation", "assumed"),
                 "elevation": level.get("elevation", 0.0),
                 "elevation_source": level.get("elevation_source", "datum"),

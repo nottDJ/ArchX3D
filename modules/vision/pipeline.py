@@ -184,6 +184,7 @@ def analyse(
             "network": "not required" if not images else "used",
             "reference_images": len(images),
         }
+        _repeat_storeys(graph, geometry, log)
         return PipelineResult(graph=graph, ok=False, errors=errors)
 
     # ---- 4. Assign images to rooms ---------------------------------------
@@ -323,6 +324,7 @@ def analyse(
         f"{sum(1 for r in graph.rooms if any(o.room_id == r.id for o in graph.objects))} rooms, "
         f"{sum(1 for o in graph.objects if o.uncertain)} flagged uncertain")
 
+    _repeat_storeys(graph, geometry, log)
     return PipelineResult(graph=graph, ok=True, errors=errors)
 
 
@@ -1216,6 +1218,25 @@ def _analyse_tiled(client, tiles, prompt, image_id, path, log):
         + (f" ({failures} tile(s) failed)" if failures else ""))
 
     return image_id, path, _TiledResult(merged, all_cached, latency, len(collected)), None
+
+
+def _repeat_storeys(graph: SceneGraph, geometry, log) -> None:
+    """Give the storeys that repeat a plan the rooms and contents of that plan.
+
+    Last, so that everything done to the plan's rooms is done once and holds
+    for all of its storeys. Rooms belong in the graph furnished or not: the
+    viewer's room list comes from them.
+    """
+    try:
+        import furnish as furnish_pkg  # noqa: PLC0415
+    except ImportError:
+        log("[FURNISH] furnish package unavailable; repeated storeys stay empty")
+        return
+    made = furnish_pkg.repeat_storeys(graph, geometry)
+    if made["storeys"]:
+        graph.diagnostics["repeated_storeys"] = made
+        log(f"[FURNISH] {made['storeys']} storeys repeat a plan: {made['rooms']} rooms, "
+            f"{made['objects']} objects and {made['lights']} lights copied to them")
 
 
 def _furnish_empty_rooms(graph: SceneGraph, config, style: str, log) -> Dict[str, Any]:

@@ -247,13 +247,29 @@ def rises(runs: Sequence[Run], structures: Sequence) -> Dict[str, Tuple[float, s
     return out
 
 
+def wells(runs: Sequence[Run], structures: Sequence
+          ) -> Dict[str, List[Tuple[float, float, float, float]]]:
+    """Where each structure's stairs are drawn, as boxes on the sheet."""
+    out: Dict[str, List[Tuple[float, float, float, float]]] = defaultdict(list)
+    for run in runs:
+        s = _home(run, structures)
+        if s is not None:
+            u0, u1, v0, v1 = run.box
+            pts = run.rect(u0, u1, v0, v1)
+            out[s.id].append((min(p[0] for p in pts), min(p[1] for p in pts),
+                              max(p[0] for p in pts), max(p[1] for p in pts)))
+    return dict(out)
+
+
 def _home(run: Run, structures: Sequence):
     u0, u1, v0, v1 = run.box
     x, y = run.place((u0 + u1) / 2, (v0 + v1) / 2)
     from shapely.geometry import Point
     at = Point(x, y)
     return next((s for s in structures if s.region is not None and
-                 (s.region.covers(at) or any(_ring(r.polygon).covers(at) for r in s.rooms))),
+                 (s.region.covers(at) or any(
+                     _ring(r.polygon).covers(at)
+                     for r in list(s.rooms) + list(getattr(s, "spaces", None) or ())))),
                 None)
 
 
@@ -428,6 +444,15 @@ def settle(buildings: Sequence, runs: Sequence[Run], structures: Sequence, odd: 
         if s is not None:
             at[s.id].append(run)
     made = 0
+    said: set = set()
+
+    def report(level, found: List[dict]) -> None:
+        """Once for a plan, however many storeys repeat it."""
+        for item in found:
+            key = (level.repeats or level.id, item["message"].split(": ", 1)[-1])
+            if key not in said:
+                said.add(key)
+                review.append(item)
     for b in buildings:
         levels = sorted(b.levels, key=lambda l: l.index)
         for n, level in enumerate(levels):
@@ -441,17 +466,38 @@ def settle(buildings: Sequence, runs: Sequence[Run], structures: Sequence, odd: 
             dy = level.placement[1] - above.placement[1]
             cover = [_ring(p) for p in above.footprint_parts]
             for run in own:
-                stair = _build(run, "st%d" % (made + 1), level, above, review)
+                refused: List[dict] = []
+                stair = _build(run, "st%d" % (made + 1), level, above, refused)
                 if stair is None:
+                    report(level, refused)
                     continue
                 shifted = [(round(x + dx, 5), round(y + dy, 5)) for x, y in stair.void]
                 if not any(p.buffer(0.05).covers(Point(q)) for p in cover for q in shifted):
-                    review.append(_left_out(level, "%s does not reach over it" % above.name))
+                    report(level, [_left_out(level, "%s does not reach over it" % above.name)])
                     continue
                 made += 1
                 level.stairs.append(stair)
                 _open(level.ceiling_cuts, level, stair.void, ceiling=True)
                 _open(above.floor_cuts, above, shifted, ceiling=False)
+
+
+def _holes_by_part(parts: Sequence, holes: Sequence) -> List[list]:
+    """The courtyards of each part of an envelope, whichever part they are in.
+
+    A hole is in the smallest part that contains it: a pavilion standing in a
+    courtyard is a part of its own inside another part's outline.
+    """
+    out: List[list] = [[] for _ in parts]
+    shapes = [_ring(p) for p in parts]
+    for hole in holes:
+        inside = _ring(hole)
+        at = inside.representative_point()
+        home = min((n for n, s in enumerate(shapes)
+                    if s.covers(at) and s.area > inside.area),
+                   key=lambda n: shapes[n].area, default=None)
+        if home is not None:
+            out[home].append(hole)
+    return out
 
 
 def _open(cuts: Dict[str, List[dict]], level, void: Sequence[XY], *, ceiling: bool) -> None:
@@ -464,8 +510,8 @@ def _open(cuts: Dict[str, List[dict]], level, void: Sequence[XY], *, ceiling: bo
     hole = _ring(void)
     slabs = {r.id: _ring(r.polygon, r.holes) for r in level.rooms}
     if not ceiling:
-        for n, part in enumerate(level.footprint_parts):
-            slabs["part:%d" % n] = _ring(part, level.footprint_holes if n == 0 else ())
+        for n, holes in enumerate(_holes_by_part(level.footprint_parts, level.footprint_holes)):
+            slabs["part:%d" % n] = _ring(level.footprint_parts[n], holes)
     for key, slab in slabs.items():
         if key in cuts:
             from shapely.ops import unary_union

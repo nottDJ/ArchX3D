@@ -164,6 +164,27 @@ class TestSlabs:
         assert again.buildings[0].levels[1].floor_cuts
 
 
+    def test_a_courtyard_belongs_to_the_part_it_is_in(self):
+        """Each of two parts has one, and a stair comes up beside the second."""
+        from modules.recon import stairs as SR
+        from modules.recon.ir import Level
+
+        def ring(x0, y0, x1, y1):
+            return [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
+        level = Level(footprint_parts=[ring(0, 0, 20, 20), ring(30, 0, 42, 12),
+                                       ring(6, 6, 9, 9)],
+                      footprint_holes=[ring(34, 4, 38, 8), ring(5, 5, 15, 15), ring(7, 7, 8, 8)])
+        assert SR._holes_by_part(level.footprint_parts, level.footprint_holes) == [
+            [ring(5, 5, 15, 15)], [ring(34, 4, 38, 8)], [ring(7, 7, 8, 8)]]
+        for void, part, area in ((ring(31, 1, 33, 4), "part:1", 144 - 16 - 6),
+                                 (ring(1, 1, 3, 4), "part:0", 400 - 100 - 6)):
+            cuts = {}
+            SR._open(cuts, level, void, ceiling=False)
+            assert set(cuts) == {part}
+            left = unary_union([Polygon(p["outer"], p["holes"]) for p in cuts[part]])
+            assert left.area == pytest.approx(area)
+
+
 class TestLeftOut:
     def test_with_no_floor_above(self, tmp_path):
         d = read(house(tmp_path / "s.dxf", upper=False, titles=False))
