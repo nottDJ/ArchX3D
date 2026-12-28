@@ -125,6 +125,7 @@ def reconstruct(path: str, *,
         # building solid wall across those seals the rooms behind them.
         openings += OP.from_gaps(walls, wall_result.faces, openings)
         OP.explain_gaps(openings, evidence, walls, cad)
+        openings += WL.glaze(walls, wall_result.glazed, openings, wall_height)
         # A second wall lying over the one an opening is in would stand across
         # the hole. It is cut back, in the structure it belongs to as well.
         cut = WL.open_through(walls, openings)
