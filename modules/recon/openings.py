@@ -1302,6 +1302,13 @@ GLASS_INSET = 0.012
 GLASS_WIDTH = 0.4
 GLASS_SLENDER = 1.3
 
+#: A drawing with this many windows known by name is one that names them.
+NAMED_WINDOWS = 3
+
+#: Under this width a line through the middle, from face to face, is a centre
+#: line and no mullion, in metres.
+CROSSED_WIDTH = 0.8
+
 #: More lines across the wall than this is a pattern, not a window.
 GLASS_LINES = 8
 
@@ -1363,6 +1370,7 @@ class _Lines:
         caps: List[Tuple[float, float, float]] = []
         side: Optional[Tuple[float, float, float]] = None
         turns: List[float] = []
+        cross: Dict[int, List[Tuple[float, float]]] = {}
         for k in self.near(p, p, deep):
             t0, c0, t1, c1 = self.local(k, p, d)
             if abs(c1 - c0) <= 0.05 * (t1 - t0):
@@ -1371,13 +1379,17 @@ class _Lines:
                     faces.append((c0 + c1) / 2.0)
             elif abs(t1 - t0) <= 0.05 * abs(c1 - c0) and -0.01 <= t0 <= reach:
                 lo, hi = min(c0, c1), max(c0, c1)
-                if lo < -GLASS_INSET and hi > GLASS_INSET:
-                    if hi - lo <= deep:
-                        caps.append((t0, lo, hi))
-                    elif side is None or t0 < side[0]:
-                        side = (t0, lo, hi)
-                elif abs(t0) <= 0.01 and (abs(lo) <= 0.005 or abs(hi) <= 0.005):
+                cross.setdefault(int(round(t0 / 0.01)), []).append((lo, hi))
+                if lo < -GLASS_INSET and hi > GLASS_INSET and hi - lo <= deep:
+                    caps.append((t0, lo, hi))
+                if abs(t0) <= 0.01 and (abs(lo) <= 0.005 or abs(hi) <= 0.005):
                     turns.append(lo + hi)
+        # One side of a wall may be drawn as several lines end to end.
+        for t, parts in cross.items():
+            for lo, hi in _merge_intervals(parts, JOINT_TOL):
+                if lo < -GLASS_INSET and hi > GLASS_INSET and hi - lo > deep and \
+                        (side is None or t * 0.01 < side[0]):
+                    side = (t * 0.01, lo, hi)
         below = [c for c in faces if c < 0]
         above = [c for c in faces if c > 0]
         if caps:
@@ -1421,10 +1433,15 @@ def _glazing_evidence(drawing: CadDrawing, known: Sequence[Evidence]) -> List[Ev
 
     ``known`` is what the other rules have found. They read what the drafter
     named, which is better evidence, so nothing is said where they have spoken.
+    And where the drafter does name windows, one left unnamed is the exception:
+    it has to be drawn in full, two lines of glass or more on one layer in a gap
+    with wall at both ends. A lift shaft with a lining, or a floor's edge drawn
+    past a corner, comes close to less than that.
     """
     lines = _Lines(drawing)
     if lines.tree is None:
         return []
+    named = sum(e.kind == "window" for e in known) >= NAMED_WINDOWS
     swings = [a for a in drawing.arcs if a.role not in _NOT_SWING_ROLES
               and 55.0 <= a.sweep_deg <= 190.0]
     out: List[Evidence] = []
@@ -1436,7 +1453,8 @@ def _glazing_evidence(drawing: CadDrawing, known: Sequence[Evidence]) -> List[Ev
         if far is None or not far.goes_on:
             continue
         near = lines.wall_end(a, (-d[0], -d[1]))
-        if near is None or not near.goes_on or (near.crossing and far.crossing):
+        if near is None or not near.goes_on or (near.crossing and far.crossing) or \
+                (named and (near.crossing or far.crossing)):
             continue
         # Turned round, the near end's faces change sides.
         n_lo, n_hi = -near.high, -near.low
@@ -1453,7 +1471,7 @@ def _glazing_evidence(drawing: CadDrawing, known: Sequence[Evidence]) -> List[Ev
                 width < max(GLASS_WIDTH, GLASS_SLENDER * band):
             continue
         start = (a[0] - d[0] * near.along, a[1] - d[1] * near.along)
-        ids = _glass_between(lines, start, d, width, lo, hi)
+        ids = _glass_between(lines, start, d, width, lo, hi, named)
         if ids is None:
             continue
         mid = (lo + hi) / 2.0
@@ -1470,16 +1488,18 @@ def _glazing_evidence(drawing: CadDrawing, known: Sequence[Evidence]) -> List[Ev
     return out
 
 
-def _glass_between(lines: _Lines, start: XY, d: XY, width: float, lo: float, hi: float
-                   ) -> Optional[List[str]]:
+def _glass_between(lines: _Lines, start: XY, d: XY, width: float, lo: float, hi: float,
+                   in_full: bool = False) -> Optional[List[str]]:
     """The lines standing in a gap of a wall, if they are glass.
 
     ``start`` is one end of the gap on a line running along ``d``; the wall's
     faces are at ``lo`` and ``hi`` across it. Returns the primitives that are the
-    window's own and not the wall's.
+    window's own and not the wall's. ``in_full`` asks for two lines of glass, on
+    one layer.
     """
     end = (start[0] + d[0] * width, start[1] + d[1] * width)
     glass: List[float] = []
+    layers: Dict[str, List[float]] = {}
     uncut = [False, False]                  # a face that runs on past both ends
     held: Dict[str, bool] = {}
     for k in lines.near(start, end, max(abs(lo), abs(hi)) + 0.05):
@@ -1499,11 +1519,17 @@ def _glass_between(lines: _Lines, start: XY, d: XY, width: float, lo: float, hi:
                 return None                 # a line of the wall's own
             elif min(t1, width) - max(t0, 0.0) >= width - 3 * GLASS_REACH:
                 glass.append(c)
+                layers.setdefault(lines.rows[k][0].layer, []).append(c)
+        elif width < CROSSED_WIDTH and abs((t0 + t1) / 2.0 - width / 2.0) <= 0.25 * width \
+                and c_lo <= lo + GLASS_INSET and c_hi >= hi - GLASS_INSET:
+            return None                     # a column, on its two centre lines
         elif t1 - t0 >= 0.5 * width and c_hi - c_lo >= 0.5 * (hi - lo):
             return None                     # crossed out: a duct, a column, a beam
     glass = _distinct(glass, 0.004)
     if not glass or len(glass) > GLASS_LINES:
         return None                         # an empty gap, or a pattern
+    if in_full and max(len(_distinct(v, 0.004)) for v in layers.values()) < 2:
+        return None
     if len(glass) == 1 and uncut[0] != uncut[1]:
         return None                         # a shelf in a niche
     # A cavity or a lining is met again beyond the wall's ends.
