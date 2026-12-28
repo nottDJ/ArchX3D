@@ -39,7 +39,7 @@ from __future__ import annotations
 
 import math
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 
 from . import classify as C
@@ -360,7 +360,8 @@ def _band_evidence(drawing: CadDrawing, skip: Optional[set] = None) -> List[Evid
         if skip and p.id in skip:
             continue
         if p.role in roles and len(p.points) >= 2 and p.dxftype != "ARC":
-            by_role.setdefault(p.role, []).append(p)
+            by_role.setdefault(p.role, []).extend(
+                _legs(p) if p.role == C.WINDOW else [p])
 
     def read(group: List[Prim], role: str) -> bool:
         box = _oriented_box([q for p in group for q in p.points])
@@ -396,6 +397,32 @@ def _band_evidence(drawing: CadDrawing, skip: Optional[set] = None) -> List[Evid
                     for sub in _split_along(wing):
                         read(sub, role)
     return out
+
+
+#: A leg of a pane that turns a corner is at least this long, in metres.
+CORNER_LEG = 0.4
+
+
+def _legs(p: Prim) -> List[Prim]:
+    """A pane drawn as one line round a corner, as the two it stands for.
+
+    A corner window has glass in two walls. Drawn in separate lines it reads as
+    two windows; drawn as one L-shaped polyline it measured as a square, which is
+    no opening, and with neither window the room behind it never closed.
+    """
+    pts = p.points
+    if p.closed or len(pts) < 3 or p.block:
+        return [p]
+    cuts = [0]
+    for i in range(1, len(pts) - 1):
+        a = math.atan2(pts[i][1] - pts[i - 1][1], pts[i][0] - pts[i - 1][0])
+        b = math.atan2(pts[i + 1][1] - pts[i][1], pts[i + 1][0] - pts[i][0])
+        if 45.0 <= abs((math.degrees(b - a) + 180.0) % 360.0 - 180.0) <= 135.0:
+            cuts.append(i)
+    legs = [pts[i:j + 1] for i, j in zip(cuts, cuts[1:] + [len(pts) - 1])]
+    if len(legs) < 2 or any(math.dist(leg[0], leg[-1]) < CORNER_LEG for leg in legs):
+        return [p]
+    return [replace(p, points=list(leg)) for leg in legs]
 
 
 #: A frame with its pane drawn in it is an opening however deep it stands, up

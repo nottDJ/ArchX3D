@@ -304,3 +304,32 @@ def test_sashes_over_a_sill_are_a_window_and_a_shut_panel_is_not_named(tmp_path)
 def test_how_a_door_works_in_other_languages(name, operation):
     from modules.cad.blocks import door_operation
     assert door_operation(name) == operation
+
+
+@pytest.mark.parametrize("one_line", [True, False])
+def test_glass_round_a_corner_with_no_pier_is_two_windows(tmp_path, one_line):
+    """However it is drawn, the room behind it closes."""
+    import ezdxf
+    from shapely.geometry import LineString, box
+    from shapely.ops import unary_union
+    from modules.recon.pipeline import reconstruct
+    doc = ezdxf.new("R2010")
+    doc.header["$INSUNITS"] = 6
+    msp = doc.modelspace()
+    solid = unary_union([LineString(s).buffer(0.1, cap_style=3) for s in (
+        ((0, 0), (10, 0)), ((10, 0), (10, 8)), ((10, 8), (0, 8)), ((0, 8), (0, 0)),
+        ((5, 0), (5, 8)))])
+    solid = solid.difference(unary_union([box(8.5, -.2, 10.2, .2), box(9.8, -.2, 10.2, 1.6)]))
+    for part in getattr(solid, "geoms", [solid]):
+        for ring in (part.exterior, *part.interiors):
+            msp.add_lwpolyline(list(ring.coords), dxfattribs={"layer": "WALL"})
+    for off in (-0.1, 0.0, 0.1):
+        pts = [(8.5, off), (10 - off, off), (10 - off, 1.6)]
+        for run in [pts] if one_line else [pts[:2], pts[1:]]:
+            msp.add_lwpolyline(run, dxfattribs={"layer": "WINDOW"})
+    path = str(tmp_path / "corner.dxf")
+    doc.saveas(path)
+    d = reconstruct(path, strict=False)
+    assert sorted(round(r.area, 2) for r in d.rooms) == [37.44, 37.44]
+    assert sorted(round(o.width, 2) for l in d.levels() for o in l.openings
+                  if o.kind == "window") == [1.6, 1.7]
