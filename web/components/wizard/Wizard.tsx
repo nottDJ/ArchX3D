@@ -45,6 +45,7 @@ import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
 
+import { DrawingsPanel } from "./DrawingsPanel";
 import { DropZone } from "./DropZone";
 import { ReviewStep } from "./ReviewStep";
 import { AppShell } from "@/components/shell/AppShell";
@@ -77,6 +78,7 @@ import {
   WarningIcon,
 } from "@/components/ui/icons";
 import { fetchApiKeyStatus, fetchCapabilities, projectViewerUrl } from "@/lib/api";
+import { floorsText, type DrawingChoice } from "@/lib/drawings";
 import { formatBytes, formatDuration, pluralise } from "@/lib/format";
 import { register, touch } from "@/lib/projects";
 import {
@@ -94,6 +96,7 @@ import {
   type JobState,
   type ProjectDetail,
   type ProjectManifest,
+  type Refusal,
   type ReviewEdits,
   type ReviewPayload,
   type WizardStep,
@@ -110,6 +113,8 @@ interface Problem {
   tone: "warning" | "danger";
   title: string;
   detail: string;
+  /** The same in full, when a drawing was refused. */
+  refusal?: Refusal;
 }
 
 export function Wizard() {
@@ -137,6 +142,8 @@ export function Wizard() {
   /** Asked before an analysis replaces a review the user has edited. */
   /** Floors put in order by hand, bottom first; null leaves it to the drawing. */
   const [storeys, setStoreys] = useState<string[][] | null>(null);
+  /** Drawings being read right now, for a wait that can take a while. */
+  const [reading, setReading] = useState(0);
   const [confirmReplace, setConfirmReplace] = useState(false);
   /** Why no model can be built on this computer; `null` when one can. */
   const [buildProblem, setBuildProblem] = useState<string | null>(null);
@@ -237,6 +244,7 @@ export function Wizard() {
                 ? "The last analysis did not finish"
                 : "The last build did not finish",
             detail: project.last_job.error ?? "No reason was recorded.",
+            refusal: project.last_job.refusal,
           });
         }
       } catch (exc) {
@@ -430,6 +438,7 @@ export function Wizard() {
 
   const handleDxf = (files: File[]) =>
     run(async () => {
+      if (files.length > 1) return createFromSeveral(files);
       const created = await wizardApi.createProject(files[0]);
       setManifest(created);
       // Index it immediately: a project that only the creating tab knows about
@@ -442,6 +451,54 @@ export function Wizard() {
       router.replace(`/new/?project_id=${encodeURIComponent(created.project_id)}`);
       return created;
     }, "Could not create the project");
+
+  /** Several files are the floors of one building: list them before going on. */
+  const createFromSeveral = async (files: File[]) => {
+    setReading(files.length);
+    try {
+      const created = await wizardApi.createFromDrawings(files);
+      setManifest(created);
+      setRejected(created.rejected ?? []);
+      register(created);
+      // Of several files only one could be used: nothing to put in order.
+      setStep(created.drawings || created.rejected?.length ? "plan" : "images");
+      resumed.current = created.project_id;
+      router.replace(`/new/?project_id=${encodeURIComponent(created.project_id)}`);
+      return created;
+    } finally {
+      setReading(0);
+    }
+  };
+
+  const handleAddDrawings = (files: File[]) =>
+    run(async () => {
+      if (!projectId) return null;
+      setReading(files.length);
+      try {
+        const result = await wizardApi.addDrawings(projectId, files);
+        changeDrawings(result.manifest);
+        setRejected(result.rejected);
+        return result;
+      } finally {
+        setReading(0);
+      }
+    }, "Could not add the drawings");
+
+  const handleSetDrawings = (drawings: DrawingChoice[]) =>
+    run(async () => {
+      if (!projectId) return null;
+      setRejected([]);
+      changeDrawings(await wizardApi.setDrawings(projectId, drawings));
+      return null;
+    }, "Could not change the drawings");
+
+  /** A floor order set by hand was for the plans as they were. */
+  const changeDrawings = (next: ProjectManifest) => {
+    setManifest(next);
+    setStoreys(null);
+    // The review on disk, if there is one, was made from the drawings before.
+    setDetail((current) => (current ? { ...current, drawings_changed: true } : current));
+  };
 
   const handleImages = (files: File[]) =>
     run(async () => {
@@ -619,7 +676,10 @@ export function Wizard() {
       <div className="space-y-6">
         <Stepper current={step} />
 
-        {problem && (
+        {problem?.refusal && (
+          <RefusalAlert refusal={problem.refusal} onDismiss={() => setProblem(null)} />
+        )}
+        {problem && !problem.refusal && (
           <Alert
             tone={problem.tone}
             title={problem.title}
@@ -653,7 +713,20 @@ export function Wizard() {
           </p>
         )}
 
-        {!resuming && !resumeFailed && step === "plan" && <PlanStep busy={busy} onFiles={handleDxf} />}
+        {!resuming && !resumeFailed && step === "plan" && (
+          <PlanStep
+            manifest={manifest}
+            busy={busy}
+            reading={reading}
+            rejected={rejected}
+            onFiles={manifest?.dxf ? handleAddDrawings : handleDxf}
+            onDrawings={handleSetDrawings}
+            onContinue={() => {
+              setRejected([]);
+              setStep("images");
+            }}
+          />
+        )}
 
         {step === "images" && manifest && (
           <>
@@ -673,8 +746,13 @@ export function Wizard() {
               onWallHeight={setWallHeight}
               drawingScale={drawingScale}
               onDrawingScale={setDrawingScale}
+              onChangeDrawings={() => {
+                setRejected([]);
+                setStep("plan");
+              }}
               onBackToReview={
-                manifest.stage === "analysed" || manifest.stage === "generated"
+                (manifest.stage === "analysed" || manifest.stage === "generated") &&
+                !detail?.drawings_changed
                   ? handleBackToReview
                   : undefined
               }
@@ -701,7 +779,7 @@ export function Wizard() {
         {step === "review" && review && manifest && (
           <div className="flex flex-wrap items-center justify-between gap-3">
             <Button variant="ghost" size="sm" onClick={handleBackToInputs} disabled={busy}>
-              Change photographs or drawing settings
+              Change drawings, photographs or settings
             </Button>
             {detail?.previous_review && (
               <Button variant="ghost" size="sm" onClick={handleRestoreReview} disabled={busy}>
@@ -830,7 +908,11 @@ function Stepper({ current }: { current: WizardStep }) {
           return (
             <li
               key={meta.id}
-              className={cn("flex min-w-0 items-center gap-2", index > 0 && "flex-1")}
+              className={cn(
+                "flex min-w-0 items-center gap-2",
+                index > 0 && "flex-1",
+                state === "active" && "max-sm:flex-none",
+              )}
             >
               {index > 0 && (
                 <span
@@ -857,12 +939,15 @@ function Stepper({ current }: { current: WizardStep }) {
                 >
                   {state === "done" ? <CheckIcon className="size-3" /> : index + 1}
                 </span>
+                {state !== "active" && <span className="sr-only sm:hidden">{meta.label}</span>}
 
                 <span className="min-w-0">
                   <span
                     className={cn(
-                      "block truncate text-xs font-medium",
-                      state === "active" ? "text-primary" : "text-tertiary",
+                      "truncate text-xs font-medium",
+                      // Five names do not fit a phone; the numbers and the
+                      // current one do.
+                      state === "active" ? "block text-primary" : "hidden text-tertiary sm:block",
                     )}
                   >
                     {meta.label}
@@ -887,38 +972,137 @@ function Stepper({ current }: { current: WizardStep }) {
 /* -------------------------------------------------------------------------- */
 
 function PlanStep({
+  manifest,
   busy,
+  reading,
+  rejected,
   onFiles,
+  onDrawings,
+  onContinue,
 }: {
+  /** The project, once it has a drawing. */
+  manifest: ProjectManifest | null;
   busy: boolean;
+  /** How many drawings are being read right now. */
+  reading: number;
+  rejected: Array<{ filename: string; reason: string }>;
   onFiles: (files: File[]) => void;
+  onDrawings: (drawings: DrawingChoice[]) => void;
+  onContinue: () => void;
 }) {
+  const started = Boolean(manifest?.dxf);
+  const drawings = manifest?.drawings;
+  const ready = !drawings || manifest?.drawings_ready !== false;
+
   return (
     <div className="space-y-4">
-      <Alert tone="info" title="Geometry always comes from the DXF">
-        Room sizes, walls and openings are read from the drawing. Reference
-        photographs supply furniture, materials and lighting — they never move a
-        wall.
-      </Alert>
+      {!started && (
+        <Alert tone="info" title="Geometry always comes from the drawing">
+          Room sizes, walls and openings are read from the drawing. Reference
+          photographs supply furniture, materials and lighting — they never move a
+          wall.
+        </Alert>
+      )}
+
+      {drawings ? (
+        <DrawingsPanel
+          drawings={drawings}
+          busy={busy}
+          canRepeat={manifest?.drawings_can_repeat === true}
+          onChange={onDrawings}
+        />
+      ) : (
+        manifest?.dxf && (
+          <DrawingCard name={manifest.dxf.filename} detail={formatBytes(manifest.dxf.bytes)} />
+        )
+      )}
 
       <DropZone
         accept=".dxf,.dwg"
+        multiple
         disabled={busy}
-        title="Upload your floor plan"
+        title={started ? "Add the drawing of another floor" : "Upload your floor plan"}
         // DWG is converted to DXF on this machine by the ODA File Converter or
         // LibreDWG when one is installed; without one the upload is refused
         // with instructions (see modules/cad/dwg.py).
-        hint="A single .dxf file, or .dwg if a DWG converter is installed. Up to 120 MB"
+        hint={
+          started
+            ? "One .dxf file per floor. Each is read as it is added"
+            : "One .dxf with every floor, or one file per floor. .dwg if a DWG converter is installed. Up to 120 MB each"
+        }
         onFiles={onFiles}
       />
 
+      {rejected.length > 0 && <Rejected files={rejected} />}
+
       {busy && (
-        <p className="flex items-center justify-center gap-2 text-xs text-tertiary">
-          <Spinner size="sm" label="Creating project" />
-          Creating the project…
+        <p role="status" className="flex items-center justify-center gap-2 text-xs text-tertiary">
+          <Spinner size="sm" label="Reading" />
+          {reading > 1
+            ? `Reading ${reading} drawings. Large ones take a few seconds each…`
+            : started
+              ? "Reading the drawings…"
+              : "Creating the project…"}
         </p>
       )}
+
+      {started && (
+        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-line-subtle pt-4">
+          <p className="text-xs text-tertiary">
+            {ready
+              ? "You can check how the floors stack again after the analysis."
+              : "Settle the drawings above to go on."}
+          </p>
+          <Button
+            variant="primary"
+            onClick={onContinue}
+            disabled={busy || !ready}
+            iconTrailing={<ArrowRightIcon />}
+          >
+            Continue
+          </Button>
+        </div>
+      )}
     </div>
+  );
+}
+
+function DrawingCard({
+  name,
+  detail,
+  children,
+}: {
+  name: string;
+  detail: string;
+  children?: React.ReactNode;
+}) {
+  return (
+    <Card elevation="flat" className="flex flex-wrap items-center gap-3 p-3.5">
+      <span className="flex size-8 shrink-0 items-center justify-center rounded-md border border-line-subtle bg-sunken text-accent-text [&_svg]:size-4">
+        <PlanIcon />
+      </span>
+      <div className="min-w-0 flex-1">
+        <p className="truncate text-sm font-medium text-primary" title={name}>
+          {name}
+        </p>
+        <p className="text-xs text-tertiary">{detail}</p>
+      </div>
+      {children}
+    </Card>
+  );
+}
+
+function Rejected({ files }: { files: Array<{ filename: string; reason: string }> }) {
+  return (
+    <Alert tone="warning" title={`${pluralise(files.length, "file")} not accepted`}>
+      <ul className="mt-1 space-y-0.5">
+        {files.map((item) => (
+          <li key={item.filename} className="text-xs">
+            <span className="font-mono">{item.filename}</span>: {item.reason}
+          </li>
+        ))}
+      </ul>
+    </Alert>
   );
 }
 
@@ -942,6 +1126,7 @@ function ImagesStep({
   onWallHeight,
   drawingScale,
   onDrawingScale,
+  onChangeDrawings,
   onBackToReview,
 }: {
   manifest: ProjectManifest;
@@ -960,9 +1145,12 @@ function ImagesStep({
   onWallHeight: (value: string) => void;
   drawingScale: string;
   onDrawingScale: (value: string) => void;
+  /** Back to the drawings, to add a floor or put them in order. */
+  onChangeDrawings: () => void;
   /** Leave the existing analysis as it is. Absent before the first one. */
   onBackToReview?: () => void;
 }) {
+  const drawings = manifest.drawings?.filter((d) => d.status === "used");
   const images = manifest.images ?? [];
   const hasImages = images.length > 0;
   // Photographs leave this computer only when all of these hold.
@@ -970,22 +1158,25 @@ function ImagesStep({
 
   return (
     <div className="space-y-4">
-      <Card elevation="flat" className="flex items-center gap-3 p-3.5">
-        <span className="flex size-8 shrink-0 items-center justify-center rounded-md border border-line-subtle bg-sunken text-accent-text [&_svg]:size-4">
-          <PlanIcon />
-        </span>
-        <div className="min-w-0 flex-1">
-          <p className="truncate text-sm font-medium text-primary">
-            {manifest.dxf?.filename ?? "Floor plan"}
-          </p>
-          <p className="text-xs text-tertiary">
-            {formatBytes(manifest.dxf?.bytes)} · Plan uploaded
-          </p>
-        </div>
+      <DrawingCard
+        name={
+          drawings
+            ? `${pluralise(drawings.length, "drawing")}, one building`
+            : (manifest.dxf?.filename ?? "Floor plan")
+        }
+        detail={
+          drawings
+            ? drawings.map((d) => floorsText(d.floors)).join(", ")
+            : `${formatBytes(manifest.dxf?.bytes)} · Plan uploaded`
+        }
+      >
         <Badge tone="success" icon={<CheckIcon />}>
           Ready
         </Badge>
-      </Card>
+        <Button variant="ghost" size="sm" onClick={onChangeDrawings} disabled={busy || analysing}>
+          {drawings ? "Change floors" : "Add floors"}
+        </Button>
+      </DrawingCard>
 
       <DropZone
         accept="image/*"
@@ -996,17 +1187,7 @@ function ImagesStep({
         onFiles={onFiles}
       />
 
-      {rejected.length > 0 && (
-        <Alert tone="warning" title={`${pluralise(rejected.length, "file")} not accepted`}>
-          <ul className="mt-1 space-y-0.5">
-            {rejected.map((item) => (
-              <li key={item.filename} className="font-mono text-xs">
-                {item.filename} — {item.reason}
-              </li>
-            ))}
-          </ul>
-        </Alert>
-      )}
+      {rejected.length > 0 && <Rejected files={rejected} />}
 
       {hasImages ? (
         <ul className="grid grid-cols-2 gap-3 sm:grid-cols-4">
@@ -1288,9 +1469,13 @@ function JobProgress({
 
       {job.error && (
         <div className="px-4 pb-4">
-          <Alert tone="danger" title="What went wrong">
-            {job.error}
-          </Alert>
+          {job.result?.refusal ? (
+            <RefusalAlert refusal={job.result.refusal} />
+          ) : (
+            <Alert tone="danger" title="What went wrong">
+              {job.error}
+            </Alert>
+          )}
         </div>
       )}
 
@@ -1331,6 +1516,33 @@ function JobProgress({
         </div>
       </details>
     </Card>
+  );
+}
+
+/** Why the drawing was refused, and what to do about it. */
+function RefusalAlert({ refusal, onDismiss }: { refusal: Refusal; onDismiss?: () => void }) {
+  return (
+    <Alert tone="danger" title={refusal.title} onDismiss={onDismiss}>
+      <p>{refusal.reason}</p>
+      {refusal.steps.length > 0 && (
+        <>
+          <p className="mt-2 font-medium">What to do</p>
+          <ul className="mt-1 list-disc space-y-1 pl-4">
+            {refusal.steps.map((item) => (
+              <li key={item}>{item}</li>
+            ))}
+          </ul>
+        </>
+      )}
+      <details className="mt-2">
+        <summary className="cursor-pointer text-xs">Technical detail</summary>
+        <ul className="mt-1 space-y-0.5 font-mono text-xs break-words">
+          {refusal.detail.map((item) => (
+            <li key={item}>{item}</li>
+          ))}
+        </ul>
+      </details>
+    </Alert>
   );
 }
 

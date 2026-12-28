@@ -72,6 +72,8 @@ export function useCollider(index: ModelIndex | null): Collider | null {
   const colliders = useMemo(() => index?.colliders ?? [], [index]);
   const bounds = index?.bounds ?? null;
   const openings = index?.openings ?? null;
+  const floors = index?.floors ?? null;
+  const rooms = index?.rooms;
 
   useEffect(() => {
     if (colliders.length === 0) {
@@ -81,14 +83,19 @@ export function useCollider(index: ModelIndex | null): Collider | null {
 
     // With ground around the building, so that stepping outside is a step
     // onto something. See `buildCollider`.
-    const built = buildCollider(colliders, bounds ? terrainFor(bounds) : null, openings);
+    const built = buildCollider(
+      colliders,
+      bounds ? terrainFor(bounds, rooms) : null,
+      openings,
+      (mesh) => floors?.of.get(mesh),
+    );
     setCollider(built);
 
     return () => {
       built?.dispose();
       setCollider(null);
     };
-  }, [colliders, bounds, openings]);
+  }, [colliders, bounds, openings, floors, rooms]);
 
   return collider;
 }

@@ -87,6 +87,20 @@ export function isDegenerateBox(box: Box): boolean {
 // Framing
 // ---------------------------------------------------------------------------
 
+/**
+ * World height that room elevations are measured from.
+ *
+ * The lowest point of the model, until there is a basement: then the model
+ * starts below its ground floor, by as much as the lowest room is.
+ */
+export function datumOf(
+  box: { readonly min: ArrayLike<number> } | null,
+  rooms: readonly { readonly elevation: number }[],
+): number {
+  const lowest = box && Number.isFinite(box.min[1]) ? box.min[1] : 0;
+  return lowest - rooms.reduce((least, room) => Math.min(least, room.elevation), 0);
+}
+
 export interface FitResult {
   readonly position: Vec3;
   readonly target: Vec3;

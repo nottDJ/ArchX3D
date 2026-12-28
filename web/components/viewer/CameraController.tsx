@@ -40,7 +40,7 @@ import type { Collider } from "./CollisionManager";
 import { OrbitController } from "./OrbitController";
 import { WalkController } from "./WalkController";
 import type { Box } from "@/lib/viewer/bounds";
-import {
+import { datumOf,
   fitCameraToBox,
   floorProbeHeight,
   lookAngles,
@@ -80,6 +80,8 @@ export interface ViewerCommands {
   resetCamera(): void;
   /** Smoothly move to a room's viewpoint. */
   flyToRoom(room: RoomInfo): void;
+  /** Fly there in the given mode, once the camera has taken that mode up. */
+  visit(place: RoomInfo, mode: CameraMode): void;
   /** Ask the browser for pointer lock. Needs a user gesture. */
   requestPointerLock(): void;
   /** PNG data URL of the current frame, or `null` if it could not be read. */
@@ -476,7 +478,7 @@ export function CameraController({
     (room: RoomInfo) => {
       // The room's own storey, not the model's lowest point: flying to a
       // first-floor bedroom at ground level lands the camera under its floor.
-      const floorY = (bounds?.min[1] ?? 0) + room.elevation;
+      const floorY = datumOf(bounds, rooms) + room.elevation;
       const view =
         (collider && bestRoomView(room, collider, eyeHeight, floorY)) ||
         roomViewpoint(room.bounds_min, room.bounds_max, eyeHeight, floorY);
@@ -505,7 +507,7 @@ export function CameraController({
         centre,
       );
     },
-    [bounds, collider, eyeHeight, flyTo, groundedSpawn, mode],
+    [bounds, collider, eyeHeight, flyTo, groundedSpawn, mode, rooms],
   );
 
   useFrame((_, delta) => {
@@ -548,7 +550,7 @@ export function CameraController({
     const x = camera.position.x;
     const y = -camera.position.z;
 
-    const height = camera.position.y - (bounds?.min[1] ?? 0);
+    const height = camera.position.y - datumOf(bounds, rooms);
     const found = roomAt(rooms, x, y, height)?.id ?? null;
 
     if (found !== currentRoom.current) {
@@ -556,6 +558,19 @@ export function CameraController({
       onRoomChange(found);
     }
   });
+
+  // -- Visits ------------------------------------------------------------
+  //
+  // After the mode transition above, whose own way in would otherwise be the
+  // last word. It waits here and not in the page: the canvas takes up a new
+  // mode a render later than the page does.
+  const visiting = useRef<{ place: RoomInfo; mode: CameraMode } | null>(null);
+  useEffect(() => {
+    const visit = visiting.current;
+    if (!visit || visit.mode !== mode || !ready) return;
+    visiting.current = null;
+    flyToRoom(visit.place);
+  }, [mode, ready, flyToRoom]);
 
   // -- Commands ----------------------------------------------------------
 
@@ -572,6 +587,10 @@ export function CameraController({
         fitToModel();
       },
       flyToRoom,
+      visit: (place, wanted) => {
+        if (wanted === mode) flyToRoom(place);
+        else visiting.current = { place, mode: wanted };
+      },
       requestPointerLock: () => {
         try {
           walkRef.current?.lock();
@@ -592,7 +611,7 @@ export function CameraController({
         }
       },
     }),
-    [camera, fitToModel, flyToRoom, gl, modelUrl, scene],
+    [camera, fitToModel, flyToRoom, gl, mode, modelUrl, scene],
   );
 
   // -- Controllers -------------------------------------------------------

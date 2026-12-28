@@ -9,6 +9,8 @@
 
 import { API_BASE_URL } from "./api";
 import { engineFetch } from "./engineFetch";
+import type { DrawingChoice, DrawingView } from "./drawings";
+import type { LevelView } from "./floors";
 import type { FloorsView } from "./storeys";
 
 // ---------------------------------------------------------------------------
@@ -27,7 +29,7 @@ export interface StepMeta {
 }
 
 export const WIZARD_STEP_META: readonly StepMeta[] = [
-  { id: "plan", label: "Floor plan", hint: "Upload the DXF", optional: false },
+  { id: "plan", label: "Floor plan", hint: "Add the drawings", optional: false },
   { id: "images", label: "Reference images", hint: "Photos, renders or plans", optional: true },
   { id: "review", label: "Review", hint: "Check what was detected", optional: false },
   { id: "generate", label: "Generate", hint: "Build the 3D scene", optional: false },
@@ -42,6 +44,12 @@ export interface ProjectManifest {
   project_id: string;
   created_at: string;
   dxf: { filename: string; bytes: number } | null;
+  /** Every drawing, bottom floor first. Absent for a building in one file. */
+  drawings?: DrawingView[];
+  /** Whether the drawings can be put together as they are. */
+  drawings_ready?: boolean;
+  /** Whether one drawing can be made to stand for several storeys. */
+  drawings_can_repeat?: boolean;
   images: Array<{ filename: string; bytes: number }>;
   stage: string;
   outputs?: string[];
@@ -54,6 +62,7 @@ export interface ProjectManifest {
     status: JobStatus;
     error: string | null;
     finished_at: string;
+    refusal?: Refusal;
   } | null;
   /** Lighting preset the last build was asked for. */
   lighting?: string;
@@ -79,10 +88,22 @@ export interface ProjectDetail extends ProjectManifest {
   active_job: JobState | null;
   /** The current review holds changes the user made. */
   review_edited?: boolean;
+  /** The drawings are not the ones the review was made from. */
+  drawings_changed?: boolean;
   /** The review was edited after the model was built from it. */
   model_outdated?: boolean;
   /** The edited review the last analysis replaced; it can be restored. */
   previous_review?: { saved_at: string } | null;
+}
+
+/** Why a drawing could not be turned into a building, in plain words. */
+export interface Refusal {
+  title: string;
+  reason: string;
+  /** What to do about it, the likeliest first. */
+  steps: string[];
+  /** The engine's own findings. */
+  detail: string[];
 }
 
 export interface UploadResult {
@@ -113,7 +134,7 @@ export interface JobState {
   error: string | null;
   elapsed_s: number;
   /** What the job handed back besides its log. */
-  result?: { build_log?: boolean; video_problem?: string };
+  result?: { build_log?: boolean; video_problem?: string; refusal?: Refusal };
 }
 
 /** Units a drawing can be stated to be in, as metres per drawing unit. */
@@ -288,6 +309,8 @@ export interface ReviewPayload {
   image_summary: Record<string, unknown>;
   /** How the sheet's plans stack. Absent when it carries only one. */
   floors?: FloorsView | null;
+  /** Every storey and the rooms on it. `rooms` holds each repeated plan once. */
+  levels?: LevelView[];
   rooms: ReviewRoom[];
   unassigned_objects: ReviewObject[];
   relationships: Array<{
@@ -511,6 +534,31 @@ export const wizardApi = {
     return request<ProjectManifest>("/api/projects", { method: "POST", body });
   },
 
+  /** Step 1 — create a project from a building's drawings, one per floor. */
+  async createFromDrawings(
+    drawings: File[],
+  ): Promise<ProjectManifest & { rejected?: UploadResult["rejected"] }> {
+    const body = new FormData();
+    for (const drawing of drawings) body.append("files", drawing);
+    return request("/api/projects", { method: "POST", body });
+  },
+
+  /** Step 1 — add drawings to a project. Each is read once, which takes a moment. */
+  async addDrawings(projectId: string, drawings: File[]): Promise<UploadResult> {
+    const body = new FormData();
+    for (const drawing of drawings) body.append("files", drawing);
+    return request<UploadResult>(`/api/projects/${projectId}/drawings`, { method: "POST", body });
+  },
+
+  /** Step 1 — which drawings to keep and which floor each one is. */
+  async setDrawings(projectId: string, drawings: DrawingChoice[]): Promise<ProjectManifest> {
+    return request<ProjectManifest>(`/api/projects/${projectId}/drawings`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ drawings }),
+    });
+  },
+
   /** Step 2 — upload any number of reference images in one request. */
   async uploadImages(projectId: string, images: File[]): Promise<UploadResult> {
     const body = new FormData();
@@ -711,8 +759,14 @@ export function resumeStep(project: {
   dxf: unknown;
   active_job?: { kind: JobState["kind"] } | null;
   has_model?: boolean;
+  drawings?: unknown[];
+  drawings_ready?: boolean;
+  drawings_changed?: boolean;
 }): WizardStep {
   if (project.active_job) return project.active_job.kind === "analyse" ? "images" : "generate";
+  // Floors still to be settled, or settled again since the review was made.
+  if (project.drawings && project.drawings_ready === false) return "plan";
+  if (project.drawings_changed) return "images";
   if (project.stage === "generated" && project.has_model !== false) return "walkthrough";
   if (project.stage === "analysed" || project.stage === "generated") return "review";
   return project.dxf ? "images" : "plan";

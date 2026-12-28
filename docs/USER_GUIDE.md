@@ -99,11 +99,35 @@ You can leave at any point. The project is saved as you go: open
 its progress, if it is still building. **Edit and rebuild** takes a finished
 project back to the review.
 
+### One drawing per floor
+
+A building can be one DXF with every floor on it, or one file per floor. Drop
+all the files at once, or add more under **Change floors** later. Each file is
+read on its own, so they may be in different units and start at different
+places. ArchX3D lists them top floor first and says how it knows each floor:
+
+1. the title in the drawing (`FIRST FLOOR PLAN`), else
+2. the file name (`GF.dxf`, `02_first_floor.dxf`, `Level 3.dxf`), else
+3. the order of the files, bottom floor first. This is a guess and is marked.
+
+Correct it with the floor menu or **Up** and **Down**. For a plan that is the
+same on several floors, choose the first floor and then **Same up to**. A
+drawing that is an elevation, a section or a second copy of another file is
+listed under **Not used**. Two different drawings of one floor, or a file with
+no plan in it, must be settled before you can go on.
+
+### Tall buildings
+
+The review shows one floor at a time; choose it above the plan, or step with
+**Floor above** and **Floor below**. A plan that is used for several floors
+appears once, as "Floors 1–9 (same plan)". What you change there is changed on
+all of them; one of those floors cannot be furnished differently.
+
 ### If the drawing is refused
 
 ArchX3D would rather refuse a drawing than build something wrong. The message
-says which stage stopped and why — most often: the file has no walls it can
-recognise, the walls do not enclose any space, or it is not a floor plan. See
+says what is wrong and what to do — most often: the layer with the walls is
+switched off, the walls do not enclose any space, or it is not a floor plan. See
 [Troubleshooting](#9-troubleshooting).
 
 ## 5. The viewer
@@ -135,6 +159,11 @@ building: there is ground outside.
 | Right-drag | Pan |
 | Click a door or window | Open or close it |
 | **H** | Fit the building in view |
+
+**Floors.** In a building of more than one storey the room list (**M**) also
+chooses floors: look at **Only this** floor with its ceiling off, cut the
+building open **Up to this** floor, or **Stand on this floor**. While you walk,
+every floor is drawn.
 
 **Everywhere**
 
@@ -203,13 +232,22 @@ folder for good, after asking).
 python main.py plan.dxf --offline --furnish
 ```
 
+or, with one drawing per floor,
+
+```
+python main.py ground.dxf first.dxf roof.dxf --offline --furnish
+```
+
 builds `output/model.glb` and `output/scene.blend` (and a video, unless
 `--skip-render`) with no AI and no network. No command sends anything unless it
 says `--use-ai` (with `--images`) or `--ai-styling`, even if a Gemini key is
 set; `--offline` refuses both. Useful options:
 `--lighting night`, `--wall-height 2.7`, `--scale 0.001` (metres per drawing
 unit, only if the units were read wrongly), `--blender <path>`.
-`python main.py --help` lists the rest.
+`python main.py --help` lists the rest. Floors are found as in
+[One drawing per floor](#one-drawing-per-floor); with `--floors-in-order` the
+files are taken bottom floor first whatever they say. A set with a floor in
+doubt is refused, naming the file.
 
 ## 9. Troubleshooting
 
@@ -256,7 +294,7 @@ large models switch to reduced quality automatically and say so.
 
 ## 10. Known limitations
 
-- **DXF in, one building's plans per project.** DWG needs a converter on your
+- **DXF in, one building per project**, as one drawing or up to 60. DWG needs a converter on your
   computer. Scanned or PDF plans are not supported.
 - **Storey heights are estimated** (3 m per storey) unless the drawing states
   levels, or writes the riser beside a stair (`Riser - 0.125m`). The review

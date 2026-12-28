@@ -17,6 +17,7 @@
  */
 
 import type { ManifestLighting, RoomInfo, SceneManifest } from "../../types/viewer";
+import { floorsOf } from "./floors";
 import { pointInPolygon } from "./polygon";
 
 const EMPTY: SceneManifest = {
@@ -111,6 +112,7 @@ export function parseRoom(raw: unknown): RoomInfo | null {
     // Manifest 1.0 had no elevation; every room in such a file is read as
     // ground level, which is what a single-storey model means anyway.
     elevation: num(input.elevation),
+    level_name: str(input.level_name) || undefined,
     bounds_min: boundsMin,
     bounds_max: boundsMax,
     polygon: polygon(input.polygon),
@@ -301,9 +303,6 @@ export function roomAt(
 /** The thickness of a floor slab, which belongs to neither storey. */
 const STOREY_SLACK = 0.2;
 
-/** Rooms whose floors are closer than this are on one storey, split levels included. */
-const STOREY_GAP = 1.5;
-
 export interface Storey {
   readonly label: string;
   readonly rooms: readonly RoomInfo[];
@@ -311,16 +310,7 @@ export interface Storey {
 
 /** Rooms by storey, lowest first. One entry for a single-storey building. */
 export function storeysOf(rooms: readonly RoomInfo[]): Storey[] {
-  const groups: { base: number; rooms: RoomInfo[] }[] = [];
-  for (const room of [...rooms].sort((a, b) => a.elevation - b.elevation)) {
-    const last = groups[groups.length - 1];
-    if (last && room.elevation - last.base < STOREY_GAP) last.rooms.push(room);
-    else groups.push({ base: room.elevation, rooms: [room] });
-  }
-  return groups.map((group, i) => ({
-    label: `Level ${i + 1}`,
-    rooms: group.rooms.sort((a, b) => b.area_m2 - a.area_m2),
-  }));
+  return floorsOf(rooms).map(({ label, rooms: own }) => ({ label, rooms: own }));
 }
 
 /** A room the drawing does not name is a "Room", not an "Unknown". */

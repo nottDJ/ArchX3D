@@ -32,11 +32,15 @@
 
 import { useMemo } from "react";
 
-import { roomsExtent, storeysOf } from "@/lib/viewer/manifest";
+import type { Floor } from "@/lib/viewer/floors";
+import { roomsExtent } from "@/lib/viewer/manifest";
 import type { RoomInfo } from "@/types/viewer";
 
 export interface MinimapProps {
   readonly rooms: readonly RoomInfo[];
+  readonly floors: readonly Floor[];
+  /** The floor chosen in the list, drawn while nobody stands on one. */
+  readonly floor: number;
   /** Camera position in plan metres — see `viewerToPlan`. */
   readonly position: readonly [number, number] | null;
   /** Camera heading in radians, matching the walk controller's yaw. */
@@ -51,6 +55,8 @@ const MARGIN = 1.5;
 
 export function Minimap({
   rooms,
+  floors,
+  floor,
   position,
   heading,
   selected,
@@ -60,13 +66,13 @@ export function Minimap({
   // The frame covers every storey, so the plan does not jump between them; the
   // rooms drawn are one storey's, or two floors would lie over each other.
   const extent = useMemo(() => roomsExtent(rooms), [rooms]);
-  const storeys = useMemo(() => storeysOf(rooms), [rooms]);
-  const at = (id: string | null) =>
-    id ? storeys.find((storey) => storey.rooms.some((room) => room.id === id)) : undefined;
-  const storey = at(occupied) ?? at(selected) ?? storeys[0];
+  const storey =
+    floors.find((f) => f.rooms.some((room) => room.id === occupied)) ??
+    floors[floor] ??
+    floors[0];
 
   // No rooms, no plan. The infrastructure stays; the widget does not appear.
-  if (!extent || rooms.length === 0) return null;
+  if (!extent || rooms.length === 0 || !storey) return null;
 
   const width = extent.max[0] - extent.min[0] + MARGIN * 2;
   const height = extent.max[1] - extent.min[1] + MARGIN * 2;
@@ -146,7 +152,7 @@ export function Minimap({
             )}
           </g>
         </svg>
-        {storeys.length > 1 && (
+        {floors.length > 1 && (
           <p className="mt-1 text-center text-[10px] text-tertiary">{storey.label}</p>
         )}
       </div>

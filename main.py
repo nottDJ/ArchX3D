@@ -14,6 +14,7 @@ Runs the full 2D DXF → 3D model pipeline:
 Usage:
   python main.py <input.dxf>                        # unfurnished shell
   python main.py <input.dxf> --furnish              # furnished from the drawing
+  python main.py ground.dxf first.dxf second.dxf    # one drawing per floor
   python main.py <input.dxf> --use-ai --images ref1.jpg ref2.jpg
 
 Step 1 needs no API key, no network and no model: it reads the CAD geometry,
@@ -111,6 +112,83 @@ for _stream in (sys.stdout, sys.stderr):
         _stream.reconfigure(encoding="utf-8", errors="replace")
     except (AttributeError, ValueError):  # pragma: no cover - replaced streams
         pass
+
+
+def to_dxf(path, number=0):
+    """The drawing as a DXF: a DWG is converted by an external converter first.
+
+    Everything after this runs on the DXF exactly as for a DXF input. Decided
+    by content, so a DWG saved with a .dxf name is converted too. See
+    modules/cad/dwg.py. ``number`` keeps two files of one name apart.
+    """
+    from cad import dwg as cad_dwg
+
+    if not cad_dwg.is_dwg(path):
+        return path
+    converter = cad_dwg.find_converter()
+    log.info(f"Input is an {cad_dwg.release_name(cad_dwg.dwg_version(path))}; "
+             + (f"converting to DXF with {converter.describe()}" if converter
+                else "no DWG converter is installed"))
+    stem = os.path.splitext(os.path.basename(path))[0]
+    converted = os.path.join(
+        DATA_DIR, (f"{number}_" if number else "") + stem + ".converted.dxf")
+    try:
+        converted = cad_dwg.convert_to_dxf(path, converted, converter=converter)
+    except cad_dwg.DwgConversionError as exc:
+        log.error(f"DWG conversion failed: {exc}")
+        sys.exit(1)
+    log.info(f"Converted DWG -> {converted}")
+    return converted
+
+
+def floor_drawings(paths, names, *, in_order=False, titles=None, scale=None):
+    """The drawings of a building issued one file per floor, bottom floor first.
+
+    ``titles`` is what the wizard settled, one entry per file, and is taken as
+    it is. Otherwise each file is read once on its own to see what it holds.
+    Stops, naming the file, when a floor is in doubt: a building with a floor
+    missing or in the wrong place is worse than none.
+    """
+    from recon import multifile
+
+    if titles is not None:
+        if len(titles) != len(paths):
+            log.error("--floor-titles must have one entry per drawing")
+            sys.exit(1)
+        return [multifile.Sheet(path=p, name=t.get("name") or n, title=t.get("title"),
+                                source=t.get("source"))
+                for p, n, t in zip(paths, names, titles)]
+
+    entries = []
+    for path, name in zip(paths, names):
+        log.info(f"  Reading {name}")
+        entries.append(multifile.Entry(path=path, name=name, found=multifile.inspect(
+            path, name=name, user_scale=scale)))
+    if in_order:
+        multifile.in_order(entries)
+    settled = multifile.settle(entries)
+    for entry in settled:
+        if entry.status == "used":
+            floors = [floor["name"] for floor in entry.as_dict()["floors"]]
+            log.info("  %s: %s (from %s; %s, %.2f x %.2f m, %d rooms)" % (
+                entry.name, ", ".join(floors) or "floor not stated",
+                {"title": "its title", "layer": "its layers", "file name": "its file name",
+                 "order": "the order given", "you": "the order given"}.get(entry.source, "-"),
+                entry.found.unit, *entry.found.size, entry.found.rooms))
+        elif entry.status == "left out":
+            log.warning("  %s: left out. %s" % (entry.name, entry.reason))
+        for note in entry.notes:
+            log.warning("  %s: %s" % (entry.name, note))
+    problems = multifile.problems(settled)
+    if problems:
+        log.error("These drawings cannot be put together as one building:")
+        for problem in problems:
+            log.error("  - %s", problem)
+        log.error("Leave a drawing out, give its file a name that says the floor "
+                  "(first_floor.dxf), or list the files bottom floor first and add "
+                  "--floors-in-order.")
+        sys.exit(1)
+    return multifile.sheets(settled)
 
 
 def load_config():
@@ -370,10 +448,28 @@ def main():
     )
     parser.add_argument(
         "input_dxf",
-        nargs='?',
-        default=os.path.join(BASE_DIR, "test_floorplan.dxf"),
-        help="Path to the input DXF, or a DWG when a DWG converter is installed "
-             "(default: test_floorplan.dxf)"
+        nargs='*',
+        default=[os.path.join(BASE_DIR, "test_floorplan.dxf")],
+        metavar="drawing",
+        help="The floor plan as a DXF, or a DWG when a DWG converter is installed "
+             "(default: test_floorplan.dxf). Several files are the floors of one "
+             "building: each is placed by the storey its own title names, else its "
+             "file name (GF.dxf, 02_first_floor.dxf), else the order given, bottom "
+             "floor first"
+    )
+    parser.add_argument(
+        "--floors-in-order",
+        action="store_true",
+        help="With several drawings: they are listed bottom floor first, whatever "
+             "their titles and file names say"
+    )
+    parser.add_argument(
+        "--floor-titles",
+        type=json.loads,
+        default=None,
+        metavar="JSON",
+        # How the server passes on what was settled in the wizard.
+        help=argparse.SUPPRESS
     )
     parser.add_argument(
         "--images",
@@ -521,7 +617,8 @@ def main():
              "step. Setting ARCHX3D_OFFLINE=1 does the same for every run"
     )
 
-    args = parser.parse_args()
+    # Drawings may stand before, after or between the options.
+    args = parser.parse_intermixed_args()
     config = load_config()
 
     if os.environ.get("ARCHX3D_OFFLINE", "") not in ("", "0"):
@@ -548,31 +645,19 @@ def main():
         # Never inherit another run's override.
         os.environ.pop("ARCHX3D_WALL_HEIGHT", None)
 
-    input_dxf = os.path.abspath(args.input_dxf)
-    if not os.path.exists(input_dxf):
-        log.error(f"Input DXF file not found: {input_dxf}")
+    drawings = [os.path.abspath(p) for p in args.input_dxf]
+    missing = [p for p in drawings if not os.path.exists(p)]
+    if missing:
+        for path in missing:
+            log.error(f"Input DXF file not found: {path}")
         sys.exit(1)
 
     # Ensure the writable directories exist (see modules/app_paths.py)
     ensure_data_dirs()
 
-    # A DWG is converted to DXF by an external converter first, and everything
-    # below runs on the DXF exactly as for a DXF input. Decided by content, so
-    # a DWG saved with a .dxf name is converted too. See modules/cad/dwg.py.
-    from cad import dwg as cad_dwg  # noqa: E402
-    if cad_dwg.is_dwg(input_dxf):
-        converter = cad_dwg.find_converter()
-        log.info(f"Input is an {cad_dwg.release_name(cad_dwg.dwg_version(input_dxf))}; "
-                 + (f"converting to DXF with {converter.describe()}" if converter
-                    else "no DWG converter is installed"))
-        converted = os.path.join(
-            DATA_DIR, os.path.splitext(os.path.basename(input_dxf))[0] + ".converted.dxf")
-        try:
-            input_dxf = cad_dwg.convert_to_dxf(input_dxf, converted, converter=converter)
-        except cad_dwg.DwgConversionError as exc:
-            log.error(f"DWG conversion failed: {exc}")
-            sys.exit(1)
-        log.info(f"Converted DWG -> {input_dxf}")
+    sources = [os.path.basename(p) for p in drawings]
+    drawings = [to_dxf(p, n if len(drawings) > 1 else 0) for n, p in enumerate(drawings, 1)]
+    input_dxf = drawings[0]
 
     geometry_json = os.path.join(DATA_DIR, "geometry.json")
     building_json = os.path.join(DATA_DIR, "building.json")
@@ -620,7 +705,7 @@ def main():
     log.info("=" * 60)
     log.info("  ArchX3D Pipeline")
     log.info("=" * 60)
-    log.info(f"  Input:    {input_dxf}")
+    log.info(f"  Input:    {input_dxf if len(drawings) == 1 else ', '.join(sources)}")
     for line in engine_statement(offline=args.offline, vision=run_vision, styling=run_styling):
         log.info(f"  {line}")
     if args.scale:
@@ -676,9 +761,14 @@ def main():
     from recon.ir import AMBIGUOUS, ReconstructionError  # noqa: E402
     from recon.pipeline import describe, reconstruct  # noqa: E402
 
+    building = input_dxf
+    if len(drawings) > 1 or args.floor_titles is not None:
+        from recon.multifile import reconstruct  # noqa: E402,F811
+        building = floor_drawings(drawings, sources, in_order=args.floors_in_order,
+                                  titles=args.floor_titles, scale=args.scale)
     try:
         model = reconstruct(
-            input_dxf,
+            building,
             wall_height=config.get("wall_height", 2.7),
             user_scale=args.scale,
             diagnostics_dir=diagnostics_dir,

@@ -40,10 +40,12 @@ import {
   type AlignMode,
   type SnapSettings,
 } from "@/lib/snapping";
+import { floorGroups } from "@/lib/floors";
 import { NAMED_PRESETS } from "@/lib/viewer/lighting";
 import { Alert, Button, Select } from "@/components/ui";
 import { clearDraft, loadDraft, saveDraft } from "@/lib/reviewDraft";
 import { EditorToolbar } from "./EditorToolbar";
+import { ALL_FLOORS, FloorPicker } from "./FloorPicker";
 import { FloorsPanel } from "./FloorsPanel";
 import { Inspector } from "./Inspector";
 import { PlanMap } from "./PlanMap";
@@ -105,6 +107,25 @@ export function ReviewStep({
   // build of seconds into one of minutes.
   const [video, setVideo] = useState(false);
 
+  // One floor at a time from two floors up: a sheet of ten plans shown whole is
+  // ten postage stamps, and a list of four hundred rooms is not a list.
+  const floors = useMemo(() => floorGroups(review.levels), [review.levels]);
+  const [floor, setFloor] = useState<string>(() =>
+    floors.length > 1 ? (floors.find((g) => g.index === 0) ?? floors[0]).id : ALL_FLOORS,
+  );
+  const floorRooms = useMemo(() => {
+    const shown = floors.find((g) => g.id === floor);
+    if (!shown) return review.rooms;
+    const ids = new Set(shown.rooms);
+    return review.rooms.filter((room) => ids.has(room.id));
+  }, [floors, floor, review.rooms]);
+  const showFloor = (id: string) => {
+    setFloor(id);
+    // Delete and the arrow keys act on the selection, which would be out of sight.
+    setSelectedRoom(null);
+    dispatch({ type: "clear-selection" });
+  };
+
   const { doc, selection, clipboard, past, future } = state;
   const dirty = isDirty(doc);
 
@@ -131,6 +152,11 @@ export function ReviewStep({
   }, [projectId, review, doc, dirty]);
 
   const resolved = useMemo(() => resolveObjects(review, doc), [review, doc]);
+  const floorResolved = useMemo(() => {
+    if (floorRooms === review.rooms) return resolved;
+    const ids = new Set(floorRooms.map((room) => room.id));
+    return new Map([...resolved].filter(([, entry]) => ids.has(entry.object.room_id)));
+  }, [resolved, floorRooms, review.rooms]);
 
   const selectedObjects = useMemo(
     () =>
@@ -140,16 +166,21 @@ export function ReviewStep({
     [selection, resolved],
   );
 
+  // A piece on a plan built nine times is nine pieces.
+  const timesBuilt = useMemo(
+    () => new Map(floors.flatMap((g) => g.rooms.map((id) => [id, g.levels.length] as const))),
+    [floors],
+  );
   const buildCount = useMemo(() => {
     let count = 0;
     for (const entry of resolved.values()) {
       if (entry.removed) continue;
       if (entry.object.will_build || doc.kept.includes(entry.object.id) || entry.edited) {
-        count += 1;
+        count += timesBuilt.get(entry.object.room_id) ?? 1;
       }
     }
     return count;
-  }, [resolved, doc.kept]);
+  }, [resolved, doc.kept, timesBuilt]);
 
   // -------------------------------------------------------------------------
   // Commands
@@ -210,9 +241,9 @@ export function ReviewStep({
   const selectAll = useCallback(() => {
     const ids = selectedRoom
       ? idsInRoom(review, selectedRoom)
-      : [...resolved.keys()];
+      : [...floorResolved.keys()];
     dispatch({ type: "select", ids, mode: "replace" });
-  }, [selectedRoom, review, resolved]);
+  }, [selectedRoom, review, floorResolved]);
 
   // -------------------------------------------------------------------------
   // Keyboard
@@ -332,8 +363,8 @@ export function ReviewStep({
   };
 
   const visibleRooms = selectedRoom
-    ? review.rooms.filter((room) => room.id === selectedRoom)
-    : review.rooms;
+    ? floorRooms.filter((room) => room.id === selectedRoom)
+    : floorRooms;
 
   return (
     <div className="space-y-6">
@@ -480,6 +511,13 @@ export function ReviewStep({
           )}
         </div>
 
+        {floors.length > 1 && <FloorPicker groups={floors} value={floor} onChange={showFloor} />}
+        {floors.length === 1 && floors[0].levels.length > 1 && (
+          <p className="text-sm text-secondary">
+            {floors[0].label}. A change here is made on all of its floors.
+          </p>
+        )}
+
         <EditorToolbar
           selectionCount={selection.length}
           canUndo={past.length > 0}
@@ -505,8 +543,8 @@ export function ReviewStep({
 
         <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_20rem]">
           <PlanMap
-            rooms={review.rooms}
-            resolved={resolved}
+            rooms={floorRooms}
+            resolved={floorResolved}
             selection={selection}
             onSelect={(ids, mode) => dispatch({ type: "select", ids, mode })}
             onTransform={(patches) => {
@@ -523,7 +561,7 @@ export function ReviewStep({
           {selectedObjects.length > 0 ? (
             <Inspector
               objects={selectedObjects}
-              rooms={review.rooms}
+              rooms={floorRooms}
               vocabulary={review.vocabulary}
               editedIds={new Set(Object.keys(doc.overrides))}
               removedIds={new Set(doc.removed)}
@@ -551,6 +589,8 @@ export function ReviewStep({
           <RoomPanel
             key={room.id}
             room={room}
+            // Forty open rooms are a page nobody scrolls to the end of.
+            startOpen={visibleRooms.length <= 12}
             doc={doc}
             resolved={resolved}
             vocabulary={review.vocabulary}
@@ -806,6 +846,7 @@ function ValidationPanel({
 
 function RoomPanel({
   room,
+  startOpen,
   doc,
   resolved,
   vocabulary,
@@ -825,6 +866,7 @@ function RoomPanel({
   onAddObject,
 }: {
   room: ReviewRoom;
+  startOpen: boolean;
   doc: EditorDoc;
   resolved: Map<string, ResolvedObject>;
   vocabulary: ReviewPayload["vocabulary"];
@@ -843,7 +885,7 @@ function RoomPanel({
   onAddLight: (kind: string) => void;
   onAddObject: (category: string) => void;
 }) {
-  const [open, setOpen] = useState(room.object_count > 0);
+  const [open, setOpen] = useState(startOpen && room.object_count > 0);
   const currentType = doc.roomTypes[room.id] ?? room.room_type;
   const selected = new Set(selection);
   // What the room holds as edited: its own objects, less any moved away, plus

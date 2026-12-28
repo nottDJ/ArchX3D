@@ -15,6 +15,8 @@
 import * as THREE from "three";
 import { MeshBVH, StaticGeometryGenerator } from "three-mesh-bvh";
 
+import type { RoomInfo } from "../../types/viewer";
+import { datumOf } from "./bounds";
 import { subStepCount } from "./movement";
 
 // ---------------------------------------------------------------------------
@@ -66,8 +68,21 @@ export interface ResolveResult {
 // Collider
 // ---------------------------------------------------------------------------
 
+/** Part of the building at a height of its own. */
+export interface ColliderSection {
+  readonly geometry: THREE.BufferGeometry;
+  readonly bvh: MeshBVH;
+  /** Metres the geometry stands above where it was measured. */
+  readonly lift: number;
+}
+
 /**
  * A merged, BVH-accelerated collision body for one model.
+ *
+ * Usually one tree. A building whose floors repeat has one per *distinct*
+ * floor: the nine storeys of a typical plan are the same walls nine times over,
+ * so they are the same tree, asked at nine heights. Building the trees and
+ * keeping them then costs what the drawn plans cost, whatever the height.
  *
  * All scratch objects are instance fields rather than locals: `resolve` runs up
  * to six times per frame at 144 Hz, and allocating a dozen vectors each time
@@ -75,34 +90,50 @@ export interface ResolveResult {
  * periodic stutter — precisely the "camera jitter" this has to avoid.
  */
 export class Collider {
-  readonly bvh: MeshBVH;
+  /** Lowest first. Several may share one tree. */
+  readonly sections: readonly ColliderSection[];
+  /** The first section's own triangles, for the debug view. */
   readonly geometry: THREE.BufferGeometry;
+  /** Triangles held in memory: a repeated floor counts once. */
   readonly triangleCount: number;
 
   private readonly segment = new THREE.Line3();
   private readonly startBefore = new THREE.Vector3();
   private readonly box = new THREE.Box3();
+  /** World bounds of each section, to pass over the floors nobody is on. */
+  private readonly extents: readonly THREE.Box3[];
   private readonly triPoint = new THREE.Vector3();
   private readonly capsulePoint = new THREE.Vector3();
   private readonly direction = new THREE.Vector3();
   private readonly delta = new THREE.Vector3();
 
   constructor(
-    geometry: THREE.BufferGeometry,
+    solids: THREE.BufferGeometry | ReadonlyArray<{ geometry: THREE.BufferGeometry; lift: number }>,
     private readonly moving: MovingSolids | null = null,
   ) {
-    this.geometry = geometry;
-    this.bvh = new MeshBVH(geometry);
-    const position = geometry.getAttribute("position");
-    this.triangleCount = geometry.index
-      ? geometry.index.count / 3
-      : position
-        ? position.count / 3
-        : 0;
+    const parts = Array.isArray(solids)
+      ? (solids as ReadonlyArray<{ geometry: THREE.BufferGeometry; lift: number }>)
+      : [{ geometry: solids as THREE.BufferGeometry, lift: 0 }];
+    const trees = new Map<THREE.BufferGeometry, MeshBVH>();
+    let triangles = 0;
+    this.sections = parts.map(({ geometry, lift }) => {
+      let bvh = trees.get(geometry);
+      if (!bvh) {
+        bvh = new MeshBVH(geometry);
+        trees.set(geometry, bvh);
+        triangles += drawnCount(geometry);
+      }
+      return { geometry, bvh, lift };
+    });
+    this.extents = this.sections.map(({ bvh, lift }) =>
+      bvh.getBoundingBox(new THREE.Box3()).translate(new THREE.Vector3(0, lift, 0)),
+    );
+    this.geometry = this.sections[0].geometry;
+    this.triangleCount = triangles;
   }
 
   dispose(): void {
-    this.geometry.dispose();
+    for (const { geometry } of this.sections) geometry.dispose();
   }
 
   /**
@@ -156,32 +187,39 @@ export class Collider {
 
     let hits = 0;
 
-    this.bvh.shapecast({
-      intersectsBounds: (box) => box.intersectsBox(this.box),
-      intersectsTriangle: (triangle) => {
-        const distance = triangle.closestPointToSegment(
-          this.segment,
-          this.triPoint,
-          this.capsulePoint,
-        );
+    for (let i = 0; i < this.sections.length; i += 1) {
+      if (!this.extents[i].intersectsBox(this.box)) continue;
+      const { bvh, lift } = this.sections[i];
+      // The body goes down to the section, not the section up to the body.
+      this.shift(-lift);
+      bvh.shapecast({
+        intersectsBounds: (box) => box.intersectsBox(this.box),
+        intersectsTriangle: (triangle) => {
+          const distance = triangle.closestPointToSegment(
+            this.segment,
+            this.triPoint,
+            this.capsulePoint,
+          );
 
-        if (distance < radius) {
-          const depth = radius - distance;
-          this.direction.copy(this.capsulePoint).sub(this.triPoint);
+          if (distance < radius) {
+            const depth = radius - distance;
+            this.direction.copy(this.capsulePoint).sub(this.triPoint);
 
-          // A capsule centre lying exactly on a face gives a zero-length
-          // direction, and normalising it yields NaN — which propagates into
-          // the camera matrix and blanks the screen. Skip: the next sub-step
-          // has moved off the degenerate point.
-          if (this.direction.lengthSq() < 1e-12) return;
+            // A capsule centre lying exactly on a face gives a zero-length
+            // direction, and normalising it yields NaN — which propagates into
+            // the camera matrix and blanks the screen. Skip: the next sub-step
+            // has moved off the degenerate point.
+            if (this.direction.lengthSq() < 1e-12) return;
 
-          this.direction.normalize();
-          this.segment.start.addScaledVector(this.direction, depth);
-          this.segment.end.addScaledVector(this.direction, depth);
-          hits += 1;
-        }
-      },
-    });
+            this.direction.normalize();
+            this.segment.start.addScaledVector(this.direction, depth);
+            this.segment.end.addScaledVector(this.direction, depth);
+            hits += 1;
+          }
+        },
+      });
+      this.shift(lift);
+    }
 
     hits += this.moving?.pushOut(this.segment, radius) ?? 0;
 
@@ -211,6 +249,30 @@ export class Collider {
     return { grounded, collided: hits > 0 };
   }
 
+  /** Raise the body being solved, and the box around it. */
+  private shift(by: number): void {
+    if (by === 0) return;
+    this.segment.start.y += by;
+    this.segment.end.y += by;
+    this.box.min.y += by;
+    this.box.max.y += by;
+  }
+
+  /** Distance to the nearest fixed surface along a ray, or `null` within `reach`. */
+  private firstHit(ray: THREE.Ray, side: THREE.Side, reach: number): number | null {
+    let nearest: number | null = null;
+    const height = ray.origin.y;
+    for (let i = 0; i < this.sections.length; i += 1) {
+      if (this.sections.length > 1 && !ray.intersectsBox(this.extents[i])) continue;
+      const { bvh, lift } = this.sections[i];
+      ray.origin.y = height - lift;
+      const hit = bvh.raycastFirst(ray, side, 0, nearest ?? reach);
+      if (hit && hit.distance <= (nearest ?? reach)) nearest = hit.distance;
+      ray.origin.y = height;
+    }
+    return nearest;
+  }
+
   /**
    * Nearest solid point below a plan position, or `null` over a void.
    *
@@ -219,12 +281,12 @@ export class Collider {
    */
   groundBelow(x: number, z: number, from: number, maxDrop = 40): number | null {
     const ray = new THREE.Ray(new THREE.Vector3(x, from, z), new THREE.Vector3(0, -1, 0));
-    // `near`/`far` must be passed to `raycastFirst` itself. This used to build
+    // `near`/`far` must reach `raycastFirst` itself. This used to build
     // a `Raycaster` with them and hand over only its `.ray`, so `maxDrop` was
     // silently infinite and "the floor below" could be any surface under the
     // building — which is how a spawn over a void looked supported.
-    const hit = this.bvh.raycastFirst(ray, THREE.FrontSide, 0, maxDrop);
-    return hit ? hit.point.y : null;
+    const drop = this.firstHit(ray, THREE.FrontSide, maxDrop);
+    return drop === null ? null : from - drop;
   }
 
   /**
@@ -237,14 +299,13 @@ export class Collider {
     const direction = new THREE.Vector3(dx, 0, dz);
     if (direction.lengthSq() < 1e-12 || !(reach > 0)) return 0;
     const ray = new THREE.Ray(new THREE.Vector3(x, y, z), direction.normalize());
-    const hit = this.bvh.raycastFirst(ray, THREE.DoubleSide, 0, reach);
-    const open = hit ? hit.distance : reach;
+    const open = this.firstHit(ray, THREE.DoubleSide, reach) ?? reach;
     return this.moving?.raycastSolid(ray, open) ?? open;
   }
 
   /** Whether the fixed building is in the way before `distance` along a ray. */
   blocks(ray: THREE.Ray, distance: number): boolean {
-    return distance > 0 && this.bvh.raycastFirst(ray, THREE.DoubleSide, 0, distance) !== null;
+    return distance > 0 && this.firstHit(ray, THREE.DoubleSide, distance) !== null;
   }
 }
 
@@ -281,6 +342,8 @@ export interface Terrain {
   readonly centre: readonly [number, number];
   /** Half the square's side, in metres. */
   readonly halfSize: number;
+  /** Where a basement is dug, as plan `[x0, y0, x1, y1]`: no ground there. */
+  readonly pit?: readonly [number, number, number, number];
 }
 
 /**
@@ -291,20 +354,48 @@ export interface Terrain {
 export function terrainFor(bounds: {
   readonly min: readonly [number, number, number];
   readonly max: readonly [number, number, number];
-}): Terrain {
+}, rooms: readonly Pick<RoomInfo, "elevation" | "bounds_min" | "bounds_max">[] = []): Terrain {
+  const below = rooms.filter((room) => room.elevation < -0.75);
   const width = bounds.max[0] - bounds.min[0];
   const depth = bounds.max[2] - bounds.min[2];
   return {
-    y: bounds.min[1],
+    y: datumOf(bounds, rooms),
     centre: [(bounds.min[0] + bounds.max[0]) / 2, (bounds.min[2] + bounds.max[2]) / 2],
     halfSize: Math.max(60, Math.max(width, depth) * 4),
+    ...(below.length > 0 && {
+      pit: [
+        Math.min(...below.map((r) => r.bounds_min[0])) - 0.3,
+        Math.min(...below.map((r) => r.bounds_min[1])) - 0.3,
+        Math.max(...below.map((r) => r.bounds_max[0])) + 0.3,
+        Math.max(...below.map((r) => r.bounds_max[1])) + 0.3,
+      ] as const,
+    }),
   };
+}
+
+/** The ground as a surface facing up, for walking on and for drawing. */
+export function terrainGeometry(terrain: Terrain): THREE.BufferGeometry {
+  const { centre: [x, z], halfSize: half, pit } = terrain;
+  const shape = new THREE.Shape();
+  // Drawn in plan, with y up the page, and laid flat.
+  shape.setFromPoints([[-1, -1], [1, -1], [1, 1], [-1, 1]].map(
+    ([a, b]) => new THREE.Vector2(x + a * half, -z + b * half)));
+  if (pit) {
+    const [x0, y0, x1, y1] = pit;
+    shape.holes.push(new THREE.Path().setFromPoints(
+      [[x0, y0], [x0, y1], [x1, y1], [x1, y0]].map(([a, b]) => new THREE.Vector2(a, b))));
+  }
+  const geometry = new THREE.ShapeGeometry(shape);
+  geometry.rotateX(-Math.PI / 2);
+  geometry.translate(0, terrain.y, 0);
+  return geometry;
 }
 
 export function buildCollider(
   meshes: readonly THREE.Mesh[],
   terrain: Terrain | null = null,
   moving: MovingSolids | null = null,
+  floorOf: ((mesh: THREE.Mesh) => number | undefined) | null = null,
 ): Collider | null {
   const usable = meshes.filter(
     (mesh) => mesh.geometry && mesh.geometry.getAttribute("position"),
@@ -312,29 +403,92 @@ export function buildCollider(
   if (usable.length === 0) return null;
 
   try {
-    const solids: THREE.Mesh[] = [...usable];
-    let ground: THREE.BufferGeometry | null = null;
-    if (terrain && Number.isFinite(terrain.y) && terrain.halfSize > 0) {
-      ground = new THREE.PlaneGeometry(terrain.halfSize * 2, terrain.halfSize * 2);
-      // PlaneGeometry faces +Z; laid flat it must face up, because the floor
-      // probe only accepts surfaces seen from above.
-      ground.rotateX(-Math.PI / 2);
-      ground.translate(terrain.centre[0], terrain.y, terrain.centre[1]);
-      solids.push(new THREE.Mesh(ground));
+    const { distinct, alone } = byDistinctFloor(usable, floorOf);
+    const parts: Array<{ geometry: THREE.BufferGeometry; lift: number }> = [];
+    for (const { solids, lifts } of distinct) {
+      const geometry = mergeSolids(solids);
+      if (geometry) for (const lift of lifts) parts.push({ geometry, lift });
     }
 
-    const generator = new StaticGeometryGenerator(solids);
-    generator.attributes = ["position"];
-    generator.useGroups = false;
-
-    const merged = generator.generate();
+    const solids: THREE.Mesh[] = [...alone];
+    let ground: THREE.BufferGeometry | null = null;
+    if (terrain && Number.isFinite(terrain.y) && terrain.halfSize > 0) {
+      ground = terrainGeometry(terrain);
+      solids.push(new THREE.Mesh(ground));
+    }
+    const rest = solids.length > 0 ? mergeSolids(solids) : null;
     ground?.dispose();
-    if (!merged.getAttribute("position")) return null;
+    if (rest) parts.unshift({ geometry: rest, lift: 0 });
 
-    return new Collider(merged, moving);
+    return parts.length > 0 ? new Collider(parts, moving) : null;
   } catch {
     // A malformed mesh — mismatched attributes, a zero-length index — must not
     // cost the user the whole viewer. Walk mode falls back to no collision.
     return null;
   }
+}
+
+function mergeSolids(meshes: THREE.Mesh[]): THREE.BufferGeometry | null {
+  const generator = new StaticGeometryGenerator(meshes);
+  generator.attributes = ["position"];
+  generator.useGroups = false;
+  const merged = generator.generate();
+  return merged.getAttribute("position") ? merged : null;
+}
+
+function drawnCount(geometry: THREE.BufferGeometry): number {
+  if (geometry.index) return geometry.index.count / 3;
+  return (geometry.getAttribute("position")?.count ?? 0) / 3;
+}
+
+/**
+ * Floors made of the same meshes in the same places, one over another.
+ *
+ * Compared by the geometry objects themselves, which storeys that repeat a plan
+ * share in the file, and by where each stands: a floor that is turned, shifted
+ * or furnished with one more wall is a floor of its own. `alone` is everything
+ * that repeats nothing, merged as one body as it always was.
+ */
+function byDistinctFloor(
+  meshes: readonly THREE.Mesh[],
+  floorOf: ((mesh: THREE.Mesh) => number | undefined) | null,
+): { distinct: Array<{ solids: THREE.Mesh[]; lifts: number[] }>; alone: THREE.Mesh[] } {
+  const floors = new Map<number, THREE.Mesh[]>();
+  const alone: THREE.Mesh[] = [];
+  for (const mesh of meshes) {
+    const floor = floorOf?.(mesh);
+    if (floor === undefined) alone.push(mesh);
+    else if (floors.has(floor)) floors.get(floor)!.push(mesh);
+    else floors.set(floor, [mesh]);
+  }
+
+  const kinds = new Map<string, Array<{ solids: THREE.Mesh[]; height: number }>>();
+  for (const solids of floors.values()) {
+    for (const mesh of solids) mesh.updateWorldMatrix(true, false);
+    const height = Math.min(...solids.map((mesh) => mesh.matrixWorld.elements[13]));
+    const shape = solids
+      .map(({ geometry, matrixWorld: { elements } }) =>
+        [
+          geometry.uuid,
+          ...elements.map((value, i) => Math.round((i === 13 ? value - height : value) * 1e4)),
+        ].join(),
+      )
+      .sort()
+      .join(";");
+    const like = kinds.get(shape);
+    if (like) like.push({ solids, height });
+    else kinds.set(shape, [{ solids, height }]);
+  }
+
+  const distinct: Array<{ solids: THREE.Mesh[]; lifts: number[] }> = [];
+  for (const like of kinds.values()) {
+    if (like.length === 1) alone.push(...like[0].solids);
+    else {
+      distinct.push({
+        solids: like[0].solids,
+        lifts: like.map(({ height }) => height - like[0].height),
+      });
+    }
+  }
+  return { distinct, alone };
 }

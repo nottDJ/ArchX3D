@@ -440,6 +440,7 @@ def describe_project(project_id: str) -> Dict[str, Any]:
     active = JOBS.active_for(project_id)
     manifest["active_job"] = active.to_dict() if active else None
     manifest["review_edited"] = _review_edited(project_id, manifest)
+    manifest["drawings_changed"] = drawings_changed(project_id, manifest)
     # Both are local timestamps of the same form, so they compare as text.
     manifest["model_outdated"] = bool(
         manifest["has_model"] and manifest.get("generated_at")
@@ -447,7 +448,7 @@ def describe_project(project_id: str) -> Dict[str, Any]:
     previous = _read_json(os.path.join(root, "data", PREVIOUS_REVIEW, "about.json"))
     manifest["previous_review"] = (
         {"saved_at": previous.get("saved_at")} if previous else None)
-    return manifest
+    return with_drawings(manifest)
 
 
 def rename_project(project_id: str, name: str) -> Dict[str, Any]:
@@ -469,17 +470,17 @@ def rename_project(project_id: str, name: str) -> Dict[str, Any]:
     return describe_project(project_id)
 
 
-def attach_dxf(project_id: str, filename: str, contents: bytes) -> Dict[str, Any]:
-    """Store the project's floor plan. Exactly one per project.
+def _last_part(filename: Optional[str]) -> str:
+    return (filename or "").replace("\\", "/").rsplit("/", 1)[-1]
 
-    A ``.dwg`` is converted to DXF here, at upload, rather than at analysis:
-    a user with no converter installed learns so immediately, with the fix,
-    instead of after waiting for a job to fail. The original is kept beside
-    the converted file and recorded under ``dxf.source``; everything
-    downstream reads ``dxf.filename`` and never needs to know.
+
+def _store_drawing(project_id: str, filename: str, contents: bytes,
+                   keep_others: bool = False) -> Dict[str, Any]:
+    """Check one uploaded drawing and write it into the project's folder.
+
+    ``keep_others`` finds it a free name beside the project's other drawings.
+    Returns what the manifest records about it.
     """
-    load_manifest(project_id)  # 404 before anything is written
-
     extension = os.path.splitext(filename or "")[1].lower()
     if extension not in (".dxf", ".dwg"):
         raise ValueError("only .dxf or .dwg files are accepted as the floor plan")
@@ -491,6 +492,12 @@ def attach_dxf(project_id: str, filename: str, contents: bytes) -> Dict[str, Any
     safe_name = _safe_filename(filename, "plan" + extension)
     if os.path.splitext(safe_name)[1].lower() != extension:
         safe_name = "plan" + extension
+    if keep_others:
+        stem, number = os.path.splitext(safe_name)[0], 1
+        while any(os.path.exists(os.path.join(project_dir(project_id), taken))
+                  for taken in (safe_name, os.path.splitext(safe_name)[0] + ".converted.dxf")):
+            number += 1
+            safe_name = "%s_%d%s" % (stem, number, extension)
     path = os.path.join(project_dir(project_id), safe_name)
     with open(path, "wb") as fh:
         fh.write(contents)
@@ -519,15 +526,277 @@ def attach_dxf(project_id: str, filename: str, contents: bytes) -> Dict[str, Any
         # extension; it is stored as-is and the reconstruction says if it is
         # neither.
         entry = {"filename": safe_name, "bytes": len(contents)}
+    return entry
+
+
+def attach_dxf(project_id: str, filename: str, contents: bytes) -> Dict[str, Any]:
+    """Store the project's floor plan, for a project with one drawing.
+
+    A building issued as one file per floor goes through
+    :func:`attach_drawings`.
+
+    A ``.dwg`` is converted to DXF here, at upload, rather than at analysis:
+    a user with no converter installed learns so immediately, with the fix,
+    instead of after waiting for a job to fail. The original is kept beside
+    the converted file and recorded under ``dxf.source``; everything
+    downstream reads ``dxf.filename`` and never needs to know.
+    """
+    load_manifest(project_id)  # 404 before anything is written
+
+    entry = _store_drawing(project_id, filename, contents)
 
     def change(manifest: Dict[str, Any]) -> None:
         manifest["dxf"] = entry
+        manifest.pop("drawings", None)
         manifest["stage"] = "dxf_uploaded"
         # What the user would call this project until they name it themselves.
-        manifest.setdefault("name", os.path.splitext(
-            (filename or "").replace("\\", "/").rsplit("/", 1)[-1])[0][:80] or "Untitled plan")
+        manifest.setdefault("name", os.path.splitext(_last_part(filename))[0][:80]
+                            or "Untitled plan")
 
     return update_manifest(project_id, change)
+
+
+#: Ceiling on the drawings of one building, and on their size together.
+MAX_DRAWINGS_BYTES = 480 * 1024 * 1024
+
+
+def attach_drawings(project_id: str, uploads: List[tuple]) -> Dict[str, Any]:
+    """Add the floors of a building issued as one drawing per floor.
+
+    ``uploads`` yields ``(filename, bytes)``, with ``None`` for a file too large
+    to have been read. Each file is stored as it
+    came and read once on its own, so that the answer says what every file
+    turned out to be: which floor, in which unit, how large, or why it is not a
+    floor plan. A file that cannot be stored at all is reported under
+    ``rejected`` and the others are kept.
+
+    A project with one drawing keeps exactly the shape it always had, with only
+    ``dxf`` in its manifest; ``drawings`` appears with the second.
+    """
+    project_id = _safe_project_id(project_id)
+    from recon import multifile
+
+    with _manifest_lock(project_id):
+        _refuse_while_busy(project_id, "The drawings")
+        manifest = load_manifest(project_id)
+        root = project_dir(project_id)
+        drawings = [dict(d) for d in manifest.get("drawings") or []]
+        if not drawings and manifest.get("dxf"):
+            first = dict(manifest["dxf"])
+            first["name"] = (first.get("source") or first)["filename"]
+            drawings = [first]
+        accepted, rejected = [], []
+        for filename, contents in uploads:
+            shown = _last_part(filename) or "plan.dxf"
+            if len(drawings) >= multifile.MAX_DRAWINGS:
+                rejected.append({"filename": shown, "reason":
+                                 "a building can have at most %d drawings"
+                                 % multifile.MAX_DRAWINGS})
+                continue
+            if contents is None:
+                rejected.append({"filename": shown, "reason": "larger than %d MB"
+                                 % (MAX_DXF_BYTES // (1024 * 1024))})
+                continue
+            if sum(d.get("bytes", 0) for d in drawings) + len(contents) > MAX_DRAWINGS_BYTES:
+                rejected.append({"filename": shown, "reason":
+                                 "the drawings together exceed the %d MB limit"
+                                 % (MAX_DRAWINGS_BYTES // (1024 * 1024))})
+                continue
+            try:
+                entry = _store_drawing(project_id, shown, contents, keep_others=True)
+            except ValueError as exc:
+                rejected.append({"filename": shown, "reason": str(exc)})
+                continue
+            entry["name"] = shown[:120]
+            drawings.append(entry)
+            accepted.append({"filename": entry["filename"], "bytes": entry["bytes"]})
+        if not accepted:
+            return {"manifest": with_drawings(manifest), "accepted": accepted,
+                    "rejected": rejected}
+        if len(drawings) > 1:
+            for entry in drawings:
+                if "found" not in entry:
+                    entry["found"] = multifile.inspect(
+                        os.path.join(root, entry["filename"]), name=entry["name"]).as_dict()
+        manifest = _save_drawings(project_id, drawings)
+    return {"manifest": with_drawings(manifest), "accepted": accepted, "rejected": rejected}
+
+
+def set_drawings(project_id: str, rows: Any) -> Dict[str, Any]:
+    """Which drawings the building has, and which floor each is.
+
+    ``rows`` is every drawing to keep, bottom floor first:
+    ``{"filename", "floors": [1.0] | null, "include": true | false | null}``.
+    A drawing that is not listed is removed. ``floors`` is what the user chose,
+    more than one when one plan stands for several storeys, and ``null`` leaves
+    it to the drawing; likewise ``include`` for a file that does not look like
+    a floor plan.
+    """
+    project_id = _safe_project_id(project_id)
+    from recon import multifile
+
+    if not isinstance(rows, list) or not rows or not all(isinstance(r, dict) for r in rows):
+        raise ValueError("send the drawings to keep, at least one, as a list")
+    with _manifest_lock(project_id):
+        _refuse_while_busy(project_id, "The drawings")
+        manifest = load_manifest(project_id)
+        known = {d["filename"]: d for d in
+                 manifest.get("drawings") or ([manifest["dxf"]] if manifest.get("dxf") else [])}
+        names = [r.get("filename") for r in rows]
+        if len(set(map(str, names))) != len(names) or any(n not in known for n in names):
+            raise ValueError("the list names a drawing this project does not have, or one twice")
+        drawings = []
+        for row in rows:
+            entry = dict(known[row["filename"]])
+            floors, include = row.get("floors"), row.get("include")
+            if floors is not None and not (
+                    isinstance(floors, list) and 0 < len(floors) <= 170
+                    and len(set(map(str, floors))) == len(floors)
+                    and all(multifile.is_floor(k) for k in floors)):
+                raise ValueError("a drawing's floors must be a list of storey numbers, "
+                                 "with 0 for the ground floor")
+            if include not in (None, True, False):
+                raise ValueError("'include' must be true, false or null")
+            if floors is not None:
+                try:
+                    multifile.floors_title(floors)
+                except ValueError as exc:
+                    raise ValueError(str(exc)) from exc
+            for key, value in (("floors", floors), ("include", include)):
+                entry.pop(key, None)
+                if value is not None:
+                    entry[key] = value
+            drawings.append(entry)
+        removed = [d for n, d in known.items() if n not in names]
+        return with_drawings(_save_drawings(project_id, drawings, removed))
+
+
+def _save_drawings(project_id: str, drawings: List[Dict[str, Any]],
+                   removed: List[Dict[str, Any]] = ()) -> Dict[str, Any]:
+    def change(manifest: Dict[str, Any]) -> None:
+        if manifest.get("stage") in ("analysed", "generated"):
+            # A review from before this was recorded: it had the one drawing.
+            manifest.setdefault("analysed_dxf", manifest.get("dxf"))
+        if len(drawings) > 1:
+            manifest["drawings"] = drawings
+        else:
+            manifest.pop("drawings", None)
+        # What everything that shows or opens "the drawing" goes on reading.
+        first = drawings[0]
+        if len(drawings) > 1:
+            settled = [e for e in _settled(project_id, drawings) if e.status == "used"]
+            if settled:
+                first = next(d for d in drawings
+                             if d["filename"] == os.path.basename(settled[0].path))
+        manifest["dxf"] = {k: first[k] for k in ("filename", "bytes", "source") if k in first}
+        if manifest.get("stage") in (None, "created"):
+            manifest["stage"] = "dxf_uploaded"
+        if "name" not in manifest:
+            manifest["name"] = (
+                "Building from %d drawings" % len(drawings) if len(drawings) > 1 else
+                os.path.splitext(first.get("name") or first["filename"])[0][:80])
+        # Their files go only once no review that can come back is built on them.
+        if removed:
+            manifest["removed_drawings"] = [
+                {k: d[k] for k in ("filename", "source") if k in d}
+                for d in [*(manifest.get("removed_drawings") or []), *removed]]
+
+    manifest = update_manifest(project_id, change)
+    return _prune_drawings(project_id) if removed else manifest
+
+
+def _prune_drawings(project_id: str) -> Dict[str, Any]:
+    """Delete removed drawings that neither the review nor the kept one uses."""
+    root = project_dir(project_id)
+    about = _read_json(os.path.join(root, "data", PREVIOUS_REVIEW, "about.json")) or {}
+
+    def change(manifest: Dict[str, Any]) -> None:
+        needed = {(d or {}).get("filename") for d in (
+            manifest.get("dxf"), manifest.get("analysed_dxf"), about.get("dxf"),
+            *(manifest.get("drawings") or []), *(manifest.get("analysed_drawings") or []),
+            *(about.get("drawings") or []))}
+        waiting = []
+        for d in manifest.get("removed_drawings") or []:
+            if d["filename"] in needed:
+                waiting.append(d)
+                continue
+            for name in (d["filename"], (d.get("source") or {}).get("filename")):
+                if name and os.path.basename(name) == name:
+                    _remove_quietly(os.path.join(root, name))
+        manifest.pop("removed_drawings", None)
+        if waiting:
+            manifest["removed_drawings"] = waiting
+
+    return update_manifest(project_id, change)
+
+
+def _settled(project_id: str, drawings: List[Dict[str, Any]]) -> list:
+    """The drawings with their floors worked out, bottom floor first."""
+    from recon import multifile
+
+    root = project_dir(project_id)
+    return multifile.settle([
+        multifile.Entry(path=os.path.join(root, d["filename"]),
+                        name=d.get("name") or d["filename"],
+                        found=multifile.Found.from_dict(d.get("found") or {}),
+                        floors=d.get("floors"), include=d.get("include"))
+        for d in drawings])
+
+
+def _drawing_plan(project_id: str, manifest: Dict[str, Any]) -> Optional[List[Dict[str, Any]]]:
+    """The files to build from and their floors, or ``None`` for one drawing.
+
+    Raises :class:`ValueError`, saying what to do, when the set is not a
+    building yet.
+    """
+    if not manifest.get("drawings"):
+        return None
+    from recon import multifile
+
+    entries = _settled(project_id, manifest["drawings"])
+    problems = multifile.problems(entries)
+    if problems:
+        raise ValueError(" ".join(problems))
+    return [sheet.as_dict() for sheet in multifile.sheets(entries)]
+
+
+def with_drawings(manifest: Dict[str, Any]) -> Dict[str, Any]:
+    """A manifest for the client: each drawing beside what is made of it."""
+    if not manifest.get("drawings"):
+        return manifest
+    from recon import multifile
+
+    project_id = manifest["project_id"]
+    out = dict(manifest)
+    by_name = {d["filename"]: d for d in manifest["drawings"]}
+    rows = []
+    for entry in _settled(project_id, manifest["drawings"]):
+        stored = by_name[os.path.basename(entry.path)]
+        found = entry.found
+        rows.append({
+            "filename": stored["filename"], "name": entry.name, "bytes": stored.get("bytes", 0),
+            "unit": found.unit or None, "size": list(found.size), "rooms": found.rooms,
+            "kind": found.kind, "chosen": stored.get("floors") is not None,
+            "include": stored.get("include"), **entry.as_dict()})
+    out["drawings"] = rows
+    out["drawings_can_repeat"] = multifile.ST is not None
+    out["drawings_ready"] = all(r["status"] != "problem" for r in rows) and \
+        any(r["status"] == "used" for r in rows)
+    return out
+
+
+def drawings_changed(project_id: str, manifest: Dict[str, Any]) -> bool:
+    """Whether the review was made from other drawings than the project has now."""
+    if manifest.get("stage") not in ("analysed", "generated"):
+        return False
+    analysed = (manifest.get("analysis_options") or {}).get("drawings")
+    if analysed is None and not manifest.get("drawings"):
+        before, now = manifest.get("analysed_dxf"), manifest.get("dxf") or {}
+        return bool(before) and before.get("filename") != now.get("filename")
+    try:
+        return analysed != _drawing_plan(project_id, manifest)
+    except ValueError:
+        return True
 
 
 def attach_images(project_id: str, uploads: List[tuple]) -> Dict[str, Any]:
@@ -762,6 +1031,11 @@ def start_analysis(project_id: str, options: Optional[Dict[str, Any]] = None) ->
     manifest = load_manifest(project_id)
     if not manifest.get("dxf"):
         raise ValueError("upload a DXF floor plan first")
+    # Never taken from the caller: it names files.
+    options.pop("drawings", None)
+    plan = _drawing_plan(project_id, manifest)
+    if plan:
+        options["drawings"] = plan
     options.setdefault("wall_height", _configured_wall_height())
 
     # Under the project's lock, so that an edit being saved is finished (and
@@ -804,6 +1078,8 @@ def _finish(job: Job, project_id: str, status: str, message: str,
             "error": job.error,
             "finished_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
         }
+        if status == "FAILED" and job.result.get("refusal"):
+            manifest["last_job"]["refusal"] = job.result["refusal"]
 
     try:
         update_manifest(project_id, apply)
@@ -871,6 +1147,7 @@ def _run_analysis(job: Job, project_id: str, options: Dict[str, Any]) -> None:
     graph_path = os.path.join(work, "scene_graph.json")
     review_path = os.path.join(work, "review.json")
     dxf_path = os.path.join(root, manifest["dxf"]["filename"])
+    several = options.get("drawings")
 
     try:
         # --- 1. DXF reconstruction ----------------------------------------
@@ -880,26 +1157,36 @@ def _run_analysis(job: Job, project_id: str, options: Dict[str, Any]) -> None:
         # would let the two disagree about the drawing's unit, and every
         # furniture position the user then reviews would be in a frame the
         # built model does not share.
-        job.emit("EXTRACTING_DXF", "Reading the CAD drawing (CPU, no API key)...")
+        job.emit("EXTRACTING_DXF", "Reading %s (CPU, no API key)..." % (
+            "%d CAD drawings, one floor or more in each" % len(several) if several
+            else "the CAD drawing"))
         from recon import compat as recon_compat
         from recon.ir import ReconstructionError
         from recon.pipeline import reconstruct
 
+        building: Any = dxf_path
+        if several:
+            from recon import multifile
+            reconstruct = multifile.reconstruct
+            building = [multifile.Sheet(path=os.path.join(root, d["file"]), name=d["name"],
+                                        title=d["title"], source=d["source"]) for d in several]
+
         try:
             model = reconstruct(
-                dxf_path,
+                building,
                 wall_height=float(options.get("wall_height") or _configured_wall_height()),
                 user_scale=options.get("scale") or None,
                 diagnostics_dir=os.path.join(root, "output", "diagnostics"),
                 storeys=options.get("storeys") or None,
             )
         except ReconstructionError as exc:
-            detail = "; ".join(exc.failures[:3]) or str(exc)
-            raise RuntimeError(
-                "The drawing could not be reconstructed into a building "
-                "(%s): %s. Diagnostics are in output/diagnostics."
-                % (exc.stage, detail)
-            ) from exc
+            from recon import explain
+
+            told = explain.refusal(exc.failures or [str(exc)], exc.stage)
+            job.result["refusal"] = told
+            job.emit("EXTRACTING_DXF", "Refused at stage '%s': %s. Diagnostics are in "
+                     "output/diagnostics." % (exc.stage, "; ".join(told["detail"][:3])))
+            raise RuntimeError(explain.sentence(told)) from exc
 
         job.check_cancelled()
         model.to_json(building_path)
@@ -1003,9 +1290,11 @@ def _run_analysis(job: Job, project_id: str, options: Dict[str, Any]) -> None:
             # storey height or the furniture the user placed no longer fits
             # the walls.
             manifest["analysis_options"] = {
-                key: options[key] for key in ("wall_height", "scale", "storeys")
+                key: options[key] for key in ("wall_height", "scale", "storeys", "drawings")
                 if options.get(key) is not None
             }
+            manifest["analysed_dxf"] = dict(manifest["dxf"])
+            manifest["analysed_drawings"] = manifest.get("drawings")
             manifest.pop("review_edited_at", None)
             # A model built from the previous analysis no longer matches what
             # the review now shows; it stays on disk, but is not "the result".
@@ -1013,6 +1302,7 @@ def _run_analysis(job: Job, project_id: str, options: Dict[str, Any]) -> None:
 
         _finish(job, project_id, "READY_FOR_REVIEW",
                 "Analysis complete. Review the detections.", analysed)
+        _prune_drawings(project_id)
 
     except Exception as exc:  # noqa: BLE001 - surfaced to the client
         _fail(job, project_id, exc)
@@ -1107,6 +1397,9 @@ def _keep_previous_review(project_id: str, manifest: Dict[str, Any]) -> None:
         "saved_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
         "review_edited_at": manifest.get("review_edited_at"),
         "analysis_options": manifest.get("analysis_options") or {},
+        # The drawings it was made from, which may have changed since.
+        "dxf": manifest.get("analysed_dxf") or manifest.get("dxf"),
+        "drawings": manifest.get("analysed_drawings"),
     })
     if os.path.isdir(kept):
         shutil.rmtree(kept)
@@ -1141,8 +1434,22 @@ def restore_previous_review(project_id: str) -> Dict[str, Any]:
             manifest["analysis_options"] = about.get("analysis_options") or {}
             manifest["review_edited_at"] = about.get("review_edited_at")
             manifest.pop("outputs", None)
+            if about.get("dxf"):
+                # A review is only good with the drawings it was made from.
+                back = about.get("drawings") or []
+                kept = {about["dxf"]["filename"], *(d["filename"] for d in back)}
+                manifest["removed_drawings"] = [
+                    d for d in [*(manifest.get("removed_drawings") or []),
+                                *(manifest.get("drawings") or [])]
+                    if d["filename"] not in kept]
+                for key, value in (("dxf", about["dxf"]), ("drawings", back)):
+                    manifest[key] = value
+                    manifest["analysed_" + key] = value
+                if not back:
+                    manifest.pop("drawings")
 
         update_manifest(project_id, change)
+        _prune_drawings(project_id)
     return get_review(project_id)
 
 
@@ -1154,18 +1461,21 @@ _FLOOR_QUESTIONS = {
     "AMBIGUOUS_LEVEL_STRUCTURE":
         "Some plans on this sheet look like the same floor repeated, and the drawing does "
         "not say how they stack. Put the floors of one building together, in order.",
-    "STOREY_ORDER_ASSUMED":
-        "The drawing names these floors but not which plan is which, so they are in the "
-        "order it lists them.",
-    "LOW_LEVEL_REGISTRATION":
-        "Some floors could not be lined up reliably with the floor below. Check that they "
-        "belong to the same building.",
+    "FILE_ORDER_ASSUMED":
+        "Not every file says which floor it is, so those were taken in the order the files "
+        "are listed.",
     "TYPICAL_STOREYS_INFERRED":
         "A typical floor plan does not say which floors it is, so it was used for the ones "
         "the other plans leave open. Check how many floors were built.",
     "TYPICAL_FLOOR_COUNT_UNKNOWN":
         "A typical floor plan does not say how many floors it is, so it was built once. "
         "Naming them in its title, as in TYPICAL FLOOR PLAN (1ST TO 9TH FLOOR), builds them all.",
+    "STOREY_ORDER_ASSUMED":
+        "The drawing names these floors but not which plan is which, so they are in the "
+        "order it lists them.",
+    "LOW_LEVEL_REGISTRATION":
+        "Some floors could not be lined up reliably with the floor below. Check that they "
+        "belong to the same building.",
 }
 
 
@@ -1173,30 +1483,35 @@ def _floors(root: str) -> Optional[Dict[str, Any]]:
     """How the sheet's plans stack into buildings, for the user to correct.
 
     ``None`` for a sheet with one plan, which has nothing to stack, and for a
-    model written before plans had ids.
+    model written before plans had ids. A plan that stands for several storeys
+    is one plan here, with the storeys it is repeated for in ``copies``: it is
+    drawn once, and is moved as one.
     """
     model = _read_json(os.path.join(root, "data", "building.json")) or {}
     plans: List[Dict[str, Any]] = []
     stacks: List[List[str]] = []
     for building in model.get("buildings") or []:
         stack = []
+        original: Dict[str, Dict[str, Any]] = {}
         for level in sorted(building.get("levels") or [], key=lambda l: l.get("index", 0)):
-            plan_id = (level.get("stats") or {}).get("structure")
+            if level.get("repeats") in original:
+                plan = original[level["repeats"]]
+                plan["copies"].append(
+                    {"name": level.get("name", ""), "elevation": level.get("elevation", 0.0)})
+                plan["storeys"], plan["top_name"] = 1 + len(plan["copies"]), level.get("name", "")
+                continue
+            stats = level.get("stats") or {}
+            plan_id = stats.get("structure")
             if not plan_id:
                 return None
-            if level.get("repeats"):
-                # One plan of several floors is one thing to put in order. The
-                # floors above it follow, as many as the drawing says.
-                first = next(p for p in plans if p["id"] == plan_id)
-                first["storeys"] += 1
-                first["top_name"] = level.get("name", "")
-                continue
             low, high = level.get("bounds_min") or (0, 0), level.get("bounds_max") or (0, 0)
             stack.append(plan_id)
             plans.append({
                 "id": plan_id, "name": level.get("name", ""), "title": level.get("title"),
-                # How many floors the plan stands for, and the highest of them.
-                "storeys": 1, "top_name": level.get("name", ""),
+                "drawing": stats.get("drawing"),
+                # The floors that repeat it: how many it stands for, itself
+                # included, and the highest of them.
+                "copies": [], "storeys": 1, "top_name": level.get("name", ""),
                 "designation": level.get("designation", "assumed"),
                 "elevation": level.get("elevation", 0.0),
                 "elevation_source": level.get("elevation_source", "datum"),
@@ -1205,6 +1520,7 @@ def _floors(root: str) -> Optional[Dict[str, Any]]:
                 "outline": [[[round(x, 2), round(y, 2)] for x, y in ring]
                             for ring in level.get("footprint_parts") or []],
             })
+            original[level.get("id")] = plans[-1]
         stacks.append(stack)
     if len(plans) < 2:
         return None
@@ -1214,14 +1530,47 @@ def _floors(root: str) -> Optional[Dict[str, Any]]:
             "buildings": stacks}
 
 
+def _levels(root: str) -> List[Dict[str, Any]]:
+    """Every storey of every building, lowest first, and the rooms on it.
+
+    What the review lists rooms by. ``repeats`` names the storey a storey is a
+    copy of; its rooms are drawn, furnished and edited there.
+    """
+    model = _read_json(os.path.join(root, "data", "building.json")) or {}
+    out = []
+    for building in model.get("buildings") or []:
+        for level in sorted(building.get("levels") or [], key=lambda l: l.get("index", 0)):
+            out.append({
+                "id": level.get("id", ""), "name": level.get("name", ""),
+                "building_id": building.get("id", ""), "building": building.get("name", ""),
+                "index": level.get("index", 0), "elevation": level.get("elevation", 0.0),
+                "repeats": level.get("repeats"),
+                "drawing": (level.get("stats") or {}).get("drawing"),
+                "rooms": [r.get("id") for r in level.get("rooms") or []],
+            })
+    return out
+
+
 def get_review(project_id: str) -> Dict[str, Any]:
     """The review payload, with how the floors stack beside it.
 
     The floors come from ``building.json`` each time and are not part of the
     cached review, which is about the scene graph.
     """
-    payload = dict(_get_review(project_id))
-    payload["floors"] = _floors(project_dir(_safe_project_id(project_id)))
+    return _with_floors(_safe_project_id(project_id), _get_review(project_id))
+
+
+def _with_floors(project_id: str, payload: Dict[str, Any]) -> Dict[str, Any]:
+    """A review with its floors beside it, and each repeated plan in it once."""
+    import repeats
+
+    root = project_dir(project_id)
+    payload = dict(payload)
+    payload["floors"] = _floors(root)
+    payload["levels"] = _levels(root)
+    hidden = repeats.copied_rooms(_read_json(os.path.join(root, "data", "building.json")) or {})
+    if hidden:
+        payload["rooms"] = [r for r in payload.get("rooms") or [] if r.get("id") not in hidden]
     return payload
 
 
@@ -1284,8 +1633,15 @@ def _apply_review_edits_locked(project_id: str, edits: Dict[str, Any]) -> Dict[s
     if not os.path.exists(graph_path):
         raise FileNotFoundError("run analysis before applying edits")
 
+    import repeats
+
     graph = SceneGraph.load(graph_path)
+    copied = repeats.copies(_read_json(os.path.join(root, "data", "building.json")) or {})
+    if copied and repeats.edits_a_copy(edits, graph, copied):
+        raise ValueError("that floor repeats another one; change the floor it repeats and "
+                         "every copy follows")
     updated, report = review_mod.apply_edits(graph, edits)
+    repeats.mirror(graph, updated, copied)
     updated.save(graph_path)
     payload = review_mod.build_review(updated)
     write_json(review_path, payload)
@@ -1297,7 +1653,7 @@ def _apply_review_edits_locked(project_id: str, edits: Dict[str, Any]) -> Dict[s
     # Report-only: nothing here overrules a manual placement.
     return {
         "report": report.to_dict(),
-        "review": payload,
+        "review": _with_floors(project_id, payload),
         "validation": recheck_project(project_id),
     }
 
@@ -1336,6 +1692,7 @@ def _recheck(project_id: str, apply_corrections: bool,
         raise FileNotFoundError("run analysis before validating")
 
     graph = SceneGraph.load(graph_path)
+    before = SceneGraph.load(graph_path) if apply_corrections else None
     report = recheck_mod.recheck(
         graph,
         apply_corrections=apply_corrections,
@@ -1343,8 +1700,11 @@ def _recheck(project_id: str, apply_corrections: bool,
     )
 
     if apply_corrections:
+        import repeats
         from vision import review as review_mod
 
+        repeats.mirror(before, graph, repeats.copies(
+            _read_json(os.path.join(root, "data", "building.json")) or {}))
         graph.save(graph_path)
         write_json(os.path.join(root, "data", "review.json"),
                    review_mod.build_review(graph))
@@ -1368,10 +1728,13 @@ def start_generation(project_id: str, options: Optional[Dict[str, Any]] = None) 
     leaves the project's saved choice in place.
     """
     options = _check_options(options or {})
-    load_manifest(project_id)
+    manifest = load_manifest(project_id)
     graph_path = os.path.join(project_dir(project_id), "data", "scene_graph.json")
     if not os.path.exists(graph_path):
         raise ValueError("analyse the project before generating")
+    if drawings_changed(project_id, manifest):
+        raise ValueError("The drawings were changed after this review was made from them. "
+                         "Analyse them again before building.")
 
     resolved = None
     if options.get("lighting") is not None:
@@ -1489,10 +1852,14 @@ def _run_generation(job: Job, project_id: str, options: Dict[str, Any]) -> None:
                 shutil.copy2(source, os.path.join(work_data, name))
 
         job.emit("BUILDING_SCENE", "Building geometry, materials and lighting in Blender...")
+        analysed_with = manifest.get("analysis_options") or {}
+        several = analysed_with.get("drawings")
         command = child_command(
             os.path.join(BASE_DIR, "main.py"),
             [
-                os.path.join(root, manifest["dxf"]["filename"]),
+                *(os.path.join(root, name) for name in (
+                    [d["file"] for d in several] if several
+                    else [manifest["dxf"]["filename"]])),
                 # Build from the graph the user just reviewed. --skip-vision
                 # would be wrong here: it treats an existing graph as stale
                 # and deletes it, discarding every edit made during review.
@@ -1502,7 +1869,10 @@ def _run_generation(job: Job, project_id: str, options: Dict[str, Any]) -> None:
         rendering = not options.get("skip_render", True)
         if not rendering:
             command.append("--skip-render")
-        analysed_with = manifest.get("analysis_options") or {}
+        if several:
+            # Which floor each file is was settled before the analysis.
+            command += ["--floor-titles", json.dumps(
+                [{k: d.get(k) for k in ("name", "title", "source")} for d in several])]
         if analysed_with.get("scale"):
             command += ["--scale", repr(float(analysed_with["scale"]))]
         if analysed_with.get("wall_height"):

@@ -31,7 +31,7 @@
  */
 
 import type { RoomInfo } from "../../types/viewer";
-import { boxCenter, lookAngles, planToViewer, type Box, type Vec3 } from "./bounds";
+import { datumOf, boxCenter, lookAngles, planToViewer, type Box, type Vec3 } from "./bounds";
 import { pointInPolygon, type Point } from "./polygon";
 
 export { pointInPolygon };
@@ -170,7 +170,7 @@ export function interiorPoint(room: Pick<RoomInfo, "polygon" | "bounds_min" | "b
 /**
  * Places to try, best first.
  *
- * The lowest storey first, because that is the one a person walks into; within
+ * The ground floor first, because that is the one a person walks into; within
  * a storey the largest room first, because that is the most legible first view
  * and the least likely to put the camera nose-first against a wall. Every room
  * follows, so a void under the favourite is answered by the next room rather
@@ -181,10 +181,12 @@ export function spawnCandidates(
   box: Box,
   eyeHeight: number,
 ): SpawnCandidate[] {
-  const base = Number.isFinite(box.min[1]) ? box.min[1] : 0;
+  const base = datumOf(box, rooms);
 
+  // The ground floor, then up; a basement is where nobody walks in.
+  const order = (elevation: number) => (elevation > -0.75 ? elevation : 1e3 - elevation);
   const ordered = [...rooms].sort((a, b) => {
-    const byStorey = (a.elevation ?? 0) - (b.elevation ?? 0);
+    const byStorey = order(a.elevation ?? 0) - order(b.elevation ?? 0);
     if (Math.abs(byStorey) > 1e-6) return byStorey;
     return b.area_m2 - a.area_m2;
   });

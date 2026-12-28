@@ -24,6 +24,7 @@ import { useFrame, useThree } from "@react-three/fiber";
 import { useCallback, useEffect, useMemo, useRef } from "react";
 import * as THREE from "three";
 
+import { drawnOnFloor, type FloorView } from "@/lib/viewer/floors";
 import { CAPSULE, type Collider } from "@/lib/viewer/collider";
 import { clampDelta } from "@/lib/viewer/movement";
 import { ClickGesture, type Body, type Opening, type Openings } from "@/lib/viewer/openings";
@@ -64,6 +65,8 @@ export interface OpeningManagerProps {
   readonly flying: boolean;
   /** Whether the view mode draws doors and windows. */
   readonly shown: boolean;
+  /** The floors that are drawn. */
+  readonly floorView: FloorView;
   readonly onAim?: (aim: Aim | null) => void;
   /** Called when the user opens or closes one by pointing at it. */
   readonly onToggled?: (opening: Opening) => void;
@@ -77,6 +80,7 @@ export function OpeningManager({
   collider,
   flying,
   shown,
+  floorView,
   onAim,
   onToggled,
 }: OpeningManagerProps) {
@@ -124,6 +128,9 @@ export function OpeningManager({
       for (const { object } of index.entries) {
         const mesh = object as THREE.Mesh;
         if (!mesh.isMesh || !mesh.visible || index.moving.has(mesh)) continue;
+        // By its floor and not by its layer: a repeated mesh is off its layer
+        // while an instance is drawn in its place, and is seen all the same.
+        if (!drawnOnFloor(index.floors, mesh, floorView)) continue;
         hits.length = 0;
         mesh.raycast(caster, hits);
         for (const { face } of hits) {
@@ -135,7 +142,7 @@ export function OpeningManager({
       }
       return false;
     },
-    [index, scratch],
+    [index, scratch, floorView],
   );
 
   const toggle = useCallback(

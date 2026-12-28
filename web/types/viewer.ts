@@ -366,6 +366,8 @@ export interface LoadState {
 /** What the viewer measured about the model it loaded. */
 export interface ModelStats {
   readonly meshes: number;
+  /** Draw calls once repeated floors are drawn together; see `lib/viewer/repeats.ts`. */
+  readonly draws: number;
   readonly triangles: number;
   readonly materials: number;
   readonly textures: number;
@@ -403,6 +405,8 @@ export interface RoomInfo {
    * one below it. Older files have no such field and read as 0.
    */
   readonly elevation: number;
+  /** What the drawing calls this room's storey, when the file says. */
+  readonly level_name?: string;
   readonly bounds_min: readonly [number, number];
   readonly bounds_max: readonly [number, number];
   readonly polygon: ReadonlyArray<readonly [number, number]>;
