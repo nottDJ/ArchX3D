@@ -86,6 +86,20 @@ export function floorsOf(
   });
 }
 
+/** A whole floor as one place to look at. `null` for one without rooms. */
+export function floorPlace(floor: Floor | undefined): RoomInfo | null {
+  const first = floor?.rooms[0];
+  if (!floor || !first) return null;
+  const all = (pick: (room: RoomInfo) => number, least: boolean) =>
+    floor.rooms.reduce((v, r) => (least ? Math.min(v, pick(r)) : Math.max(v, pick(r))), pick(first));
+  const min = [all((r) => r.bounds_min[0], true), all((r) => r.bounds_min[1], true)] as const;
+  const max = [all((r) => r.bounds_max[0], false), all((r) => r.bounds_max[1], false)] as const;
+  return {
+    ...first, id: `floor-${floor.index}`, name: floor.label, elevation: floor.elevation,
+    bounds_min: min, bounds_max: max, polygon: [],
+  };
+}
+
 /** Index of the floor a height belongs to: the highest one not above it. */
 export function floorAt(bases: readonly number[], height: number): number {
   let found = 0;

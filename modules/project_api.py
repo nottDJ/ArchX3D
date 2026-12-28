@@ -1464,6 +1464,12 @@ _FLOOR_QUESTIONS = {
     "FILE_ORDER_ASSUMED":
         "Not every file says which floor it is, so those were taken in the order the files "
         "are listed.",
+    "TYPICAL_STOREYS_INFERRED":
+        "A typical floor plan does not say which floors it is, so it was used for the ones "
+        "the other plans leave open. Check how many floors were built.",
+    "TYPICAL_FLOOR_COUNT_UNKNOWN":
+        "A typical floor plan does not say how many floors it is, so it was built once. "
+        "Naming them in its title, as in TYPICAL FLOOR PLAN (1ST TO 9TH FLOOR), builds them all.",
     "STOREY_ORDER_ASSUMED":
         "The drawing names these floors but not which plan is which, so they are in the "
         "order it lists them.",
@@ -1489,8 +1495,10 @@ def _floors(root: str) -> Optional[Dict[str, Any]]:
         original: Dict[str, Dict[str, Any]] = {}
         for level in sorted(building.get("levels") or [], key=lambda l: l.get("index", 0)):
             if level.get("repeats") in original:
-                original[level["repeats"]]["copies"].append(
+                plan = original[level["repeats"]]
+                plan["copies"].append(
                     {"name": level.get("name", ""), "elevation": level.get("elevation", 0.0)})
+                plan["storeys"], plan["top_name"] = 1 + len(plan["copies"]), level.get("name", "")
                 continue
             stats = level.get("stats") or {}
             plan_id = stats.get("structure")
@@ -1500,7 +1508,10 @@ def _floors(root: str) -> Optional[Dict[str, Any]]:
             stack.append(plan_id)
             plans.append({
                 "id": plan_id, "name": level.get("name", ""), "title": level.get("title"),
-                "drawing": stats.get("drawing"), "copies": [],
+                "drawing": stats.get("drawing"),
+                # The floors that repeat it: how many it stands for, itself
+                # included, and the highest of them.
+                "copies": [], "storeys": 1, "top_name": level.get("name", ""),
                 "designation": level.get("designation", "assumed"),
                 "elevation": level.get("elevation", 0.0),
                 "elevation_source": level.get("elevation_source", "datum"),

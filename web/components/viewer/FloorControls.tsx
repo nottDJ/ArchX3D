@@ -105,12 +105,12 @@ export function FloorControls({
           <button
             key={mode.label}
             type="button"
-            aria-pressed={!walking && mode.pressed}
-            disabled={walking}
+            // On foot the whole building is drawn, whatever was chosen before.
+            aria-pressed={walking ? mode.set === null : mode.pressed}
             onClick={() => onView(mode.set)}
             className={[
-              "rounded-md px-1 py-1.5 text-xs transition-colors focus-visible:ring-2 focus-visible:ring-focus focus-visible:outline-none disabled:opacity-50",
-              !walking && mode.pressed
+              "rounded-md px-1 py-1.5 text-xs transition-colors focus-visible:ring-2 focus-visible:ring-focus focus-visible:outline-none",
+              (walking ? mode.set === null : mode.pressed)
                 ? "bg-accent-surface font-medium text-accent-text"
                 : "text-secondary hover:text-primary",
             ].join(" ")}
@@ -122,11 +122,6 @@ export function FloorControls({
       <Button size="sm" className="w-full" disabled={!canStand} onClick={onStand}>
         {walking ? "Go to this floor" : "Stand on this floor"}
       </Button>
-      {walking && (
-        <p className="text-[11px] leading-relaxed text-tertiary">
-          Every floor is drawn while you walk.
-        </p>
-      )}
     </div>
   );
 }

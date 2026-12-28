@@ -246,6 +246,7 @@ def scene_manifest(graph=None, config=None, room_transforms=None, *,
     if graph is None:
         if building:
             manifest["rooms"] = _rooms_from_building(building, transforms, config)
+            _name_storeys(manifest["rooms"], building)
         return manifest
 
     for room in graph.rooms:
@@ -272,7 +273,22 @@ def scene_manifest(graph=None, config=None, room_transforms=None, *,
             "object_count": len([o for o in graph.objects if o.room_id == room.id]),
         })
 
+    _name_storeys(manifest["rooms"], building)
     return manifest
+
+
+def _name_storeys(rooms, building) -> None:
+    """Give each room the name of its storey, as the drawing has it.
+
+    "Fifth floor" in the review and "Level 6" in the viewer are the same floor
+    to nobody but us. Optional for a reader, like everything added since 1.0.
+    """
+    names = {room.get("id"): level.get("name")
+             for b in (building or {}).get("buildings") or []
+             for level in b.get("levels") or [] for room in level.get("rooms") or []}
+    for room in rooms:
+        if names.get(room["id"]):
+            room["level_name"] = names[room["id"]]
 
 
 def _room_name(room_type):

@@ -80,6 +80,8 @@ export interface ViewerCommands {
   resetCamera(): void;
   /** Smoothly move to a room's viewpoint. */
   flyToRoom(room: RoomInfo): void;
+  /** Fly there in the given mode, once the camera has taken that mode up. */
+  visit(place: RoomInfo, mode: CameraMode): void;
   /** Ask the browser for pointer lock. Needs a user gesture. */
   requestPointerLock(): void;
   /** PNG data URL of the current frame, or `null` if it could not be read. */
@@ -557,6 +559,19 @@ export function CameraController({
     }
   });
 
+  // -- Visits ------------------------------------------------------------
+  //
+  // After the mode transition above, whose own way in would otherwise be the
+  // last word. It waits here and not in the page: the canvas takes up a new
+  // mode a render later than the page does.
+  const visiting = useRef<{ place: RoomInfo; mode: CameraMode } | null>(null);
+  useEffect(() => {
+    const visit = visiting.current;
+    if (!visit || visit.mode !== mode || !ready) return;
+    visiting.current = null;
+    flyToRoom(visit.place);
+  }, [mode, ready, flyToRoom]);
+
   // -- Commands ----------------------------------------------------------
 
   useImperativeHandle(
@@ -572,6 +587,10 @@ export function CameraController({
         fitToModel();
       },
       flyToRoom,
+      visit: (place, wanted) => {
+        if (wanted === mode) flyToRoom(place);
+        else visiting.current = { place, mode: wanted };
+      },
       requestPointerLock: () => {
         try {
           walkRef.current?.lock();
@@ -592,7 +611,7 @@ export function CameraController({
         }
       },
     }),
-    [camera, fitToModel, flyToRoom, gl, modelUrl, scene],
+    [camera, fitToModel, flyToRoom, gl, mode, modelUrl, scene],
   );
 
   // -- Controllers -------------------------------------------------------

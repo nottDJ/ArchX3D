@@ -83,6 +83,16 @@ _PLACE = ("id", "polygon", "bounds_min", "bounds_max", "area", "wall_ids", "conn
           "ceiling_height", "keep_clear", "open_above")
 
 
+def _copied_id(item, pair: Copy) -> str:
+    """As :mod:`modules.furnish.repeats` names a copy: ``r7__proc_bed_0`` on
+    the storey whose rooms end in ``.l3`` is ``r7.l3__proc_bed_0``."""
+    room, twin = item.room_id, pair.rooms[item.room_id]
+    end = twin[len(room):] if twin.startswith(room) else "_" + pair.level_id
+    if item.id.startswith(room + "__"):
+        return room + end + item.id[len(room):]
+    return item.id + end
+
+
 def mirror(before, after, pairs: Iterable[Copy]) -> List[str]:
     """Give each copied storey what changed on its original. Returns their ids.
 
@@ -117,14 +127,19 @@ def mirror(before, after, pairs: Iterable[Copy]) -> List[str]:
             added = []
             for item in (x for x in items if x.room_id in touched):
                 new = copy.deepcopy(item)
-                new.id = ids.get(item.id) or "%s_%s" % (item.id, pair.level_id)
-                n = 2
+                new.id = ids.get(item.id) or _copied_id(item, pair)
+                base, n = new.id, 2
                 while item.id not in ids and new.id in taken:
-                    new.id = "%s_%s_%d" % (item.id, pair.level_id, n)
+                    new.id = "%s_%d" % (base, n)
                     n += 1
                 taken.add(new.id)
                 ids[item.id] = new.id
                 new.room_id = pair.rooms[item.room_id]
+                if name == "lights" and item.mounting == "ceiling":
+                    # A top storey has no floor over it: its ceiling is higher.
+                    new.position.z = round(
+                        item.position.z + after.room_by_id(new.room_id).ceiling_height
+                        - after.room_by_id(item.room_id).ceiling_height, 4)
                 added.append(new)
             setattr(after, name, kept + added)
         for item in after.objects:

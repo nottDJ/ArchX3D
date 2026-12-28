@@ -50,7 +50,7 @@ import { useGLTFModel } from "@/hooks/useGLTFModel";
 import { detectionQuality, type ModelIndex } from "@/hooks/useRoofDetection";
 import { useViewerSettings } from "@/hooks/useViewerSettings";
 import { datumOf } from "@/lib/viewer/bounds";
-import type { Floor, FloorView } from "@/lib/viewer/floors";
+import { floorPlace, type Floor, type FloorView } from "@/lib/viewer/floors";
 import { modelSettings } from "@/lib/viewer/lighting";
 import { openingName, type Opening } from "@/lib/viewer/openings";
 import { planQuality } from "@/lib/viewer/quality";
@@ -120,8 +120,6 @@ export function Viewer({
   /** The floor the lists are about, and the floors that are drawn. */
   const [floor, setFloor] = useState(0);
   const [floorView, setFloorView] = useState<FloorView>(null);
-  /** Going down onto a floor: it waits for walk mode to be there. */
-  const [standOn, setStandOn] = useState<RoomInfo | null>(null);
   const [pointerLocked, setPointerLocked] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [fps, setFps] = useState(0);
@@ -180,27 +178,35 @@ export function Viewer({
     if (on) setFloor(on.index);
   }, [floors, occupiedRoom, settings.cameraMode]);
 
-  const handleFloor = useCallback((next: number) => {
-    setFloor(next);
-    setFloorView((view) => (view ? { ...view, floor: next } : null));
-    // A room picked out on the floor just left would stay lit out of sight.
-    setSelectedRoom(null);
-  }, []);
+  /** Show some floors, from outside: on foot the one above is up the stairs. */
+  const handleFloorView = useCallback(
+    (view: FloorView) => {
+      setFloorView(view);
+      // A room picked out on the floor just left would stay lit out of sight.
+      setSelectedRoom(null);
+      const place = view && floorPlace(floors[view.floor]);
+      if (!place) return;
+      commandsRef.current?.visit(place, "orbit");
+      update({ cameraMode: "orbit" });
+    },
+    [floors, update],
+  );
+
+  const handleFloor = useCallback(
+    (next: number) => {
+      setFloor(next);
+      if (floorView && settings.cameraMode === "orbit") handleFloorView({ ...floorView, floor: next });
+      else setSelectedRoom(null);
+    },
+    [floorView, handleFloorView, settings.cameraMode],
+  );
 
   const handleStand = useCallback(() => {
     const room = floors[floor]?.rooms[0];
     if (!room) return;
-    setStandOn(room);
+    commandsRef.current?.visit(room, "walk");
     update({ cameraMode: "walk" });
   }, [floors, floor, update]);
-
-  // After the camera controller has taken up walk mode, or its own way in
-  // would be the last word.
-  useEffect(() => {
-    if (!standOn || settings.cameraMode !== "walk") return;
-    commandsRef.current?.flyToRoom(standOn);
-    setStandOn(null);
-  }, [standOn, settings.cameraMode]);
 
   // -- Toast -------------------------------------------------------------
   useEffect(() => {
@@ -606,10 +612,7 @@ export function Viewer({
         floor={floor}
         onFloor={handleFloor}
         floorView={floorView}
-        onFloorView={(view) => {
-          setFloorView(view);
-          setSelectedRoom(null);
-        }}
+        onFloorView={handleFloorView}
         onStand={handleStand}
         walking={settings.cameraMode === "walk"}
         selected={selectedRoom}

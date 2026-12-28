@@ -357,7 +357,7 @@ def tower(api, plan):
     def again(value, n):
         text = json.dumps(value)
         for old in sorted(ids, key=len, reverse=True):
-            text = text.replace(json.dumps(old), json.dumps("%s@%d" % (old, n)))
+            text = text.replace(json.dumps(old), json.dumps("%s.l%d" % (old, n)))
         return json.loads(text)
     for n in range(2, 10):
         copied = again(original, n)
@@ -369,7 +369,7 @@ def tower(api, plan):
         for kind in ("objects", "lights"):
             graph[kind] += [again(o, n) for o in list(graph[kind]) if o["room_id"] in rooms]
         graph["relationships"] += [again(r, n) for r in list(graph["relationships"])
-                                   if r["subject"] in ids and "@" not in r["subject"]]
+                                   if r["subject"] in ids and ".l" not in r["subject"]]
     for name, value in (("building.json", model), ("scene_graph.json", graph)):
         with open(os.path.join(data, name), "w", encoding="utf-8") as fh:
             json.dump(value, fh)
@@ -401,6 +401,8 @@ def test_repeated_storeys_are_one_plan_and_every_level_is_listed(tower):
     assert len(review["levels"]) == 10
     assert [l["repeats"] for l in review["levels"]] == [None, None] + [original["id"]] * 8
     assert [len(p["copies"]) for p in review["floors"]["plans"]] == [0, 8]
+    assert [(p["storeys"], p["top_name"]) for p in review["floors"]["plans"]] == [
+        (1, "Ground floor"), (9, "Level 9")]
     assert review["floors"]["buildings"] == [["s1", "s2"]]
     assert len(review["rooms"]) == 10, "the ten rooms drawn, not the fifty built"
 
@@ -429,17 +431,27 @@ def test_an_edit_to_a_repeated_plan_reaches_every_copy_and_nothing_else(tower):
         graph = json.load(fh)
     ids = [x["id"] for x in graph["objects"] + graph["lights"]]
     assert len(ids) == len(set(ids))
-    assert moved["id"] + "@5" in ids, "what stood there before keeps its id"
+    assert moved["id"] + ".l5" in ids, "what stood there before keeps its id"
     # The answer still carries the floors, so the panel stays on the page.
     assert len(response.json()["review"]["levels"]) == 10
     assert len(response.json()["review"]["rooms"]) == 10
+
+
+def test_the_model_says_what_the_drawing_calls_each_storey(tower):
+    from blender import metadata
+    _client, _project, data, _original = tower
+    with open(os.path.join(data, "building.json"), encoding="utf-8") as fh:
+        building = json.load(fh)
+    rooms = metadata.scene_manifest(building=building)["rooms"]
+    assert sorted({r["level_name"] for r in rooms}) == sorted(
+        l["name"] for l in building["buildings"][0]["levels"])
 
 
 def test_a_copy_cannot_be_edited_apart_from_its_original(tower):
     client, project, data, original = tower
     before = furniture(data, 4)
     response = client.post(f"/api/projects/{project}/edits", json={
-        "room_types": {original["rooms"][0]["id"] + "@4": "office"}})
+        "room_types": {original["rooms"][0]["id"] + ".l4": "office"}})
     assert response.status_code == 400 and "repeats another" in response.json()["detail"]
     assert furniture(data, 4) == before
 

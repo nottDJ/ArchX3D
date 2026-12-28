@@ -908,7 +908,11 @@ function Stepper({ current }: { current: WizardStep }) {
           return (
             <li
               key={meta.id}
-              className={cn("flex min-w-0 items-center gap-2", index > 0 && "flex-1")}
+              className={cn(
+                "flex min-w-0 items-center gap-2",
+                index > 0 && "flex-1",
+                state === "active" && "max-sm:flex-none",
+              )}
             >
               {index > 0 && (
                 <span

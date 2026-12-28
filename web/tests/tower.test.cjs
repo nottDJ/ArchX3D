@@ -13,7 +13,7 @@ const { tower } = require("./fixtures/openingsGlb.cjs");
 const lib = (name) => require(`../.test-build/viewer/lib/viewer/${name}.js`);
 const { classifyNode } = lib("classify");
 const { buildCollider, terrainFor } = lib("collider");
-const { assignFloors, drawnOnFloor, floorAt, floorsOf, toggleFloor } = lib("floors");
+const { assignFloors, drawnOnFloor, floorAt, floorPlace, floorsOf, toggleFloor } = lib("floors");
 const { INACTIVE_LAYER } = lib("layers");
 const { parseManifest, roomAt } = lib("manifest");
 const { batchLeaves } = lib("openingBatches");
@@ -105,6 +105,13 @@ describe("floors of a tower", () => {
     assert.deepEqual(only, { mode: "only", floor: 3 });
     assert.equal(toggleFloor(only, "only", 3), null);
     assert.deepEqual(toggleFloor(only, "up-to", 3), { mode: "up-to", floor: 3 });
+  });
+
+  it("frames a whole floor, not its largest room", async () => {
+    const { floors } = await open(4);
+    const place = floorPlace(floors.list[2]);
+    assert.deepEqual([place.bounds_min, place.bounds_max, place.elevation], [[0, 0], [10, 8], 6]);
+    assert.equal(floorPlace(undefined), null);
   });
 
   it("names floors as the drawing does when the file says how", () => {

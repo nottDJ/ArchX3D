@@ -56,10 +56,10 @@ export function FloorsPanel({ floors, busy, onApply }: FloorsPanelProps) {
       </h3>
       <p className="mt-1 text-sm leading-relaxed text-secondary">
         {floors.message ??
-          "How the plans on this sheet stack into buildings. Change it if the drawing was misread."}
+          "How the plans stack into buildings. Change it if the drawing was misread."}
       </p>
 
-      <div className="mt-4 grid gap-4 md:grid-cols-2">
+      <div className={cn("mt-4 grid gap-4", stacks.length > 1 && "xl:grid-cols-2")}>
         {stacks.map((stack, building) => (
           <div key={stack.join("-")} className="rounded-lg border border-line bg-raised p-3">
             <h4 className="text-[13px] font-medium text-secondary">Building {building + 1}</h4>
@@ -81,7 +81,7 @@ export function FloorsPanel({ floors, busy, onApply }: FloorsPanelProps) {
                 return (
                   <li key={id} className="flex flex-wrap items-center gap-3">
                     <Outline plan={plan} />
-                    <div className="min-w-0 flex-1">
+                    <div className="min-w-44 flex-1">
                       <p className="truncate text-sm text-primary" title={label}>{label}</p>
                       {plan.copies && plan.copies.length > 0 && (
                         <p className="text-xs text-secondary">
@@ -89,6 +89,9 @@ export function FloorsPanel({ floors, busy, onApply }: FloorsPanelProps) {
                         </p>
                       )}
                       <p className="text-xs text-tertiary">
+                        {/* What it is called follows from its place, so a
+                            changed order has no names until it is applied. */}
+                        {!changed && plan.name && !plan.copies?.length && `${plan.name} · `}
                         {plan.size[0].toFixed(1)} × {plan.size[1].toFixed(1)} m, {plan.rooms}{" "}
                         {plan.rooms === 1 ? "room" : "rooms"}
                       </p>
