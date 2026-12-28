@@ -989,6 +989,7 @@ def build_furniture(graph, library, include_uncertain=False):
     skipped = len(graph.objects) - len(buildable)
 
     built = []
+    shared = {}
     for scene_object in buildable:
         variant = vision_assets.get_variant(scene_object.asset)
         builder_name = variant.builder if variant else "build_box_furniture"
@@ -997,11 +998,12 @@ def build_furniture(graph, library, include_uncertain=False):
         # Materials are resolved per object against its own room's palette, so
         # a bedroom's scheme does not leak into the living room.
         slots = library.for_object(scene_object, palette_for(graph, scene_object.room_id))
-        obj = blender_furniture.build_object(scene_object, slots, builder_name, params)
+        obj = blender_furniture.build_object(
+            scene_object, slots, builder_name, params, shared)
         if obj is not None:
             built.append(obj)
 
-    print(f"[FURNITURE] Built {len(built)} objects"
+    print(f"[FURNITURE] Built {len(built)} objects from {len(shared)} meshes"
           + (f", skipped {skipped} uncertain" if skipped else ""))
 
     # Report what was withheld so the omission is visible, not silent.

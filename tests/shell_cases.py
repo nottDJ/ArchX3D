@@ -86,9 +86,12 @@ def storey(rows: Sequence[str], kinds: Optional[Dict[str, object]] = None, *,
             wall, length = between.get((pair[0], pair[1])) or between[(pair[1], pair[0])]
             taken = [o for o in openings if o["wall_id"] == wall["id"]]
             what, width, tall, sill = spec
+            offset = length * (0.5 if not taken else 0.2)
+            (sx, sy), (ex, ey) = wall["start"], wall["end"]
             openings.append({
                 "id": "%s.%s%d" % (level_id, what[0], n), "wall_id": wall["id"],
-                "kind": what, "offset": length * (0.5 if not taken else 0.2),
+                "position": [sx + (ex - sx) * offset / length, sy + (ey - sy) * offset / length],
+                "kind": what, "offset": offset,
                 "width": width, "height": tall, "sill_height": sill, "thickness": THICK,
                 "classification": "unknown_opening" if what == "cased" else what,
                 "leaves": [], "operation": None})
@@ -102,7 +105,7 @@ def storey(rows: Sequence[str], kinds: Optional[Dict[str, object]] = None, *,
             "id": "%s.%s" % (level_id, letter), "polygon": _ring(inside.exterior),
             "holes": [_ring(h) for h in inside.interiors], "area": inside.area,
             "centroid": list(inside.representative_point().coords[0]),
-            "label": label, "room_type": what, "is_exterior": what in OUTDOORS})
+            "label": label, "label_confidence": 0.9 if label else 0.0, "room_type": what, "is_exterior": what in OUTDOORS})
     courts = [shapes[k].difference(solid) for k in shapes if kind(k)[0] == "courtyard"]
     outline = unary_union([solid, whole]).difference(unary_union(courts)) if courts else \
         unary_union([solid, whole])

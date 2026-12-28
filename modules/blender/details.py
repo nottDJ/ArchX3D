@@ -245,9 +245,15 @@ def skirting(mesh: "fills.Mesh", place, side: Side, setting: Setting,
     ``gaps`` are the doorways on this side. A board stops at one with a clean
     end, or at its casing when it is one of ``cased``.
     """
-    # It carries on into whatever is at the ends of the face: into the next wall
-    # at an inside corner, and to meet its neighbour round an outside one.
-    ends = {side.u0: side.u0 - SKIRTING_DEPTH, side.u1: side.u1 + SKIRTING_DEPTH}
+    # It carries on past the ends of the face: into the next wall at an inside
+    # corner, and to meet its neighbour round an outside one. Where the same face
+    # simply goes on in another wall, that wall's board begins.
+    ends = {}
+    for u, way in ((side.u0, -1.0), (side.u1, 1.0)):
+        behind, before = (place(side.wall, u + way * PROBE,
+                                side.v + math.copysign(PROBE, side.v) * s) for s in (-1, 1))
+        if not setting.walls.at(behind) or setting.walls.at(before):
+            ends[u] = u + way * SKIRTING_DEPTH
     stairs = setting.treads
     for a, b, answer in side.runs:
         room = setting.rooms.get(answer)
