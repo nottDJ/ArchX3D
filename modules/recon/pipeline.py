@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import sys
 import time
@@ -213,7 +214,7 @@ def reconstruct(path: str, *,
 
         drawing = _assemble(path, cad, part, plan, wall_height=wall_height)
         _lower_parapets(drawing)
-        _report_columns(drawing, cad.prims)
+        _stand_columns(drawing, cad.prims)
         SR.settle(drawing.buildings, runs, part.structures, odd, drawing.review)
         if guessed:
             drawing.review.append({
@@ -308,36 +309,74 @@ def _lower_parapets(drawing: Drawing) -> None:
             "%.1f m high; the plan does not give its height" % (metres, PARAPET_HEIGHT))
 
 
-def _report_columns(drawing: Drawing, prims) -> None:
-    """Say how many columns stand clear of every wall, which are not built.
+def _stand_columns(drawing: Drawing, prims) -> None:
+    """Give each storey the columns that stand clear of its walls.
 
-    One in a wall is part of it. A storey on stilts has nothing else to stand on,
-    and a building shown floating over its car park needs a word of explanation.
+    One in a wall is part of it. The others are what a storey on stilts stands on.
+    They are on a layer of their own, or are small closed rectangles on the wall
+    layer. A column is drawn on the plan of its own storey, so the nearest plan has
+    it where a storey of that building stands over it. The same mark in a column
+    schedule or a grid beside the plan has nothing over it: that is reported, if it
+    is on a column layer, and not built.
     """
-    from shapely.geometry import MultiPoint
+    from shapely import affinity
+    from shapely.geometry import MultiPoint, Polygon
     from shapely.ops import unary_union
     from .topology import wall_solids
-    solid = [g for b in drawing.buildings for l in b.levels if not l.repeats and l.walls
-             for g in (wall_solids(l.walls),) if g is not None]
-    if not solid:
+    plans = [(b, l, wall_solids(l.walls)) for b in drawing.buildings for l in b.levels
+             if not l.repeats and l.walls]
+    if not plans:
         return
-    built = unary_union(solid).buffer(0.02)
-    around = built.convex_hull.buffer(15.0)      # stilts stand well out from the core
-    found: Dict[tuple, bool] = {}
+    over = {}
+    for b, _l, _s in plans:
+        if b.id not in over:
+            over[b.id] = unary_union([
+                affinity.translate(Polygon(ring).buffer(0), *l.placement)
+                for l in b.levels for ring in l.footprint_parts if len(ring) >= 3]).buffer(0.3)
+    seen, stray = set(), 0
     for p in prims:
-        if p.role != "column" or len(p.points) < 4:
+        if p.role not in ("column", "wall") or len(p.points) < 4 or \
+                (p.role == "wall" and not p.closed and math.dist(p.points[0], p.points[-1]) > 1e-3):
             continue
         shape = MultiPoint(p.points).convex_hull
         x0, y0, x1, y1 = shape.bounds
-        if 0.15 <= max(x1 - x0, y1 - y0) <= 2.0 and min(x1 - x0, y1 - y0) >= 0.1 and \
-                around.covers(shape) and not built.intersects(shape):
-            found[(round(shape.centroid.x, 1), round(shape.centroid.y, 1))] = True
-    if found:
+        if not (0.15 <= max(x1 - x0, y1 - y0) <= 2.0 and min(x1 - x0, y1 - y0) >= 0.1):
+            continue
+        if p.role == "wall" and shape.area > MAX_PIER:
+            continue
+        # Drawn twice, as an outline and its hatch.
+        at = (round(shape.centroid.x, 1), round(shape.centroid.y, 1))
+        if at in seen:
+            continue
+        near = sorted((s.distance(shape), n) for n, (_b, _l, s) in enumerate(plans))
+        if near[0][0] < 0.02 or near[0][0] > COLUMN_REACH:
+            continue
+        seen.add(at)
+        level = next((plans[n][1] for gap, n in near if gap <= COLUMN_REACH and over[
+            plans[n][0].id].covers(affinity.translate(shape, *plans[n][1].placement))), None)
+        if level is None:
+            stray += p.role == "column"
+        elif not any(Polygon(c).intersects(shape) for c in level.columns):
+            level.columns.append([(round(x, 4), round(y, 4))
+                                  for x, y in shape.exterior.coords[:-1]])
+    for b in drawing.buildings:
+        drawn = {l.id: l for l in b.levels}
+        for l in b.levels:
+            if l.repeats in drawn:
+                l.columns = drawn[l.repeats].columns
+    if stray:
         drawing.review.append({
             "code": "COLUMNS_NOT_BUILT",
-            "message": "%d column%s standing clear of the walls %s drawn and %s not built: the "
-                       "floor above shows without %s" % ((len(found),) + (
-                           ("", "is", "is", "it") if len(found) == 1 else ("s", "are", "are", "them")))})
+            "message": "%d column%s with nothing above %s drawn beside the building and not "
+                       "built" % (stray, *(("", "it, was") if stray == 1 else ("s", "them, were")))})
+
+
+#: A column this far from every wall is no part of a plan, in metres. Stilts can
+#: stand half a long block away from the core, which is all the wall there is.
+COLUMN_REACH = 60.0
+
+#: A closed shape on the wall layer larger than this is no column, in square metres.
+MAX_PIER = 0.6
 
 
 def _settle_envelopes(part: ST.Partition, envelope) -> None:

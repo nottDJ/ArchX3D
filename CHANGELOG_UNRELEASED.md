@@ -29,13 +29,13 @@ a downgrade to the installer.
   are furnished.
 - **Curved walls, glass walls and shopfronts, courtyards** open to the sky, lift
   shafts and ducts kept apart from the rooms, balconies behind drawn railings.
+- **Columns** standing clear of the walls, so a building on stilts stands on them.
 - **A finished shell**: roof with upstand, slab edges, plinth, sills, skirting,
   casings, thresholds, guards on balconies and stairs, and the ground.
 - **Tall buildings in the app**: one floor at a time, "Only this", "Up to this"
   and "Stand on this floor"; an edit to a repeated floor reaches its copies.
 
-Known limits: free-standing columns are reported and not built, so a building on
-stilts has nothing under it; curved walls are up to 13 mm out where their chords
+Known limits: curved walls are up to 13 mm out where their chords
 meet; a drawing in single lines with everything on layer 0 is guessed at, and
 says so (`WALLS_GUESSED`).
 

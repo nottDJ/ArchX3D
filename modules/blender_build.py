@@ -1172,6 +1172,17 @@ def build_roof(shell: Shell, level: dict, materials: Dict[str, object], *,
 GROUND_MARGIN = 1.5
 
 
+def build_columns(level: dict, material=None, *, height: float, ground: bool = False,
+                  name: str = "Columns"):
+    """The columns standing clear of the walls, from the floor to the storey above."""
+    rings = [outline.clean(c) for c in level.get("columns") or ()]
+    mesh = fills.Mesh()
+    for ring in rings:
+        if len(ring) >= 3:
+            _slab(mesh, ring, (), -GROUND_DROP if ground else 0.0, height)
+    return _object(name, mesh, [material]) if mesh.faces else None
+
+
 def build_ground(model: dict, material=None):
     """The ground the buildings stand on, with holes where they stand.
 
@@ -1391,6 +1402,7 @@ def same_storey(level: dict, other: dict) -> bool:
     def plan(l: dict) -> list:
         return [
             l.get("footprint_parts"), l.get("footprint_holes") or [],
+            l.get("columns") or [],
             [(r.get("polygon"), r.get("room_type"), r.get("label"))
              for r in l.get("spaces") or []],
             [(w["start"], w["end"], w.get("thickness"))
@@ -1524,6 +1536,10 @@ def build(model: dict, materials: Optional[Dict[str, object]] = None, *,
             level, materials.get("wall"), name="Walls" + tag, shell=shell,
             outside=materials.get("exterior"), plinth=materials.get("plinth"),
             tiles=materials.get("tiles"), ground=ground))
+        made["columns"] = built.get(same + ("columns", ground), level, lambda: build_columns(
+            level, materials.get("exterior") or materials.get("wall"), ground=ground,
+            height=float(wall_height or level.get("height")
+                         or level.get("default_wall_height", 2.7)), name="Columns" + tag))
         rooms = materials.get("rooms") if isinstance(materials.get("rooms"), dict) else None
         worn = tuple(getattr(room_floor_material(r, rooms, materials.get("floor")), "name", "")
                      for r in level.get("rooms", []))
@@ -1569,7 +1585,7 @@ def build(model: dict, materials: Optional[Dict[str, object]] = None, *,
                  # Something to stand on, and never hidden with the roof.
                  "stairs": "floor", "thresholds": "floor", "shaft_floors": "floor",
                  # Fixed to the building; hidden and shown with its structure.
-                 "trim": "structure", "guards": "structure"}
+                 "trim": "structure", "guards": "structure", "columns": "structure"}
         for key, group in made.items():
             for o in group:
                 o.location = (o.location[0] + dx, o.location[1] + dy,

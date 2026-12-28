@@ -504,6 +504,7 @@ kind alone is enough to show, hide and collide with them:
 | `Roof.<storey>` | `roof` | `roof` — slab and upstand |
 | `Trim.<storey>` | `structure` | `trim` — skirting, casings, sills |
 | `Guards.<storey>` | `structure` | `guard` — railings |
+| `Columns.<storey>` | `structure` | columns standing clear of the walls |
 | `Thresholds.<storey>`, `ShaftFloors.<storey>` | `floor` | — |
 | `FixedDoors.<storey>` | `opening` | — doors on to a shaft with no floor; they do not open |
 | `Ground` | `floor` | `ground` — belongs to no storey |

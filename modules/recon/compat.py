@@ -101,6 +101,12 @@ def to_geometry_json(drawing: Drawing) -> dict:
                 # outline goes further than here, so the hole goes with the stairs.
                 holes = [[(round(x, 4), round(y, 4)) for x, y in h] for h in r.holes]
                 clear, open_above = clear + holes, open_above + holes
+                # Nor in a column, which goes up to the ceiling.
+                from shapely.geometry import Polygon
+                room = Polygon(r.polygon).buffer(0)
+                stood = [[(round(x, 4), round(y, 4)) for x, y in ring] for ring in l.columns
+                         if Polygon(ring).intersects(room)]
+                clear, open_above = clear + stood, open_above + stood
                 rooms.append({
                     "id": r.id,
                     "label": r.label,

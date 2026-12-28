@@ -467,6 +467,9 @@ class Level:
     nodes: List[Node] = field(default_factory=list)
     #: Stairs climbing from this storey to the next.
     stairs: List[Stair] = field(default_factory=list)
+    #: Columns standing clear of every wall, each as its outline. One in a wall
+    #: is part of the wall and not listed.
+    columns: List[List[XY]] = field(default_factory=list)
     #: What stairwells leave of this storey's slabs, by room id or ``part:<n>``;
     #: a slab that is not named is whole.
     floor_cuts: Dict[str, List[dict]] = field(default_factory=dict)
@@ -580,6 +583,7 @@ class Level:
             "openings": [o.as_dict() for o in self.openings],
             "nodes": [n.as_dict() for n in self.nodes],
             "stairs": [s.as_dict() for s in self.stairs],
+            "columns": [[list(p) for p in c] for c in self.columns],
             "floor_cuts": dict(self.floor_cuts),
             "ceiling_cuts": dict(self.ceiling_cuts),
             "warnings": list(self.warnings),
@@ -936,6 +940,7 @@ def level_from_dict(data: dict, units: Optional[UnitDecision] = None) -> Level:
         repeats=data.get("repeats") or None,
         walls=walls, rooms=rooms, spaces=spaces, openings=openings, nodes=nodes,
         stairs=[Stair(**s) for s in data.get("stairs", [])],
+        columns=[[tuple(p) for p in c] for c in data.get("columns") or []],
         floor_cuts=dict(data.get("floor_cuts", {})),
         ceiling_cuts=dict(data.get("ceiling_cuts", {})),
         footprint=[_xy(p) for p in data.get("footprint", [])],

@@ -10,9 +10,10 @@ is never taken for one, and that whatever had to be guessed is put to the user.
 from __future__ import annotations
 
 import json
+import os
 
 import pytest
-from shapely.geometry import Polygon
+from shapely.geometry import Point, Polygon
 
 from modules.recon import compat
 from modules.recon import levels as LV
@@ -607,8 +608,8 @@ def test_the_review_page_orders_plans_not_storeys(tmp_path):
         [(l.name, l.stats["structure"]) for l in d.levels()]
 
 
-def test_a_storey_on_stilts_says_its_columns_are_missing(tmp_path):
-    """Twelve stand clear, one is in a wall, and none is built."""
+def test_columns_with_nothing_over_them_are_said_and_not_built(tmp_path):
+    """Twelve stand clear of a house no wider than its walls, and one is in a wall."""
     import ezdxf
     path = sheet(tmp_path / "s.dxf", row(["STILT FLOOR PLAN", "FIRST FLOOR PLAN"]))
     doc = ezdxf.readfile(path)
@@ -622,3 +623,65 @@ def test_a_storey_on_stilts_says_its_columns_are_missing(tmp_path):
     assert [len(b.levels) for b in d.buildings] == [2]
     said = [r["message"] for r in d.review if r["code"] == "COLUMNS_NOT_BUILT"]
     assert len(said) == 1 and said[0].startswith("12 columns ")
+    assert not [c for l in d.levels() for c in l.columns]
+
+
+def _on_stilts(tmp_path, layer):
+    """A stair core among twelve columns, under three storeys of 24 x 14 m."""
+    import ezdxf
+    core = (10.0, 5.0)
+    path = str(tmp_path / "stilts.dxf")
+    plans = [dict(walls=plate(4, 4, x=10.0, y=5.0, core=core, stair=False), title="STILT FLOOR PLAN"),
+             dict(walls=plate(24, 14, core=core, stair=False, cross=(8.0, 16.0)), at=(40.0, 0.0),
+                  title="1ST TO 3RD FLOOR PLAN")]
+    for p in plans:
+        p["notes"] = [("LIFT", (core[0] + 0.7, core[1] + 0.9))]
+    d0 = build(tmp_path, plans)
+    source = d0.source_path
+    doc = ezdxf.readfile(source)
+    k = 1.0 / d0.units.scale_to_m
+    box = doc.modelspace().query('LINE LWPOLYLINE')
+    assert len(box)
+    for x in (1.0, 6.0, 17.0, 22.0):
+        for y in (0.5, 6.5, 12.5):
+            doc.modelspace().add_lwpolyline(
+                [((x + a) * k, (y + b) * k) for a, b in ((0, 0), (.3, 0), (.3, .6), (0, .6))],
+                close=True, dxfattribs={"layer": layer})
+    doc.saveas(path)
+    return reconstruct(path)
+
+
+@pytest.mark.parametrize("layer", ["COLUMN", "WALL"])
+def test_a_building_on_stilts_stands_on_its_columns(tmp_path, layer):
+    d = _on_stilts(tmp_path, layer)
+    b, = d.buildings
+    stilts = b.levels[0]
+    assert [len(l.columns) for l in b.levels[1:]] == [0, 0, 0]
+    # On the wall layer, one close by the core is read as a stub of wall instead.
+    # Either way it is built, and built once.
+    from modules.recon.topology import wall_solids
+    walls = wall_solids(stilts.walls)
+    for x in (1.0, 6.0, 17.0, 22.0):
+        for y in (0.5, 6.5, 12.5):
+            at = Point(x + 0.15 - d.origin_offset[0], y + 0.3 - d.origin_offset[1])
+            assert sum(Polygon(c).contains(at) for c in stilts.columns) + walls.contains(at) == 1
+    assert "COLUMNS_NOT_BUILT" not in codes(d)
+    assert {round(Polygon(c).area, 4) for c in b.levels[0].columns} == {0.18}
+    again = drawing_from_dict(d.as_dict())
+    assert again.buildings[0].levels[0].columns == b.levels[0].columns
+
+
+def test_the_columns_of_a_real_stilt_floor_are_found_on_its_wall_layer():
+    d = reconstruct(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "uploads",
+                                 "20260617_102040_sba.dxf"))
+    from modules.recon.read import read
+    from modules.recon.topology import wall_solids
+    stilts = d.buildings[0].levels[0]
+    walls = wall_solids(stilts.walls)
+    drawn = [Polygon(p.points) for p in read(d.source_path).prims
+             if p.role == "wall" and p.closed and len(p.points) >= 4 and p.points[0][0] < 90.0
+             and round(Polygon(p.points).area, 3) == 0.14]
+    assert len(drawn) == 69, "230 x 610 mm, all over the stilt floor"
+    # Standing free, or part of a wall: each is there one way or the other.
+    free = [c for c in drawn if walls.distance(c) >= 0.02]
+    assert len(free) == len(stilts.columns) == 48
