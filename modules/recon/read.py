@@ -575,7 +575,7 @@ class _Reader:
     state table do not have to be threaded through every function.
     """
 
-    def __init__(self, doc):
+    def __init__(self, doc, languages: Optional[FrozenSet[str]] = None):
         self.doc = doc
         self.prims: List[Prim] = []
         self.arcs: List[Arc] = []
@@ -599,8 +599,9 @@ class _Reader:
         self._frozen = False
         self._plans: Dict[str, bool] = {}
         self._n = 0
-        self.languages: FrozenSet[str] = C.languages_of(
-            [layer.dxf.name for layer in doc.layers])
+        #: What the drawing's layers are named in.
+        self.languages: FrozenSet[str] = C.languages_of(_layer_names(doc)) \
+            if languages is None else languages
         self._layer_state: Dict[str, Tuple[bool, bool]] = {}
         for layer in doc.layers:
             try:
@@ -721,7 +722,8 @@ class _Reader:
             radii=(r0, r1) if abs(r0 - r1) > 0.01 * max(r0, r1) else None,
         ))
 
-    def _curve(self, e, pts: List[XY], closed: bool, block, depth) -> None:
+    def _curve(self, e, pts: List[XY], closed: bool, block, depth,
+               width: float = 0.0) -> None:
         """A freely drawn curve, kept as an arc too when it is a quarter circle.
 
         Programs that write splines, or polylines of short chords, for every
@@ -738,7 +740,7 @@ class _Reader:
                     s, t = (pts[0], pts[-1]) if turn > 0 else (pts[-1], pts[0])
                     self._keep_arc(e, centre, s, t, block, cls)
                     kind = "ARC"
-        self._emit(e, pts, closed, block, depth, cls, kind=kind)
+        self._emit(e, pts, closed, block, depth, cls, kind=kind, width=width)
 
     def _unread(self, kind: str, e) -> None:
         self._count(e)
@@ -849,6 +851,9 @@ class _Reader:
             pts = [p for span, _w, _q in spans for p in span[:-1]]
             if not closed:
                 pts.append(spans[-1][0][-1])
+                if not any(b for _x, _y, b, _w in raw):
+                    self._curve(e, pts, False, block, depth, spans[0][1])
+                    return
             self._emit(e, pts, closed, block, depth, width=spans[0][1])
             return
         run: List[XY] = []
@@ -1386,7 +1391,9 @@ class _Reader:
                        "not be drawn" % (len(undefined), "" if len(undefined) == 1 else "s",
                                          "is" if len(undefined) == 1 else "are", _some(undefined)))
         for kind, by in sorted(self.unread.items()):
-            advice = _UNREAD_ADVICE.get(kind)
+            # AEC_WALL and its kin are AutoCAD Architecture's own objects.
+            advice = _UNREAD_ADVICE.get(
+                "ACAD_PROXY_ENTITY" if kind.startswith("AEC") else kind)
             if advice is None:
                 continue
             out.append("%d %s on %s could not be read: %s" % (
@@ -1472,14 +1479,45 @@ def _open(path: str):
                 "(AutoCAD 2010 or later)" % exc, stage="read",
                 failures=["the file is not a readable DXF (%s)" % type(exc).__name__])
         recovered = True
+        if len(doc.modelspace()) == 0:
+            doc = _cut_short(path) or doc
     code = _wrong_encoding(doc)
-    if code:
+    if code and not recovered:
         try:
             doc = ezdxf.readfile(path, encoding=code)
-            recovered = False
         except Exception:
             pass                # the names stay garbled; the lines are the same
     return doc, recovered
+
+
+def _cut_short(path: str):
+    """A file whose end is missing, read as far as it goes.
+
+    A broken download stops in the middle of an entity. Everything before that
+    is sound, but the section it is in has no end and is thrown away whole —
+    which is the section with the drawing in it. So it is given its end back,
+    after the last entity that is complete. ``None`` when the end is not what
+    is wrong.
+    """
+    import io
+    from ezdxf import recover
+    with open(path, "rb") as fh:
+        data = fh.read()
+    if data.startswith(b"AutoCAD Binary DXF") or data.rstrip().endswith(b"EOF"):
+        return None
+    eol = b"\r\n" if b"\r\n" in data[:4096] else b"\n"
+    lines = data.split(eol)
+    # Group code 0 starts an entity; codes stand on every other line.
+    last = next((i for i in range((len(lines) - 1) // 2 * 2, 0, -2)
+                 if lines[i].strip() == b"0"), None)
+    if last is None:
+        return None
+    whole = eol.join(lines[:last] + [b"  0", b"ENDSEC", b"  0", b"EOF", b""])
+    try:
+        doc, _auditor = recover.read(io.BytesIO(whole))
+    except Exception:
+        return None
+    return doc if len(doc.modelspace()) else None
 
 
 #: Encodings a drawing may be in without saying so, most telling first.
@@ -1496,7 +1534,7 @@ def _wrong_encoding(doc) -> Optional[str]:
     as UTF-8 are UTF-8, since nothing else does by accident; another encoding
     is believed only when it turns more layer names into building words.
     """
-    names = [layer.dxf.name for layer in doc.layers]
+    names = _layer_names(doc)
     try:
         names += [str(e.dxf.text) for e in doc.modelspace().query("TEXT")][:500]
     except Exception:
@@ -1533,6 +1571,14 @@ def _wrong_encoding(doc) -> Optional[str]:
     return best[1] if best else None
 
 
+def _layer_names(doc) -> List[str]:
+    """Every layer in the drawing: those it lists and those only used."""
+    names = {layer.dxf.name for layer in doc.layers}
+    for block in doc.blocks:            # model space and the sheets are blocks too
+        names.update(getattr(e.dxf, "layer", "0") for e in block)
+    return sorted(names)
+
+
 def _segments(reader: _Reader) -> int:
     return sum(max(len(p.points) - 1, 1) for p in reader.prims)
 
@@ -1559,7 +1605,7 @@ def _with_layouts(doc, model: _Reader) -> Tuple[_Reader, List[str]]:
     for name in doc.layout_names_in_taborder():
         if name == "Model":
             continue
-        r = _Reader(doc)
+        r = _Reader(doc, model.languages)
         for e in doc.layouts.get(name):
             if e.dxftype() != "VIEWPORT":
                 r.entity(e)
@@ -1601,7 +1647,7 @@ def _with_layouts(doc, model: _Reader) -> Tuple[_Reader, List[str]]:
             continue
         seen.setdefault(shape, []).append(name)
         kept.append((name, r, box))
-    out = _Reader(doc)
+    out = _Reader(doc, model.languages)
     out.warnings.append(
         "model space is empty; the plan was read from paper-space %s"
         % _some([n for n, _r, _b in kept], "layout"))
@@ -1726,7 +1772,8 @@ def read(path: str, *, user_scale: Optional[float] = None) -> CadDrawing:
 
     reader = _Reader(doc)
     if recovered:
-        reader.warnings.append("file needed structural recovery before reading")
+        reader.warnings.append("file needed structural recovery before reading: it is damaged, "
+                               "so compare the result with the drawing")
 
     for e in doc.modelspace():
         reader.entity(e)
