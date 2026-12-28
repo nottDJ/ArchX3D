@@ -989,15 +989,21 @@ def build_furniture(graph, library, include_uncertain=False):
     skipped = len(graph.objects) - len(buildable)
 
     built = []
-    shared = {}
-    for scene_object in buildable:
+    shared, palettes = {}, {}
+    # In the order of their names. Blender keeps its objects sorted and walks the
+    # list from the last one added to find a place for the next, so in any other
+    # order ten thousand pieces of furniture take as long as the rest of the build.
+    for scene_object in sorted(buildable, key=blender_furniture.object_name):
         variant = vision_assets.get_variant(scene_object.asset)
         builder_name = variant.builder if variant else "build_box_furniture"
         params = dict(variant.params) if variant else {}
 
         # Materials are resolved per object against its own room's palette, so
         # a bedroom's scheme does not leak into the living room.
-        slots = library.for_object(scene_object, palette_for(graph, scene_object.room_id))
+        room_id = scene_object.room_id
+        if room_id not in palettes:
+            palettes[room_id] = palette_for(graph, room_id)
+        slots = library.for_object(scene_object, palettes[room_id])
         obj = blender_furniture.build_object(
             scene_object, slots, builder_name, params, shared)
         if obj is not None:

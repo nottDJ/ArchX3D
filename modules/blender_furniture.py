@@ -599,6 +599,10 @@ def _add_legs(part: Part, span_x: float, span_y: float, height: float, slot: int
 # ---------------------------------------------------------------------------
 
 
+def object_name(scene_object) -> str:
+    return f"{scene_object.category}_{scene_object.id}"
+
+
 def build_object(scene_object, materials: Sequence[bpy.types.Material], builder_name: str,
                  params: Optional[Dict] = None,
                  shared: Optional[Dict] = None) -> Optional[bpy.types.Object]:
@@ -612,7 +616,7 @@ def build_object(scene_object, materials: Sequence[bpy.types.Material], builder_
     """
     builder = BUILDERS.get(builder_name, build_box_furniture)
     dimensions = scene_object.dimensions
-    name = f"{scene_object.category}_{scene_object.id}"
+    name = object_name(scene_object)
     like = (builder_name, round(dimensions.width, 4), round(dimensions.depth, 4),
             round(dimensions.height, 4), repr(sorted((params or {}).items())),
             tuple(m.name for m in materials))

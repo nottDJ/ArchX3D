@@ -297,7 +297,8 @@ def _build_fixtures(graph, style: str, gain: float, environment) -> int:
 
     created = 0
     shared: Dict[tuple, object] = {}
-    for source in lights:
+    # By name, for the reason blender_generator.build_furniture gives.
+    for source in sorted(lights, key=lambda source: str(source.id)):
         prior = catalog.get_light_prior(source.kind)
 
         # Not bpy.ops, for the reason given in _build_room_lamps: with sixty

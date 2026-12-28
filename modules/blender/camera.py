@@ -168,31 +168,32 @@ def build_walkthrough_camera(center_x: float, center_y: float, max_dim: float,
     scene = bpy.context.scene
 
     distance = max_dim * 1.5
-    bpy.ops.object.camera_add(
-        location=(center_x, center_y - distance, wall_height * 2.5)
-    )
-    camera = bpy.context.active_object
-    camera.name = "MainCamera"
+    # Made without operators, which evaluate the whole scene each time: four of
+    # them took longer than building the walls.
+    from mathutils import Matrix
+
+    def add(name, data, location):
+        made = bpy.data.objects.new(name, data)
+        made.location = location
+        scene.collection.objects.link(made)
+        return made
+
+    camera = add("MainCamera", bpy.data.cameras.new("MainCamera"),
+                 (center_x, center_y - distance, wall_height * 2.5))
     camera.data.lens = 28.0
     camera.data.clip_start = CLIP_START
     camera.data.clip_end = CLIP_END
 
-    bpy.ops.object.empty_add(
-        type="PLAIN_AXES", location=(center_x, center_y, wall_height * 0.4)
-    )
-    target = bpy.context.active_object
-    target.name = "CameraTarget"
+    target = add("CameraTarget", None, (center_x, center_y, wall_height * 0.4))
 
     track = camera.constraints.new(type="TRACK_TO")
     track.target = target
     track.track_axis = "TRACK_NEGATIVE_Z"
     track.up_axis = "UP_Y"
 
-    bpy.ops.object.empty_add(type="PLAIN_AXES", location=(center_x, center_y, 0.0))
-    pivot = bpy.context.active_object
-    pivot.name = "CameraOrbitPivot"
+    pivot = add("CameraOrbitPivot", None, (center_x, center_y, 0.0))
     camera.parent = pivot
-    camera.matrix_parent_inverse = pivot.matrix_world.inverted()
+    camera.matrix_parent_inverse = Matrix.Translation(pivot.location).inverted()
 
     frames = render_config.get("frames", 120)
     scene.frame_start = 1

@@ -956,6 +956,8 @@ def trim_mesh(shell: Shell) -> "fills.Mesh":
     for o, fill in shell.plans():
         wall = shell.by_id[o["wall_id"]]
         hole, sides, top = shell.hole(o), shell.sides(wall), shell.height_of(wall)
+        if hole.z1 - hole.z0 < 0.05:
+            continue                # above the top of its wall: there is no hole
         middle = (hole.u0 + hole.u1) / 2.0
         if o.get("kind") == "window":
             weather = fills.window_side(o, wall, hole, shell.around)
@@ -1363,15 +1365,16 @@ def same_storey(level: dict, other: dict) -> bool:
     """Whether two storeys are the same plan, drawn in the same place.
 
     ``repeats`` says so, but a copy may have been edited since; then it is not
-    the same storey any more and gets geometry of its own. Stairs are left out:
-    the top one of twenty alike has none going on up, and is alike otherwise.
+    the same storey any more and gets geometry of its own. What may differ
+    between storeys of one plan is left out - how high they are, the stairs, the
+    cuts for them - and is part of what each piece is known by; see ``build``.
     """
     def plan(l: dict) -> list:
         return [
-            l.get("height"), l.get("footprint_parts"), l.get("footprint_holes") or [],
+            l.get("footprint_parts"), l.get("footprint_holes") or [],
             [(r.get("polygon"), r.get("room_type"), r.get("label"))
              for r in l.get("spaces") or []],
-            [(w["start"], w["end"], w.get("thickness"), w.get("height"))
+            [(w["start"], w["end"], w.get("thickness"))
              for w in l.get("walls", [])],
             [(r.get("polygon"), r.get("holes"), r.get("room_type"), r.get("label"),
               r.get("is_exterior")) for r in l.get("rooms", [])],
@@ -1479,7 +1482,8 @@ def build(model: dict, materials: Optional[Dict[str, object]] = None, *,
         # a stair arriving, one going on up, another storey on top. Each changes
         # a part or two and leaves the rest as it was, so a part is known by the
         # plan and by whatever else it depends on, and by nothing it does not.
-        same = (b.get("id"), source.get("id"), wall_height)
+        same = (b.get("id"), source.get("id"), wall_height, level.get("height"),
+                tuple(w.get("height") for w in level.get("walls", [])))
         plan = same + (_cuts_by_place(level, "floor_cuts"),
                        json.dumps([(t.get("steps"), t.get("void"))
                                    for t in level.get("stairs") or []]))
