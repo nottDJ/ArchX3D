@@ -148,10 +148,26 @@ All three are now met by every dataset group (footprint as a median), though not
 by every single drawing. The floors are still kept per group: one global number
 would leave slack behind the groups that do better.
 
-One truth file is known to be doubtful. `resplan_res_11216_A` omits the kitchen,
-living room and hall, because undrawn gaps leave its outline open. The engine now
-closes that house and is scored down for it (footprint IoU 0.384). The truth has
-not been changed to suit the result.
+One truth file is wrong. `resplan_res_11216_A` omits the kitchen, living room and
+hall from its outline, because undrawn gaps leave it open, though it lists all
+three as rooms. The engine closes that house and is scored down for it (footprint
+IoU 0.386). `bsc_clinic_B` does the same to 494 m2 round its central waiting hall
+(IoU 0.891). Neither outline has been changed to suit the result.
+`iou_with_named_rooms` gives back the rooms the truth itself names: 0.744 and
+0.998.
+
+### What the room figures against ResPlan mean
+
+`room_count_accuracy` (0.85) and `room_area_error_median` (7%) are differences of
+definition. ResPlan lists no closets, so each one found counts as a room too
+many; it lists the whole flat as one more room, `inner`, which then counts as
+missed; and it measures rooms past the face of their walls. The `region_*`
+figures measure against the spaces the truth's own walls close
+(`metrics.walled_regions`): there the median area error is under 0.01%.
+
+Wall polygons that ring a room with no doorway had lost their hole in ten places,
+so the truth called those rooms solid wall. The holes were restored from the
+rings drawn in the DXF; each polygon then has the `area_m2` it always stated.
 
 So the gates are per group, at the measured level, and a change that improves
 a number should raise its floor rather than leave slack behind it.
