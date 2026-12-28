@@ -231,6 +231,14 @@ class TestTypicalFloors:
         assert "300" in said["message"]
 
 
+    def test_two_ranges_that_overlap_are_put_to_the_user(self, tmp_path):
+        d = build(tmp_path, row(["GROUND FLOOR PLAN", "1ST TO 5TH FLOOR PLAN",
+                                 "3RD TO 9TH FLOOR PLAN"]))
+        assert len(d.buildings[0].levels) == 10
+        assert codes(d) == ["STOREY_TITLES_OVERLAP"]
+        assert "third to fifth floor" in d.review[0]["message"]
+
+
 class TestTypicalFloorsThatDoNotSay:
     def test_they_fill_what_the_other_titles_leave_open(self, tmp_path):
         d = build(tmp_path, row(["GROUND FLOOR PLAN", "TYPICAL FLOOR PLAN", "5TH FLOOR PLAN",
@@ -461,6 +469,32 @@ class TestATowerOnAPodium:
             own = {r.id for r in l.rooms}
             for cuts in (l.floor_cuts, l.ceiling_cuts):
                 assert {k for k in cuts if not k.startswith("part:")} <= own
+
+    def test_shafts_kept_apart_from_the_rooms_still_line_it_up(self, tmp_path, monkeypatch):
+        """Shafts may be listed as ``spaces`` rather than rooms. With no stair
+        drawn they are all there is to hold the tower in its place."""
+        small = dict(x=9.0, y=8.0, core=CORE, stair=False)
+        plans = [dict(walls=plate(40, 30, core=CORE, stair=False, cross=(10.0, 25.0)),
+                      title="PODIUM FLOOR PLAN"),
+                 dict(walls=plate(15, 14, cross=(12.0,), **small), at=(50.013, 3.007),
+                      title="1ST TO 3RD FLOOR PLAN")]
+        for p in plans:
+            p["notes"] = [("LIFT", (CORE[0] + 0.7, CORE[1] + 0.9))]
+        infer, moved = LV.infer, []
+
+        def apart(structures, *a, **kw):
+            for s in structures:
+                s.spaces = [r for r in s.rooms if r.area < 4.0]
+                s.rooms = [r for r in s.rooms if r.area >= 4.0]
+                moved.extend(s.spaces)
+            return infer(structures, *a, **kw)
+        for patched in (False, True):
+            if patched:
+                monkeypatch.setattr(LV, "infer", apart)
+            d = build(tmp_path, plans)
+            assert d.level("b1.l1").placement == pytest.approx((-50.013, -3.007), abs=0.002)
+            assert "LOW_LEVEL_REGISTRATION" not in codes(d)
+        assert len(moved) == 2, "one shaft on each plan"
 
     def test_a_plate_with_nothing_in_common_is_not_placed_in_silence(self, tmp_path):
         d = build(tmp_path, [

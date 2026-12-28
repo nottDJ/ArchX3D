@@ -636,11 +636,17 @@ def _reject_schedules(titles: List[Title]) -> None:
                     t.rejected = _IN_SCHEDULE
 
 
+def _enclosed(s: Structure) -> list:
+    """Everything the walls close off: rooms, and the shafts and courtyards that
+    are kept apart from them (``spaces``) because nobody lives in one."""
+    return list(s.rooms) + list(getattr(s, "spaces", None) or ())
+
+
 def _inside_room(point: XY, structures: Sequence[Structure]) -> bool:
     from shapely.geometry import Point, Polygon
     p = Point(*point)
     for s in structures:
-        for r in s.rooms:
+        for r in _enclosed(s):
             try:
                 if Polygon(r.polygon).contains(p):
                     return True
@@ -798,14 +804,18 @@ CORE_AGREEMENT = 0.05
 SAME_PLATE = 0.6
 
 
-def _cores(s: Structure, stairs: Sequence[Tuple[float, float, float, float]] = ()) -> List[Core]:
+def _cores(s: Structure, stairs: Sequence[Tuple[float, float, float, float]] = (),
+           named: Sequence[XY] = ()) -> List[Core]:
+    """The storey's possible cores. ``named`` is where the sheet writes ``LIFT``
+    and the like: a note too small to be taken for a room's name still counts."""
     out: List[Core] = [(*b, True) for b in stairs]
-    for r in s.rooms:
+    for r in _enclosed(s):
         if not CORE_AREA[0] <= r.area <= CORE_AREA[1]:
             continue
         xs, ys = [p[0] for p in r.polygon], [p[1] for p in r.polygon]
-        sure = r.room_type in ("staircase", "shaft") or \
-            bool(_CORE.search(_norm(r.label or "")))
+        sure = r.room_type in ("stair", "staircase", "shaft") or \
+            bool(_CORE.search(_norm(r.label or ""))) or \
+            any(min(xs) < x < max(xs) and min(ys) < y < max(ys) for x, y in named)
         if sure or r.area <= 0.5 * CORE_AREA[1]:
             out.append((min(xs), min(ys), max(xs), max(ys), sure))
     return out
@@ -886,9 +896,11 @@ def register(base: Structure, other: Structure, cores: Sequence[Sequence[Core]] 
                 cell = (int(round((at[0] - zero[0]) / res)), int(round((at[1] - zero[1]) / res)))
                 if cell not in tried:
                     tried[cell] = _over_cores(ca, cb, at)
+        # A plate that fits in several places as well has no say in which.
+        needed = 0.0 if rival >= RIVAL_SHARE and not alike else 0.4 * found[1]
         for cell, n in sorted(tried.items(), key=lambda kv: (-kv[1], kv[0]))[:6]:
             # One small room over another is chance; a named core, or two, is not.
-            if n <= votes or n < 2 or overlap(*cell) < 0.4 * found[1]:
+            if n <= votes or n < 2 or overlap(*cell) < needed:
                 continue
             got = settle(*cell)
             n = _over_cores(ca, cb, got[0])
@@ -1553,6 +1565,7 @@ def _storeys_of(specs: Sequence["LevelSpec"], review: List[Dict[str, object]],
                 "structures": [spec.structure.id]})
 
     size = {n: len(c) for n, c in claims.items()}
+    shared: List[float] = []
     for key in sorted(set().union(*claims.values())):
         who = [n for n in claims if key in claims[n]]
         if len(who) < 2:
@@ -1561,6 +1574,8 @@ def _storeys_of(specs: Sequence["LevelSpec"], review: List[Dict[str, object]],
         mine = [n for n in who if size[n] == narrow]
         if len(mine) > 1:
             return None, "the %s is titled more than once" % _claimed_name(specs, claims, key)
+        if narrow > 1:
+            shared.append(key)
         for n in who:
             if n != mine[0]:
                 claims[n].discard(key)
@@ -1568,6 +1583,15 @@ def _storeys_of(specs: Sequence["LevelSpec"], review: List[Dict[str, object]],
     for n, spec in enumerate(specs):
         if not claims[n] and spec.tag.kind != "typical":
             return None, "every storey of %r is titled on another plan" % spec.title
+
+    if shared:
+        # Between two ranges neither is plainly the exception to the other.
+        review.append({
+            "code": "STOREY_TITLES_OVERLAP",
+            "message": "more than one plan is titled as the %s; the plan for fewer floors "
+                       "was used there. Check which plan those floors follow"
+                       % _names(shared),
+            "structures": [s.structure.id for s in specs if s.tag.storeys]})
 
     def whole(keys) -> List[int]:
         return sorted(int(k) for k in keys if float(k).is_integer() and k < 1000.0)
@@ -2250,7 +2274,9 @@ def _place_levels(b: BuildingSpec, wall_height: float,
                 "elevation %.3f m estimated from the %.3f m storey height; "
                 "the drawing does not state this storey's level"
                 % (spec.elevation, wall_height))
-    cores = {l.structure.id: _cores(l.structure, stairs.get(l.structure.id, ()))
+    named = [t.point for t in labels
+             if len(t.text or "") <= 40 and _CORE.search(_norm(t.text))]
+    cores = {l.structure.id: _cores(l.structure, stairs.get(l.structure.id, ()), named)
              for l in levels if l.repeats is None}
     for spec in levels:
         if spec is base:

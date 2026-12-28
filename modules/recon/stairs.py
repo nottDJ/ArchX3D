@@ -267,7 +267,9 @@ def _home(run: Run, structures: Sequence):
     from shapely.geometry import Point
     at = Point(x, y)
     return next((s for s in structures if s.region is not None and
-                 (s.region.covers(at) or any(_ring(r.polygon).covers(at) for r in s.rooms))),
+                 (s.region.covers(at) or any(
+                     _ring(r.polygon).covers(at)
+                     for r in list(s.rooms) + list(getattr(s, "spaces", None) or ())))),
                 None)
 
 
@@ -479,6 +481,25 @@ def settle(buildings: Sequence, runs: Sequence[Run], structures: Sequence, odd: 
                 _open(above.floor_cuts, above, shifted, ceiling=False)
 
 
+def _holes_by_part(parts: Sequence, holes: Sequence) -> List[list]:
+    """The courtyards of each part of an envelope, whichever part they are in.
+
+    A hole is in the smallest part that contains it: a pavilion standing in a
+    courtyard is a part of its own inside another part's outline.
+    """
+    out: List[list] = [[] for _ in parts]
+    shapes = [_ring(p) for p in parts]
+    for hole in holes:
+        inside = _ring(hole)
+        at = inside.representative_point()
+        home = min((n for n, s in enumerate(shapes)
+                    if s.covers(at) and s.area > inside.area),
+                   key=lambda n: shapes[n].area, default=None)
+        if home is not None:
+            out[home].append(hole)
+    return out
+
+
 def _open(cuts: Dict[str, List[dict]], level, void: Sequence[XY], *, ceiling: bool) -> None:
     """Cut a stairwell out of one storey's slabs.
 
@@ -489,8 +510,8 @@ def _open(cuts: Dict[str, List[dict]], level, void: Sequence[XY], *, ceiling: bo
     hole = _ring(void)
     slabs = {r.id: _ring(r.polygon, r.holes) for r in level.rooms}
     if not ceiling:
-        for n, part in enumerate(level.footprint_parts):
-            slabs["part:%d" % n] = _ring(part, level.footprint_holes if n == 0 else ())
+        for n, holes in enumerate(_holes_by_part(level.footprint_parts, level.footprint_holes)):
+            slabs["part:%d" % n] = _ring(level.footprint_parts[n], holes)
     for key, slab in slabs.items():
         if key in cuts:
             from shapely.ops import unary_union
