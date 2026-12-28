@@ -97,6 +97,10 @@ def to_geometry_json(drawing: Drawing) -> dict:
                     more = in_room(r, copy, under)
                     clear += [ring for ring in more[0] if ring not in clear]
                     open_above += [ring for ring in more[1] if ring not in open_above]
+                # A core standing free in a hall is a hole in the hall. Only the
+                # outline goes further than here, so the hole goes with the stairs.
+                holes = [[(round(x, 4), round(y, 4)) for x, y in h] for h in r.holes]
+                clear, open_above = clear + holes, open_above + holes
                 rooms.append({
                     "id": r.id,
                     "label": r.label,
@@ -111,7 +115,8 @@ def to_geometry_json(drawing: Drawing) -> dict:
                     "neighbour_ids": list(r.neighbour_ids),
                     "opening_ids": list(r.opening_ids),
                     "ceiling_height": ceiling,
-                    # Stairs: floor nothing may stand on, ceiling nothing may hang from.
+                    # Stairs and holes: floor nothing may stand on, ceiling nothing
+                    # may hang from.
                     "keep_clear": clear,
                     "open_above": open_above,
                     "building_id": b.id,
