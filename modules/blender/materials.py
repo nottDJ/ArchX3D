@@ -677,17 +677,18 @@ def flattened_for_export():
     (``archx3d_base_color`` / ``archx3d_roughness``). This unlinks the
     procedural input, substitutes that value, yields, and puts the graph back.
 
-    The alternative — baking each graph to an image — would preserve the grain
-    itself, but needs a UV unwrap per object and a render pass per material.
-    That is worth doing one day; it is not worth blocking a correctly coloured
-    export on. The flat colour is what the procedural graph averages to, so
-    this is a loss of texture detail, not a loss of intent.
+    Baking each graph to an image would preserve the grain itself, but needs a
+    UV unwrap per object and a render pass per material. The flat colour is what
+    the graph averages to, so on a chair this is a loss of detail, not of intent.
+    A floor is another matter: the few materials that cover whole rooms name an
+    image drawn for them (see :mod:`blender.surfaces`) and are exported with it.
 
     Restoration runs in a ``finally``, because the .blend is saved *after* the
     GLB and must keep the full graph — the preview renders and the evaluation
     engine read the procedural detail this throws away.
     """
     restores: List[Tuple[object, object, object, object]] = []
+    pictures: List[Tuple[object, object]] = []
 
     for material in bpy.data.materials:
         if not material.use_nodes or material.node_tree is None:
@@ -722,9 +723,18 @@ def flattened_for_export():
             except (TypeError, ValueError):
                 pass
 
+        image = bpy.data.images.get(str(material.get("archx3d_image", "")))
+        if image is not None:
+            node = material.node_tree.nodes.new("ShaderNodeTexImage")
+            node.image = image
+            material.node_tree.links.new(node.outputs["Color"], bsdf.inputs["Base Color"])
+            pictures.append((material.node_tree, node))
+
     try:
         yield len(restores)
     finally:
+        for tree, node in pictures:
+            tree.nodes.remove(node)
         for tree, from_socket, to_socket, previous in reversed(restores):
             try:
                 to_socket.default_value = previous
