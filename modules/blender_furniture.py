@@ -165,8 +165,8 @@ def build_sofa(part: Part, w: float, d: float, h: float, params: Dict) -> None:
     back_d = min(0.18, d * 0.22)
     seat_h = h * 0.42
 
-    # Seat block
-    part.box_base((0, 0), (w, d - back_d, seat_h - leg_h), leg_h, slot=0)
+    # Seat block, out to the front between the arms
+    part.box_base((0, back_d / 2.0), (w - arm_w * 2, d - back_d, seat_h - leg_h), leg_h, slot=0)
     # Backrest, at the rear (−Y is the back; front faces +Y)
     part.box_base((0, -(d - back_d) / 2.0), (w, back_d, h * back_ratio), leg_h, slot=0)
     # Arms
@@ -232,7 +232,7 @@ def build_armchair(part: Part, w: float, d: float, h: float, params: Dict) -> No
     arm_w = w * 0.14
     back_d = d * 0.18
 
-    part.box_base((0, 0), (w, d - back_d, seat_h - leg_h), leg_h, slot=0)
+    part.box_base((0, back_d / 2.0), (w - arm_w * 2, d - back_d, seat_h - leg_h), leg_h, slot=0)
     part.box_base((0, -(d - back_d) / 2.0), (w, back_d, h * 0.80 * back_ratio), leg_h, slot=0)
     for sign in (-1.0, 1.0):
         part.box_base(
@@ -599,29 +599,46 @@ def _add_legs(part: Part, span_x: float, span_y: float, height: float, slot: int
 # ---------------------------------------------------------------------------
 
 
+def object_name(scene_object) -> str:
+    return f"{scene_object.category}_{scene_object.id}"
+
+
 def build_object(scene_object, materials: Sequence[bpy.types.Material], builder_name: str,
-                 params: Optional[Dict] = None) -> Optional[bpy.types.Object]:
+                 params: Optional[Dict] = None,
+                 shared: Optional[Dict] = None) -> Optional[bpy.types.Object]:
     """Construct one scene-graph object and place it in the world.
 
     Returns the created Blender object, or ``None`` if the builder failed —
     a single bad item must not abort the whole scene.
+
+    ``shared`` keeps the meshes made so far. The same chair in the same finish is
+    the same mesh, round one table and on every floor of a tower.
     """
     builder = BUILDERS.get(builder_name, build_box_furniture)
     dimensions = scene_object.dimensions
+    name = object_name(scene_object)
+    like = (builder_name, round(dimensions.width, 4), round(dimensions.depth, 4),
+            round(dimensions.height, 4), repr(sorted((params or {}).items())),
+            tuple(m.name for m in materials))
 
-    part = Part()
-    try:
-        builder(part, dimensions.width, dimensions.depth, dimensions.height, params or {})
-    except Exception as exc:  # noqa: BLE001 - reported, then fall back
-        print(f"[FURNITURE] ! {scene_object.id} builder {builder_name} failed: {exc}")
-        try:
-            part.bm.free()
-        except Exception:
-            pass
+    if shared is not None and like in shared:
+        obj = bpy.data.objects.new(name, shared[like])
+        bpy.context.collection.objects.link(obj)
+    else:
         part = Part()
-        build_box_furniture(part, dimensions.width, dimensions.depth, dimensions.height, {})
-
-    obj = part.to_object(f"{scene_object.category}_{scene_object.id}", materials)
+        try:
+            builder(part, dimensions.width, dimensions.depth, dimensions.height, params or {})
+        except Exception as exc:  # noqa: BLE001 - reported, then fall back
+            print(f"[FURNITURE] ! {scene_object.id} builder {builder_name} failed: {exc}")
+            try:
+                part.bm.free()
+            except Exception:
+                pass
+            part = Part()
+            build_box_furniture(part, dimensions.width, dimensions.depth, dimensions.height, {})
+        obj = part.to_object(name, materials)
+        if shared is not None:
+            shared[like] = obj.data
 
     obj.location = (scene_object.position.x, scene_object.position.y, scene_object.position.z)
     obj.rotation_euler = (0.0, 0.0, math.radians(scene_object.rotation_z))

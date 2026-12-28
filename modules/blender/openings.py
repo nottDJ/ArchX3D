@@ -192,12 +192,15 @@ class Surroundings:
     """The rooms and walls of a storey, for choosing how a door opens.
 
     ``solids`` are the walls' plan outlines by wall id, and ``gaps`` the plan
-    outlines of what another wall's openings cut through them.
+    outlines of what another wall's openings cut through them. ``lifts`` are the
+    outlines of lift shafts, whose doors are a kind of their own.
     """
 
     def __init__(self, rooms: Sequence[dict], solids: Dict[str, Sequence[XY]],
-                 gaps: Optional[Dict[str, Sequence[Sequence[XY]]]] = None):
+                 gaps: Optional[Dict[str, Sequence[Sequence[XY]]]] = None,
+                 lifts: Sequence[Sequence[Sequence[float]]] = ()):
         self.gaps = gaps or {}
+        self.lifts = lifts
         self.rooms = [(self._box(r["polygon"]), r) for r in rooms
                       if len(r.get("polygon") or ()) >= 3]
         #: How many doors each room has, by room id.
@@ -222,7 +225,8 @@ class Surroundings:
         """The indoor room at a point, or ``None`` for outdoors and porches."""
         for (x0, y0, x1, y1), r in self.rooms:
             if x0 <= p[0] <= x1 and y0 <= p[1] <= y1 and not r.get("is_exterior") \
-                    and inside(p, r["polygon"]):
+                    and inside(p, r["polygon"]) and \
+                    not any(inside(p, hole) for hole in r.get("holes") or ()):
                 return r
         return None
 
@@ -314,6 +318,12 @@ def _side_for_window(site: _Site, hole: Hole) -> int:
     """The side an undrawn window opens to: outwards."""
     left, right = site.rooms((hole.u0 + hole.u1) / 2.0)
     return 1 if left is None and right is not None else -1
+
+
+def window_side(opening: dict, wall: dict, hole: Hole, around: Surroundings) -> int:
+    """The side of its wall a window's frame is flush with: the weather side."""
+    drawn = next((l["side"] for l in _read_leaves(opening) if l["side"]), None)
+    return drawn or _side_for_window(_Site(wall, around), hole)
 
 
 def _assume_swing(site: _Site, hole: Hole, side: Optional[int],
@@ -621,6 +631,28 @@ def _overhead(hole: Hole, site: _Site, leaves: List[dict]) -> Fill:
     return Fill([leaf], frame, [])
 
 
+def _lift(hole: Hole, site: _Site) -> Fill:
+    """A lift's landing door: two steel panels that part into the wall.
+
+    They run inside the wall's own thickness, where a landing door's do, so
+    open they are out of sight and nothing stands in the lobby. No plan shows
+    this, so it is assumed.
+    """
+    bar = min(DOOR_FRAME, 0.08 * (hole.u1 - hole.u0))
+    u0, u1, top = hole.u0 + bar, hole.u1 - bar, hole.z1 - bar
+    t = min(0.03, site.half)
+    middle, z = (u0 + u1) / 2.0, hole.z0 + UNDERCUT
+    leaves = []
+    for outer, inner, toward, room in ((u0 + GAP, middle - MEETING_GAP / 2, 1, hole.u0),
+                                       (u1 - GAP, middle + MEETING_GAP / 2, -1,
+                                        site.length - hole.u1)):
+        width = abs(inner - outer)
+        leaves.append(Leaf("door_leaf", SLIDE, ASSUMED, outer, t / 2.0, z, toward, toward,
+                           width, top - GAP - z, t, -max(0.0, min(width, room + site.half)),
+                           "lift"))
+    return Fill(leaves, _lining(hole, bar, -site.half, site.half, False), [])
+
+
 def tilt_of(leaf: Leaf) -> float:
     """How an overhead leaf turns about its local +X, in signed degrees.
 
@@ -641,7 +673,7 @@ def _window(hole: Hole, site: _Site, leaves: List[dict], fixed: bool) -> Fill:
     width, height = hole.u1 - hole.u0, hole.z1 - hole.z0
     bar = min(WINDOW_FRAME, 0.08 * min(width, height))
     outward = next((l["side"] for l in leaves if l["side"]), None) or \
-        _side_for_window(site, hole)
+        _side_for_window(site, hole)     # as window_side() has it
     depth = min(WINDOW_DEPTH, 2 * site.half)
     face = outward * site.half
     t = min(LEAF, 0.6 * depth)
@@ -720,6 +752,10 @@ def plan(opening: dict, wall: dict, hole: Hole, around: Surroundings) -> Fill:
         return _overhead(hole, site, leaves)
     if operation == SLIDE and width >= 4 * SASH_BAR + 2 * DOOR_FRAME:
         return _slider(hole, site, leaves or [_blank()], "door_leaf", False)
+    if any(inside(site.at((hole.u0 + hole.u1) / 2.0, s * (site.half + reach)), ring)
+           for ring in around.lifts for s in (1, -1) for reach in (0.05, 0.2)) and \
+            not any(l["source"] == DRAWN for l in leaves):
+        return _lift(hole, site)
     if not leaves:
         if width <= SINGLE_DOOR_MAX:
             leaves = [_blank()]
@@ -770,6 +806,32 @@ class Mesh:
         kept = [f for side, f in faces if side not in hidden]
         self.faces += kept
         self.slots += [slot] * len(kept)
+
+    def add(self, other: "Mesh", x: float, y: float, z: float, turn: float,
+            slot: Optional[int] = None) -> None:
+        """Another mesh, turned about up and put somewhere."""
+        c, s, base = math.cos(turn), math.sin(turn), len(self.verts)
+        self.verts += [(x + c * p[0] - s * p[1], y + s * p[0] + c * p[1], z + p[2])
+                       for p in other.verts]
+        self.faces += [tuple(base + i for i in f) for f in other.faces]
+        self.slots += other.slots if slot is None else [slot] * len(other.slots)
+
+    def loft(self, lower: Sequence[Tuple[float, float, float]],
+             upper: Sequence[Tuple[float, float, float]], slot: int = BODY,
+             top_slot: Optional[int] = None) -> None:
+        """A solid between two outlines, point for point, that need not be level.
+
+        Both counter-clockwise seen from above.
+        """
+        n, base = len(lower), len(self.verts)
+        self.verts += [tuple(p) for p in lower] + [tuple(p) for p in upper]
+        self.faces.append(tuple(base + i for i in reversed(range(n))))
+        self.faces.append(tuple(base + n + i for i in range(n)))
+        self.slots += [slot, slot if top_slot is None else top_slot]
+        for i in range(n):
+            j = (i + 1) % n
+            self.faces.append((base + i, base + j, base + n + j, base + n + i))
+        self.slots += [slot] * n
 
     def box(self, x0: float, x1: float, y0: float, y1: float, z0: float, z1: float,
             slot: int = BODY) -> None:

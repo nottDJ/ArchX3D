@@ -23,6 +23,7 @@ import bpy
 import bmesh
 import contextlib
 import json
+import logging
 import os
 import sys
 import math
@@ -93,6 +94,7 @@ try:
     from blender import materials as bl_materials
     from blender import metadata as bl_metadata
     from blender import styles as bl_styles
+    from blender import surfaces as bl_surfaces
     VISION_AVAILABLE = True
 except ImportError as _exc:  # pragma: no cover - depends on install layout
     print(f"[WARN] Vision modules unavailable ({_exc}); furniture will be skipped.")
@@ -120,9 +122,49 @@ DEFAULT_CONFIG = {
     "generate_floor": True
 }
 
-DEFAULT_WALL_COLOR = "#B0BEC5"   # Blue-grey
+DEFAULT_WALL_COLOR = "#ECE9E2"   # Off-white
 DEFAULT_FLOOR_COLOR = "#D7CCC8"  # Warm taupe
 DEFAULT_CEILING_COLOR = "#FAFAFA"  # Near-white
+
+#: What the parts of a building are finished with when neither a photograph nor
+#: the styling says: ``(colour, roughness, metallic)``. Plain, and light enough
+#: outside to read the shape of the building by its shadows.
+FINISHES = {
+    "exterior": ("#DDD6C9", 0.90, 0.0),
+    "plinth": ("#8E877C", 0.90, 0.0),
+    "trim": ("#C9C4BA", 0.85, 0.0),
+    "stone": ("#A9A399", 0.70, 0.0),
+    "roof": ("#A3A09A", 0.95, 0.0),
+    "ground": ("#8F9388", 1.00, 0.0),
+    "skirting": ("#F1EEE8", 0.55, 0.0),
+    "tread": ("#B7AFA3", 0.60, 0.0),
+    "metal": ("#4A4E52", 0.45, 0.6),
+    "steel": ("#A9ADB0", 0.35, 0.7),
+    "tiles": ("#E9EBE8", 0.25, 0.0),
+    "glass": ("#BFD9E8", 0.05, 0.0),
+    "door": ("#8A6244", 0.55, 0.0),
+    "frame": ("#ECE7DF", 0.50, 0.0),
+}
+
+#: Floors that go with what a room is for, when nobody has said otherwise: tiles
+#: where there is water, paving outdoors, concrete under cars. The rest get the
+#: building's own floor.
+ROOM_FLOORS = {
+    "bathroom": ("floor_small_tiles", "#D3D6D3", 0.35, "small_tiles"),
+    "laundry": ("floor_small_tiles", "#D3D6D3", 0.35, "small_tiles"),
+    "utility": ("floor_tiles", "#DAD5CB", 0.35, "floor_tiles"),
+    "kitchen": ("floor_tiles", "#DAD5CB", 0.35, "floor_tiles"),
+    "balcony": ("paving", "#B5ADA0", 0.85, "paving"),
+    "terrace": ("paving", "#B5ADA0", 0.85, "paving"),
+    "porch": ("paving", "#B5ADA0", 0.85, "paving"),
+    "patio": ("paving", "#B5ADA0", 0.85, "paving"),
+    "garage": ("concrete_floor", "#A5A39E", 0.90, None),
+}
+
+#: How a floor of each family of material is laid.
+LAID_AS = {"wood": "boards", "laminate": "boards", "tile": "floor_tiles",
+           "marble": "floor_tiles", "granite": "floor_tiles", "ceramic": "floor_tiles",
+           "stone": "paving"}
 
 
 # ---------------------------------------------------------------------------
@@ -628,6 +670,27 @@ def _flattened_materials():
         yield count
 
 
+@contextlib.contextmanager
+def _quiet_exporter():
+    """Keep the glTF exporter's per-mesh progress out of the log.
+
+    It writes two lines for every mesh, three thousand of them for a school, and
+    a warning among them is as good as lost. Its own ``export_loglevel`` is not
+    usable: setting it raises in the Blender 5.3 exporter. So the messages below
+    a warning are dropped where they are logged.
+    """
+    logger = logging.getLogger("glTFImporter")   # its name for both directions
+
+    def worth_reading(record):
+        return record.levelno >= logging.WARNING
+
+    logger.addFilter(worth_reading)
+    try:
+        yield
+    finally:
+        logger.removeFilter(worth_reading)
+
+
 #: A ceiling panel sends all of its light into the room below it; a point
 #: light of the same wattage sends half of it up into the ceiling. Doubling
 #: the stand-in's power puts the same flux into the room.
@@ -712,10 +775,16 @@ def export_scene(config, graph=None, room_transforms=None, *, building=None, lig
                 # whole point of the lighting module — never reached the viewer.
                 "export_lights": True,
                 "export_cameras": True,
+                # The one animation is the camera going round at a steady speed,
+                # and the exporter samples every object at every frame to find
+                # that out. A frame in ten says the same thing: turning at a
+                # constant rate is what the player does between two of them.
+                "export_frame_step": 10,
             })
             # Procedural Base Color/Roughness cannot survive glTF; substitute the
             # flat values they were built from, export, then restore the graphs.
-            with _flattened_materials() as flattened, _area_lights_as_points() as stood_in:
+            with _flattened_materials() as flattened, _area_lights_as_points() as stood_in, \
+                    _quiet_exporter():
                 if flattened:
                     print(f"[EXPORT] flattened {flattened} procedural input(s) for glTF")
                 if stood_in:
@@ -858,6 +927,51 @@ def resolve_materials_from_graph(graph, library):
     )
 
 
+def laid_floor(material, family=None):
+    """A floor material as the boards or tiles it is made of, for the viewer.
+
+    Falls back to the material itself: a floor of concrete or carpet has no
+    pattern worth drawing, and an install without the appearance modules has
+    nobody to draw one.
+    """
+    if not VISION_AVAILABLE or material is None:
+        return material
+    family = family or material.get("archx3d_family")
+    pattern = LAID_AS.get(str(family))
+    colour_hex = material.get("archx3d_base_color")
+    if pattern is None or not colour_hex:
+        return material
+    return bl_surfaces.patterned(material, str(colour_hex), pattern)
+
+
+def finish_materials(graph=None, library=None):
+    """Materials for everything the walls, floor and ceiling do not cover.
+
+    ``rooms`` in the result gives a floor for a room's type, and for a room by
+    its id where a photograph or the user settled that room's own.
+    """
+    out = {key: create_material("Finish_" + key if key not in ("glass", "door", "frame")
+                                else {"glass": "Glass", "door": "DoorLeaf",
+                                      "frame": "OpeningFrame"}[key], *look)
+           for key, look in FINISHES.items()}
+    rooms, made = {}, {}
+    for room_type, (name, colour_hex, roughness, pattern) in ROOM_FLOORS.items():
+        if name not in made:
+            made[name] = create_material("Finish_" + name, colour_hex, roughness)
+            if pattern and VISION_AVAILABLE:
+                made[name] = bl_surfaces.patterned(made[name], colour_hex, pattern)
+        rooms[room_type] = made[name]
+    if VISION_AVAILABLE:
+        out["tiles"] = bl_surfaces.patterned(out["tiles"], FINISHES["tiles"][0], "wall_tiles")
+        if graph is not None and library is not None:
+            for room in graph.rooms:
+                if room.floor_finish is not None:
+                    rooms[room.id] = laid_floor(
+                        library.surface(room.floor_finish, "floor", room.palette))
+    out["rooms"] = rooms
+    return out
+
+
 # ---------------------------------------------------------------------------
 # Scene Graph → Furniture
 # ---------------------------------------------------------------------------
@@ -875,19 +989,27 @@ def build_furniture(graph, library, include_uncertain=False):
     skipped = len(graph.objects) - len(buildable)
 
     built = []
-    for scene_object in buildable:
+    shared, palettes = {}, {}
+    # In the order of their names. Blender keeps its objects sorted and walks the
+    # list from the last one added to find a place for the next, so in any other
+    # order ten thousand pieces of furniture take as long as the rest of the build.
+    for scene_object in sorted(buildable, key=blender_furniture.object_name):
         variant = vision_assets.get_variant(scene_object.asset)
         builder_name = variant.builder if variant else "build_box_furniture"
         params = dict(variant.params) if variant else {}
 
         # Materials are resolved per object against its own room's palette, so
         # a bedroom's scheme does not leak into the living room.
-        slots = library.for_object(scene_object, palette_for(graph, scene_object.room_id))
-        obj = blender_furniture.build_object(scene_object, slots, builder_name, params)
+        room_id = scene_object.room_id
+        if room_id not in palettes:
+            palettes[room_id] = palette_for(graph, room_id)
+        slots = library.for_object(scene_object, palettes[room_id])
+        obj = blender_furniture.build_object(
+            scene_object, slots, builder_name, params, shared)
         if obj is not None:
             built.append(obj)
 
-    print(f"[FURNITURE] Built {len(built)} objects"
+    print(f"[FURNITURE] Built {len(built)} objects from {len(shared)} meshes"
           + (f", skipped {skipped} uncertain" if skipped else ""))
 
     # Report what was withheld so the omission is visible, not silent.
@@ -1049,10 +1171,8 @@ def main():
     # Build geometry: a direct extrusion of the validated architectural model
     # — every storey of every building, walls at their own measured
     # thicknesses, floors on the real footprint, openings as actual holes.
-    materials = {"wall": wall_mat, "floor": floor_mat, "ceiling": ceiling_mat,
-                 "glass": create_material("Glass", "#BFD9E8", 0.05, 0.0),
-                 "door": create_material("DoorLeaf", "#8D6E63", 0.6, 0.0),
-                 "frame": create_material("OpeningFrame", "#ECE7DF", 0.5, 0.0)}
+    materials = finish_materials(graph, library)
+    materials.update(wall=wall_mat, floor=laid_floor(floor_mat), ceiling=ceiling_mat)
     report = blender_build.build(
         building, materials,
         wall_height=config.get("wall_height"),
