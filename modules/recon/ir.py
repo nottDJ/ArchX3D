@@ -447,6 +447,12 @@ class Level:
     evidence: List[str] = field(default_factory=list)
     confidence: float = 1.0
     building_id: str = ""
+    #: The storey this one is a copy of, when one drawn plan stands for several
+    #: storeys ("TYPICAL FLOOR PLAN (1ST TO 9TH)"): the id of the lowest storey
+    #: of that group, or ``None`` for a storey that was drawn itself. A copy
+    #: has ids of its own and geometry identical in plan, so whoever builds or
+    #: furnishes it may do the work once.
+    repeats: Optional[str] = None
     walls: List[Wall] = field(default_factory=list)
     rooms: List[Room] = field(default_factory=list)
     openings: List[Opening] = field(default_factory=list)
@@ -554,6 +560,7 @@ class Level:
             "evidence": list(self.evidence),
             "confidence": round(self.confidence, 3),
             "building_id": self.building_id,
+            "repeats": self.repeats,
             "bounds_min": list(self.bounds_min),
             "bounds_max": list(self.bounds_max),
             "footprint": [list(p) for p in self.footprint],
@@ -906,6 +913,7 @@ def level_from_dict(data: dict, units: Optional[UnitDecision] = None) -> Level:
         evidence=list(data.get("evidence", [])),
         confidence=float(data.get("confidence", 1.0)),
         building_id=data.get("building_id", ""),
+        repeats=data.get("repeats") or None,
         walls=walls, rooms=rooms, openings=openings, nodes=nodes,
         stairs=[Stair(**s) for s in data.get("stairs", [])],
         floor_cuts=dict(data.get("floor_cuts", {})),
