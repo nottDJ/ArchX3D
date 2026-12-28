@@ -332,30 +332,116 @@ def test_floors_taken_from_the_order_are_asked_about_until_confirmed(api, plan):
 # A storey that repeats another
 # ---------------------------------------------------------------------------
 
-def test_repeated_storeys_are_one_plan_and_every_level_is_listed(api, plan):
-    """Hand-made: the storeys of ``building.json`` as the contract writes them."""
+@pytest.fixture
+def tower(api, plan):
+    """A ground floor and a first floor that stands for storeys 1 to 9.
+
+    Hand-made in the shape of the contract for repeated storeys: every copy is a
+    full level with ids of its own, furnished like the storey it copies.
+    """
     client, project_api, _ = api
     project = create(client, [plan("GF.dxf"), plan("FF.dxf")])["project_id"]
     analyse(client, project_api, project)
-    path = os.path.join(project_api.project_dir(project), "data", "building.json")
-    with open(path, encoding="utf-8") as fh:
+    data = os.path.join(project_api.project_dir(project), "data")
+    with open(os.path.join(data, "building.json"), encoding="utf-8") as fh:
         model = json.load(fh)
+    with open(os.path.join(data, "scene_graph.json"), encoding="utf-8") as fh:
+        graph = json.load(fh)
     levels = model["buildings"][0]["levels"]
     original = levels[1]
+    ids = {x["id"] for kind in ("rooms", "walls", "openings") for x in original[kind]}
+    rooms = {r["id"] for r in original["rooms"]}
+    things = [x for x in graph["objects"] + graph["lights"] if x["room_id"] in rooms]
+    ids |= {x["id"] for x in things}
+
+    def again(value, n):
+        text = json.dumps(value)
+        for old in sorted(ids, key=len, reverse=True):
+            text = text.replace(json.dumps(old), json.dumps("%s@%d" % (old, n)))
+        return json.loads(text)
     for n in range(2, 10):
-        copied = json.loads(json.dumps(original))
+        copied = again(original, n)
         copied.update(id="b1.l%d" % n, index=n, elevation=3.0 * n, repeats=original["id"],
                       name="Level %d" % n)
-        for room in copied["rooms"]:
-            room["id"] = "%s@%d" % (room["id"], n)
+        copied["rooms"].reverse()       # matched by place, not by position in the list
         levels.append(copied)
-    with open(path, "w", encoding="utf-8") as fh:
-        json.dump(model, fh)
+        graph["rooms"] += [again(r, n) for r in list(graph["rooms"]) if r["id"] in rooms]
+        for kind in ("objects", "lights"):
+            graph[kind] += [again(o, n) for o in list(graph[kind]) if o["room_id"] in rooms]
+        graph["relationships"] += [again(r, n) for r in list(graph["relationships"])
+                                   if r["subject"] in ids and "@" not in r["subject"]]
+    for name, value in (("building.json", model), ("scene_graph.json", graph)):
+        with open(os.path.join(data, name), "w", encoding="utf-8") as fh:
+            json.dump(value, fh)
+    os.remove(os.path.join(data, "review.json"))
+    return client, project, data, original
+
+
+def furniture(data, level):
+    """What stands on a storey, without its ids."""
+    with open(os.path.join(data, "building.json"), encoding="utf-8") as fh:
+        levels = json.load(fh)["buildings"][0]["levels"]
+    with open(os.path.join(data, "scene_graph.json"), encoding="utf-8") as fh:
+        graph = json.load(fh)
+    rooms = {r["id"]: "%s %.2f" % (r["label"], r["area"]) for r in levels[level]["rooms"]}
+    return (sorted((rooms[o["room_id"]], o["category"], o["position"]["x"], o["position"]["y"],
+                    o["rotation_z"], o["material"])
+                   for o in graph["objects"] if o["room_id"] in rooms),
+            sorted((rooms[x["room_id"]], x["kind"], x["position"]["x"], x["position"]["y"])
+                   for x in graph["lights"] if x["room_id"] in rooms),
+            sorted((rooms[r["id"]], r["room_type"], r["area"])
+                   for r in graph["rooms"] if r["id"] in rooms),
+            len([r for r in graph["relationships"]
+                 if r["subject"] in {o["id"] for o in graph["objects"] if o["room_id"] in rooms}]))
+
+
+def test_repeated_storeys_are_one_plan_and_every_level_is_listed(tower):
+    client, project, _data, original = tower
     review = client.get(f"/api/projects/{project}/review").json()
     assert len(review["levels"]) == 10
     assert [l["repeats"] for l in review["levels"]] == [None, None] + [original["id"]] * 8
     assert [len(p["copies"]) for p in review["floors"]["plans"]] == [0, 8]
     assert review["floors"]["buildings"] == [["s1", "s2"]]
+    assert len(review["rooms"]) == 10, "the ten rooms drawn, not the fifty built"
+
+
+def test_an_edit_to_a_repeated_plan_reaches_every_copy_and_nothing_else(tower):
+    client, project, data, original = tower
+    untouched, first = furniture(data, 0), furniture(data, 1)
+    assert all(furniture(data, n) == first for n in range(2, 10))
+    review = client.get(f"/api/projects/{project}/review").json()
+    room = next(r for r in review["rooms"] if r["id"] == original["rooms"][0]["id"])
+    gone, moved = room["objects"][0], room["objects"][1]
+    response = client.post(f"/api/projects/{project}/edits", json={
+        "remove_objects": [gone["id"]],
+        "object_overrides": {moved["id"]: {"rotation_z": moved["rotation_z"] + 7}},
+        "room_types": {room["id"]: "office"},
+        "add_objects": [{"category": "plant", "room_id": room["id"],
+                         "position": {"x": moved["position"]["x"], "y": moved["position"]["y"]}}],
+        "add_lights": [{"kind": "ceiling_light", "room_id": room["id"]}]})
+    assert response.status_code == 200, response.text
+    assert response.json()["report"]["rejected_edits"] == []
+    after = furniture(data, 1)
+    assert after != first and len(after[0]) == len(first[0])
+    assert all(furniture(data, n) == after for n in range(2, 10))
+    assert furniture(data, 0) == untouched
+    with open(os.path.join(data, "scene_graph.json"), encoding="utf-8") as fh:
+        graph = json.load(fh)
+    ids = [x["id"] for x in graph["objects"] + graph["lights"]]
+    assert len(ids) == len(set(ids))
+    assert moved["id"] + "@5" in ids, "what stood there before keeps its id"
+    # The answer still carries the floors, so the panel stays on the page.
+    assert len(response.json()["review"]["levels"]) == 10
+    assert len(response.json()["review"]["rooms"]) == 10
+
+
+def test_a_copy_cannot_be_edited_apart_from_its_original(tower):
+    client, project, data, original = tower
+    before = furniture(data, 4)
+    response = client.post(f"/api/projects/{project}/edits", json={
+        "room_types": {original["rooms"][0]["id"] + "@4": "office"}})
+    assert response.status_code == 400 and "repeats another" in response.json()["detail"]
+    assert furniture(data, 4) == before
 
 
 # ---------------------------------------------------------------------------

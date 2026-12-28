@@ -1543,10 +1543,20 @@ def get_review(project_id: str) -> Dict[str, Any]:
     The floors come from ``building.json`` each time and are not part of the
     cached review, which is about the scene graph.
     """
-    payload = dict(_get_review(project_id))
-    root = project_dir(_safe_project_id(project_id))
+    return _with_floors(_safe_project_id(project_id), _get_review(project_id))
+
+
+def _with_floors(project_id: str, payload: Dict[str, Any]) -> Dict[str, Any]:
+    """A review with its floors beside it, and each repeated plan in it once."""
+    import repeats
+
+    root = project_dir(project_id)
+    payload = dict(payload)
     payload["floors"] = _floors(root)
     payload["levels"] = _levels(root)
+    hidden = repeats.copied_rooms(_read_json(os.path.join(root, "data", "building.json")) or {})
+    if hidden:
+        payload["rooms"] = [r for r in payload.get("rooms") or [] if r.get("id") not in hidden]
     return payload
 
 
@@ -1609,8 +1619,15 @@ def _apply_review_edits_locked(project_id: str, edits: Dict[str, Any]) -> Dict[s
     if not os.path.exists(graph_path):
         raise FileNotFoundError("run analysis before applying edits")
 
+    import repeats
+
     graph = SceneGraph.load(graph_path)
+    copied = repeats.copies(_read_json(os.path.join(root, "data", "building.json")) or {})
+    if copied and repeats.edits_a_copy(edits, graph, copied):
+        raise ValueError("that floor repeats another one; change the floor it repeats and "
+                         "every copy follows")
     updated, report = review_mod.apply_edits(graph, edits)
+    repeats.mirror(graph, updated, copied)
     updated.save(graph_path)
     payload = review_mod.build_review(updated)
     write_json(review_path, payload)
@@ -1622,7 +1639,7 @@ def _apply_review_edits_locked(project_id: str, edits: Dict[str, Any]) -> Dict[s
     # Report-only: nothing here overrules a manual placement.
     return {
         "report": report.to_dict(),
-        "review": payload,
+        "review": _with_floors(project_id, payload),
         "validation": recheck_project(project_id),
     }
 
@@ -1661,6 +1678,7 @@ def _recheck(project_id: str, apply_corrections: bool,
         raise FileNotFoundError("run analysis before validating")
 
     graph = SceneGraph.load(graph_path)
+    before = SceneGraph.load(graph_path) if apply_corrections else None
     report = recheck_mod.recheck(
         graph,
         apply_corrections=apply_corrections,
@@ -1668,8 +1686,11 @@ def _recheck(project_id: str, apply_corrections: bool,
     )
 
     if apply_corrections:
+        import repeats
         from vision import review as review_mod
 
+        repeats.mirror(before, graph, repeats.copies(
+            _read_json(os.path.join(root, "data", "building.json")) or {}))
         graph.save(graph_path)
         write_json(os.path.join(root, "data", "review.json"),
                    review_mod.build_review(graph))
