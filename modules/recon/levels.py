@@ -820,9 +820,10 @@ def _over_cores(a: Sequence[Core], b: Sequence[Core], shift: XY) -> int:
 
 
 def register(base: Structure, other: Structure, cores: Sequence[Sequence[Core]] = ((), ())
-             ) -> Tuple[XY, float, float]:
-    """The translation that puts ``other`` over ``base``, its score, and how
-    many metres of wall face agree on it to the millimetre (0: none do).
+             ) -> Tuple[XY, float, float, float]:
+    """The translation that puts ``other`` over ``base``, its score, how many
+    metres of wall face agree on it to the millimetre (0: none do), and how
+    well the next best place would do, as a share of this one.
 
     Storeys share their structure — exterior walls, the stair and lift core,
     the party walls — so the walls are correlated, with the filled footprint
@@ -866,6 +867,7 @@ def register(base: Structure, other: Structure, cores: Sequence[Sequence[Core]] 
         return shift, overlap(dx, dy), agreed
 
     found = settle(dx, dy)
+    rival = _rival(corr, dx, dy, max(1, int(round(RIVAL_APART / res))))
     ca, cb = cores
     alike = _alike(base, other)
     if ca and cb and (found[1] < 0.8 or not alike):
@@ -888,7 +890,27 @@ def register(base: Structure, other: Structure, cores: Sequence[Sequence[Core]] 
             n = _over_cores(ca, cb, got[0])
             if n > votes:
                 found, votes = got, n
-    return found
+    return (*found, rival)
+
+
+#: Another place this far off, in metres, that does nearly as well makes the
+#: first one a guess.
+RIVAL_APART = 1.0
+RIVAL_SHARE = 0.95
+
+
+def _rival(corr, dx: int, dy: int, apart: int) -> float:
+    """The best correlation further than ``apart`` cells away, over the best."""
+    import numpy as np
+    H, W = corr.shape
+    best = float(corr[dy % H, dx % W])
+    if best <= 0:
+        return 1.0
+    rest = corr.copy()
+    ys = np.arange(dy - apart, dy + apart + 1) % H
+    xs = np.arange(dx - apart, dx + apart + 1) % W
+    rest[np.ix_(ys, xs)] = 0.0
+    return float(rest.max()) / best
 
 
 def _alike(a: Structure, b: Structure) -> bool:
@@ -2233,7 +2255,7 @@ def _place_levels(b: BuildingSpec, wall_height: float,
             continue
         if spec.repeats is not None:
             continue                    # placed with the plan it copies, below
-        shift, score, agreed, over, cored = _register_in(spec, levels, base, cores)
+        shift, score, agreed, over, cored, rival = _register_in(spec, levels, base, cores)
         spec.placement = (round(shift[0], 4), round(shift[1], 4))
         spec.confidence = round(max(0.0, min(1.0, score)), 3)
         spec.evidence.append("registered over %s by wall correlation "
@@ -2248,12 +2270,16 @@ def _place_levels(b: BuildingSpec, wall_height: float,
                 "carries on from %s to place it exactly" % over.name)
         if cored:
             spec.evidence.append("its stairs or shafts stand over those of %s" % over.name)
-        if not cored and (score < MIN_REGISTRATION or score < FIRM_REGISTRATION
-                          and not _alike(spec.structure, over.structure)):
+        # A small plate slides about on a large one: with no core to hold it, one
+        # corner can be as good as another.
+        adrift = rival >= RIVAL_SHARE and not _alike(spec.structure, over.structure)
+        if not cored and (score < MIN_REGISTRATION or adrift):
             review.append({
                 "code": "LOW_LEVEL_REGISTRATION",
-                "message": "%s could not be reliably placed over %s (score %.2f); "
-                           "its position in 3D may be wrong" % (spec.name, over.name, score),
+                "message": "%s could not be reliably placed over %s (%s); "
+                           "its position in 3D may be wrong"
+                           % (spec.name, over.name, "score %.2f" % score if not adrift else
+                              "it would fit in more than one place"),
                 "structures": [spec.structure.id, over.structure.id]})
     for spec in levels:
         if spec.repeats is not None:
@@ -2275,8 +2301,8 @@ FIRM_REGISTRATION = 0.5
 
 def _register_in(spec: LevelSpec, levels: Sequence[LevelSpec], base: LevelSpec,
                  cores: Dict[str, List[Core]]
-                 ) -> Tuple[XY, float, float, LevelSpec, bool]:
-    """Place a storey: ``(shift, score, metres agreed, over, by its cores)``.
+                 ) -> Tuple[XY, float, float, LevelSpec, bool, float]:
+    """Place a storey: ``(shift, score, metres agreed, over, by its cores, rival)``.
 
     The ground storey is the reference. A tower on a podium shares little
     with it, though, and everything with the tower floor below, and so do a
@@ -2287,12 +2313,13 @@ def _register_in(spec: LevelSpec, levels: Sequence[LevelSpec], base: LevelSpec,
 
     def over(origin: LevelSpec):
         theirs = cores[origin.structure.id]
-        shift, score, agreed = register(origin.structure, spec.structure, (theirs, mine))
+        shift, score, agreed, rival = register(
+            origin.structure, spec.structure, (theirs, mine))
         cored = _over_cores(theirs, mine, shift) >= 2
         firm = score >= FIRM_REGISTRATION and agreed > 0.0 and \
             _alike(origin.structure, spec.structure)
         return ((shift[0] + origin.placement[0], shift[1] + origin.placement[1]),
-                score, agreed, origin, cored), (firm, agreed > 0.0, score)
+                score, agreed, origin, cored, rival), (firm, agreed > 0.0, score)
 
     best, merit = over(base)
     if merit[0]:
