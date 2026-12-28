@@ -212,6 +212,7 @@ def reconstruct(path: str, *,
         timings["levels"] = round(time.perf_counter() - t, 3)
 
         drawing = _assemble(path, cad, part, plan, wall_height=wall_height)
+        _lower_parapets(drawing)
         SR.settle(drawing.buildings, runs, part.structures, odd, drawing.review)
         if guessed:
             drawing.review.append({
@@ -260,6 +261,50 @@ def reconstruct(path: str, *,
                            wall_result=wall_result, model=drawing,
                            error=exc.as_dict())
         raise
+
+
+#: How high a wall round a balcony is built, in metres: a plan does not say.
+PARAPET_HEIGHT = 1.0
+#: Outdoor rooms that are walled only to keep people from falling.
+_RAILED = frozenset({"balcony", "terrace", "deck"})
+
+
+def _lower_parapets(drawing: Drawing) -> None:
+    """Build the wall between a balcony and the open air as a parapet.
+
+    Drawn with two lines like any wall, it was built to the ceiling, and the
+    balcony was a box without a roof. A wall with an indoor room anywhere along
+    it, or with a window in it, or between two balconies, stays a wall.
+    """
+    from shapely.geometry import LineString, Polygon
+    from shapely.ops import unary_union
+    metres = 0.0
+    for building in drawing.buildings:
+        for level in building.levels:
+            open_air = [Polygon(r.polygon).buffer(0) for r in level.rooms if r.room_type in _RAILED]
+            if not open_air:
+                continue
+            indoors = unary_union([Polygon(r.polygon).buffer(0) for r in level.rooms + level.spaces
+                                   if r.room_type not in _RAILED])
+            for w in level.walls:
+                if w.opening_ids or w.length < 0.2:
+                    continue
+                n, off = w.normal, w.thickness / 2.0 + 0.05
+                a, b = (w.point_at(d) for d in (min(0.1, w.length / 4), w.length - min(0.1, w.length / 4)))
+                sides = [LineString([(p[0] + k * n[0] * off, p[1] + k * n[1] * off) for p in (a, b)])
+                         for k in (1.0, -1.0)]
+                beside = [[r for r in open_air if r.intersection(s).length > 0.5 * s.length]
+                          for s in sides]
+                if any(indoors.intersects(s) for s in sides) or \
+                        bool(beside[0]) == bool(beside[1]):
+                    continue
+                w.height = min(PARAPET_HEIGHT, level.height)
+                if not level.repeats:
+                    metres += w.length
+    if metres:
+        drawing.warnings.append(
+            "%.1f m of wall between a balcony or terrace and the open air was built as a parapet "
+            "%.1f m high; the plan does not give its height" % (metres, PARAPET_HEIGHT))
 
 
 def _settle_envelopes(part: ST.Partition, envelope) -> None:

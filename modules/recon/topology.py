@@ -692,6 +692,9 @@ def extract(walls: Sequence[Wall], drawing: Optional[CadDrawing] = None, *,
     outside, unenclosed = _envelope_spaces(envelope, rooms + spaces, solids, labels,
                                            start_index=n)
     rooms.extend(outside)
+    railed = _railed_spaces(drawing, walls, rooms + spaces, solids, labels,
+                            start_index=n + len(outside))
+    rooms.extend(railed)
 
     if envelope is not None:
         footprint, holes, parts = _rings_of(_less_courts(envelope, spaces))
@@ -716,7 +719,7 @@ def extract(walls: Sequence[Wall], drawing: Optional[CadDrawing] = None, *,
             "dropped_large": dropped_large,
             "labels": len(labels),
             "named": sum(1 for r in rooms if r.label),
-            "exterior_spaces": len(outside),
+            "exterior_spaces": len(outside) + len(railed),
             "shafts": sum(1 for sp in spaces if sp.room_type == SP.SHAFT),
             "courtyards": sum(1 for sp in spaces if sp.room_type == SP.COURTYARD),
             "slivers": slivers,
@@ -961,6 +964,68 @@ def _envelope_spaces(envelope, rooms: Sequence[Room], solids,
         room.is_exterior = True
         out.append(room)
     return out, unenclosed
+
+
+#: Largest balcony or terrace taken from its railing, in square metres.
+MAX_RAILED_AREA = 80.0
+#: Two lines this close together are one railing or parapet, in metres.
+RAIL_THICKNESS = 0.35
+
+
+def _railed_spaces(drawing: CadDrawing, walls: Sequence[Wall], rooms: Sequence[Room], solids,
+                   labels: Sequence[Label], *, start_index: int) -> List[Room]:
+    """Balconies and terraces with a railing round them instead of a wall.
+
+    A balcony stands out from the wall, and what goes round it is on a layer of
+    railings or parapets, which is no wall. Its name says that somebody goes out
+    there: the space round the name that the building and those lines close off is
+    an outdoor room. A name with nothing closed round it is left alone.
+    """
+    from shapely.geometry import LineString, Point, Polygon
+    from shapely.ops import polygonize, unary_union
+    if solids is None:
+        return []
+    taken = unary_union([solids] + [Polygon(r.polygon).buffer(0) for r in rooms])
+    names = [t for t in labels if room_type_of(t.text)[0] in EXTERIOR_TYPES
+             and not taken.covers(Point(*t.point))]
+    if not names:
+        return []
+    built = {i for w in walls for i in w.source_ids}
+    far = math.sqrt(MAX_RAILED_AREA)
+    near = unary_union([Point(*t.point).buffer(far) for t in names])
+    lines = []
+    for p in drawing.prims:
+        if p.role not in (C.RAILING, C.UNKNOWN) or p.id in built:
+            continue
+        for a, b in p.segments:
+            length = math.dist(a, b)
+            if length < 1e-6 or not near.intersects(LineString([a, b])):
+                continue
+            # Run on a little, over the crack where it was drawn up to the wall.
+            u = ((b[0] - a[0]) * 0.03 / length, (b[1] - a[1]) * 0.03 / length)
+            lines.append(LineString([(a[0] - u[0], a[1] - u[1]), (b[0] + u[0], b[1] + u[1])]))
+    if not lines:
+        return []
+    faces = [f for f in polygonize(unary_union(lines + [taken.boundary]))
+             if not taken.contains(f.representative_point())]
+    out: List[Room] = []
+    for t in names:
+        face = next((f for f in faces if f.contains(Point(*t.point))), None)
+        if face is None or not MIN_ROOM_AREA <= face.area <= MAX_RAILED_AREA or \
+                face.exterior.intersection(taken.buffer(0.01)).length < 0.5 or \
+                any(Polygon(r.polygon).intersects(face.representative_point()) for r in out):
+            continue
+        # With the railing itself, when it is drawn with both its sides.
+        reach = face.buffer(RAIL_THICKNESS, join_style=2)
+        whole = unary_union([face] + [f for f in faces if f is not face and reach.covers(f)
+                                      and f.area < RAIL_THICKNESS * f.length / 2.0])
+        whole = max(_as_polygons(whole.buffer(1e-3, join_style=2).buffer(-1e-3, join_style=2)),
+                    key=lambda q: q.area)
+        room = _make_room("r%d" % (start_index + len(out) + 1),
+                          Polygon(whole.exterior).simplify(OUTLINE_TOL), t, open_plan=False)
+        room.is_exterior = True
+        out.append(room)
+    return out
 
 
 def _rings_of(geom) -> Tuple[List[XY], List[List[XY]], List[List[XY]]]:

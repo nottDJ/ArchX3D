@@ -429,18 +429,10 @@ class TestLargeApartmentFloors:
         assert {x.label for x in d.rooms} == named
 
 
-#: Sheets the engine does not get right yet, and what goes wrong. Strict, so a
-#: fix has to delete its line.
-KNOWN_GAPS = {
-    "s18_balconies": "a balcony behind a parapet is no room and no exterior space",
-}
-
-
-@pytest.mark.parametrize("name", [
-    pytest.param(n, marks=pytest.mark.xfail(reason=why, strict=True))
-    for n, why in sorted(KNOWN_GAPS.items())])
-def test_known_gaps(name):
-    d = reconstruct(os.path.join(SHAPES, name + ".dxf"), strict=False)
+def test_balconies_behind_a_parapet_and_behind_a_rail():
+    """Neither is on a wall layer; the slab runs out to the outer line of each."""
+    d = reconstruct(os.path.join(SHAPES, "s18_balconies.dxf"), strict=False)
     assert d.validation["ok"]
-    if name == "s18_balconies":
-        assert sum(1 for r in d.rooms if r.is_exterior) == 2
+    outside = [r for r in d.rooms if r.is_exterior]
+    assert [r.label for r in outside] == ["BALCONY", "BALCONY"]
+    assert [r.area for r in outside] == pytest.approx([3.0 * 1.385] * 2, abs=0.02)
