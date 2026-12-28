@@ -120,7 +120,8 @@ class Swing:
         return cls(id=arc.id, hinge=arc.centre,
                    shut=arc.start_point if shut_at_start else arc.end_point,
                    middle=arc.point_at(arc.start_deg + arc.sweep_deg / 2.0),
-                   width=arc.radius, sweep=arc.sweep_deg, role=arc.role)
+                   width=arc.end_radii[0 if shut_at_start else 1],
+                   sweep=arc.sweep_deg, role=arc.role)
 
 
 @dataclass
@@ -682,7 +683,7 @@ def _arc_evidence(drawing: CadDrawing, skip: Optional[set] = None) -> List[Evide
             mid = ((a.centre[0] + tip[0]) / 2.0, (a.centre[1] + tip[1]) / 2.0)
             out.append(Evidence(
                 id="e_%s_%s" % (a.id, which), centre=mid,
-                angle=angle, width=a.radius, band=0.12, kind="door",
+                angle=angle, width=a.end_radii[0 if which == "s" else 1], band=0.12, kind="door",
                 confidence=0.75, source="swing", layer=a.layer,
                 source_ids=[a.id], swing=handed, group="g_%s" % a.id,
                 swings=[Swing.of(a, which == "s")], names=_names_of([a]),
@@ -869,9 +870,9 @@ def _symbol_evidence(drawing: CadDrawing) -> Tuple[List[Evidence], set, set]:
             for hinge, tip in ((s, e), (e, s)):
                 if math.dist(hinge, a.centre) > tol:
                     continue
-                if abs(math.dist(hinge, tip) - a.radius) > max(0.05, 0.1 * a.radius):
-                    continue
                 k = min(range(2), key=lambda j: math.dist(tip, ends[j]))
+                if abs(math.dist(hinge, tip) - a.end_radii[k]) > max(0.05, 0.1 * a.radius):
+                    continue
                 if math.dist(tip, ends[k]) > max(0.06, 0.12 * a.radius):
                     continue
                 fits.add(p.id)
@@ -884,7 +885,11 @@ def _symbol_evidence(drawing: CadDrawing) -> Tuple[List[Evidence], set, set]:
         for closed_end in sorted(best):
             leaf = best[closed_end][1]
             tip = ends[closed_end]
-            if a.radius > LEAF_BAND[1]:
+            # The doorway is as wide as the swing reaches when shut.
+            width = a.end_radii[closed_end]
+            if not (lo <= width <= hi):
+                continue
+            if width > LEAF_BAND[1]:
                 if breaks is None:
                     breaks = _WallBreaks(drawing, skip={p.id for p, _axis in leaves})
                 if not breaks.filled_by(a.centre, tip):
@@ -898,7 +903,7 @@ def _symbol_evidence(drawing: CadDrawing) -> Tuple[List[Evidence], set, set]:
             out.append(Evidence(
                 id="e_sym_%s%s" % (a.id, "se"[closed_end] if both else ""),
                 centre=((a.centre[0] + tip[0]) / 2.0, (a.centre[1] + tip[1]) / 2.0),
-                angle=angle, width=a.radius, band=0.12, kind="door", confidence=0.85,
+                angle=angle, width=width, band=0.12, kind="door", confidence=0.85,
                 source="symbol", layer=a.layer, source_ids=[a.id, leaf.id],
                 swing="left" if closed_end == 0 else "right",
                 group="g_%s" % a.id if both else "",

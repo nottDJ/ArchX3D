@@ -15,14 +15,9 @@ with open(os.path.join(HERE, "expected.json")) as f:
 KNOWN_GAPS = {
     "02_all_layer0": "windows need a named layer",
     "03_meaningless_layers": "windows need a named layer",
-    "04_chinese": "windows need a named layer",
-    "05_spanish": "windows need a named layer",
-    "07_russian": "windows need a named layer",
-    "11_mline": "MLINE walls are not read",
     "21_typical_1to9": "a typical floor is built once, as its own building",
     "22_typical_oddeven": "a typical floor is built once",
     "28_basement_mezz": "splits into two buildings",
-    "29_paperspace_floors": "only one layout tab is read",
 }
 
 
