@@ -658,11 +658,24 @@ def _arc_evidence(drawing: CadDrawing, skip: Optional[set] = None) -> List[Evide
     """
     out: List[Evidence] = []
     lo_w, hi_w = WIDTH_BAND
+    breaks: Optional[_WallBreaks] = None
     for a in drawing.arcs:
         if skip and a.id in skip:
             continue
-        if a.role not in (C.OPENING, C.DOOR, C.WALL):
+        unnamed = a.role == C.UNKNOWN and 75.0 <= a.sweep_deg <= 105.0 \
+            and LEAF_BAND[0] <= a.radius <= WIDE_LEAF_MAX
+        if a.role not in (C.OPENING, C.DOOR, C.WALL) and not unnamed:
             continue
+        if unnamed:
+            # A quarter circle on a layer that says nothing may be a counter or
+            # a path. It is a door where it closes a break in a wall.
+            if breaks is None:
+                breaks = _WallBreaks(drawing, skip={
+                    p.id for p in drawing.prims if p.dxftype == "ARC"})
+            shut = {tip for tip in (a.start_point, a.end_point)
+                    if breaks.filled_by(a.centre, tip, framed=True)}
+            if not shut:
+                continue
         if not (lo_w <= a.radius <= hi_w):
             continue
         sweep = a.sweep_deg
@@ -678,6 +691,8 @@ def _arc_evidence(drawing: CadDrawing, skip: Optional[set] = None) -> List[Evide
         # group and the wall matching later picks whichever actually lies in a
         # wall. Emitting only one would be a coin flip on every door.
         for tip, which, handed in ((s, "s", "left"), (e, "e", "right")):
+            if unnamed and tip not in shut:
+                continue
             angle = math.degrees(math.atan2(tip[1] - a.centre[1],
                                             tip[0] - a.centre[0])) % 180.0
             mid = ((a.centre[0] + tip[0]) / 2.0, (a.centre[1] + tip[1]) / 2.0)
@@ -743,6 +758,10 @@ _NOT_SWING_ROLES = frozenset({
 })
 
 
+#: Lines that mark a doorway begin and end within this of its jambs, in metres.
+JAMB_SLACK = 0.03
+
+
 class _WallBreaks:
     """Whether a stretch between two points is a break in the wall line work."""
 
@@ -760,8 +779,12 @@ class _WallBreaks:
                       for s in p.segments if math.dist(*s) > 1e-6]
         self.tree = STRtree(self.lines) if self.lines else None
 
-    def filled_by(self, a: XY, b: XY) -> bool:
-        """Wall at both ends of ``a``-``b``, and none drawn along it between."""
+    def filled_by(self, a: XY, b: XY, framed: bool = False) -> bool:
+        """Wall at both ends of ``a``-``b``, and none drawn along it between.
+
+        ``framed`` allows lines that begin and end with the doorway itself: a
+        threshold, or the outline of a header, drawn from one jamb to the other.
+        """
         from shapely.geometry import LineString, Point
         if self.tree is None:
             return False
@@ -777,8 +800,15 @@ class _WallBreaks:
         corridor = LineString([
             (a[0] + d[0] * inset, a[1] + d[1] * inset),
             (b[0] - d[0] * inset, b[1] - d[1] * inset)]).buffer(0.1, cap_style=2)
-        return not any(self.lines[int(k)].intersects(corridor)
-                       for k in self.tree.query(corridor))
+        for k in self.tree.query(corridor):
+            line = self.lines[int(k)]
+            if not line.intersects(corridor):
+                continue
+            along = sorted((x - a[0]) * d[0] + (y - a[1]) * d[1] for x, y in line.coords)
+            if not (framed and along[0] >= -JAMB_SLACK and along[1] <= length + JAMB_SLACK
+                    and along[1] - along[0] >= length - 2 * JAMB_SLACK):
+                return False
+        return True
 
     def _stands_beyond(self, line, p: XY, d: XY, away: float) -> bool:
         """The line reaches past ``p`` on the side away from the doorway, or
@@ -1332,6 +1362,7 @@ class _Lines:
         faces: List[float] = []
         caps: List[Tuple[float, float, float]] = []
         side: Optional[Tuple[float, float, float]] = None
+        turns: List[float] = []
         for k in self.near(p, p, deep):
             t0, c0, t1, c1 = self.local(k, p, d)
             if abs(c1 - c0) <= 0.05 * (t1 - t0):
@@ -1345,6 +1376,8 @@ class _Lines:
                         caps.append((t0, lo, hi))
                     elif side is None or t0 < side[0]:
                         side = (t0, lo, hi)
+                elif abs(t0) <= 0.01 and (abs(lo) <= 0.005 or abs(hi) <= 0.005):
+                    turns.append(lo + hi)
         below = [c for c in faces if c < 0]
         above = [c for c in faces if c > 0]
         if caps:
@@ -1352,9 +1385,16 @@ class _Lines:
             t, lo, hi = max(caps, key=lambda c: (round(c[2] - c[1], 2), c[0]))
             on = any(abs(c - lo) <= 0.03 for c in below) and \
                 any(abs(c - hi) <= 0.03 for c in above)
-            return _WallEnd(t, lo, hi, on)
+            # With no wall behind it, it is the end of the window's own frame,
+            # standing against whatever is there.
+            if on or side is None:
+                return _WallEnd(t, lo, hi, on)
         if side is not None:
             return _WallEnd(side[0], side[1], side[2], True, crossing=True)
+        if any(abs(c - t) <= 0.01 for t in turns for c in faces):
+            # The line turns a corner to the wall's face: it *is* the face,
+            # where the wall gets thinner.
+            return None
         if below and above:
             return _WallEnd(0.0, max(below), min(above), True)
         return None
@@ -1505,7 +1545,7 @@ def _plain_beyond(lines: _Lines, p: XY, u: XY, glass: Sequence[float],
         if here is None or not here.goes_on:
             return False
         if here.crossing:
-            return False
+            return True
     return False
 
 
@@ -1540,6 +1580,37 @@ def _swung_across(e: Evidence, arcs: Sequence[Arc]) -> bool:
     return False
 
 
+def _claim_frames(drawing: CadDrawing, evidence: Sequence[Evidence]) -> None:
+    """Give each swinging door the unnamed lines that fill its doorway.
+
+    A threshold, or the outline of the header over it, is drawn from jamb to
+    jamb in the wall's thickness. On a door layer it is evidence of a door. On a
+    layer that says nothing it is one more line along the wall's face, and read
+    as wall it bricks up the doorway it was drawn to mark.
+    """
+    loose = [p for p in drawing.prims if p.role == C.UNKNOWN and p.dxftype != "ARC"
+             and WIDTH_BAND[0] <= p.length]
+    if not loose:
+        return
+    from shapely.geometry import Point
+    from shapely.strtree import STRtree
+    tree = STRtree([Point(sum(x for x, _y in p.points) / len(p.points),
+                          sum(y for _x, y in p.points) / len(p.points)) for p in loose])
+    for e in evidence:
+        if not e.swings:
+            continue
+        d, half = e.direction, e.width / 2.0
+        for k in tree.query(Point(e.centre).buffer(BAND_THICKNESS_BAND[1])):
+            p = loose[int(k)]
+            along = [(x - e.centre[0]) * d[0] + (y - e.centre[1]) * d[1] for x, y in p.points]
+            across = [(y - e.centre[1]) * d[0] - (x - e.centre[0]) * d[1] for x, y in p.points]
+            if abs(min(along) + half) <= JAMB_SLACK and abs(max(along) - half) <= JAMB_SLACK \
+                    and max(across) - min(across) <= BAND_THICKNESS_BAND[1] \
+                    and max(map(abs, across)) <= BAND_THICKNESS_BAND[1] \
+                    and p.id not in e.source_ids:
+                e.source_ids.append(p.id)
+
+
 def collect_evidence(drawing: CadDrawing) -> List[Evidence]:
     """All positive opening evidence in the drawing, merged where it coincides.
 
@@ -1547,8 +1618,9 @@ def collect_evidence(drawing: CadDrawing) -> List[Evidence]:
     builder bridge the gaps that openings cut in the line work.
     """
     symbols, used_arcs, leaves = _symbol_evidence(drawing)
-    ev = (_band_evidence(drawing, skip=leaves) + symbols
-          + _arc_evidence(drawing, skip=used_arcs)
+    swung = symbols + _arc_evidence(drawing, skip=used_arcs)
+    _claim_frames(drawing, swung)
+    ev = (_band_evidence(drawing, skip=leaves) + swung
           + _block_evidence(drawing) + _jamb_evidence(drawing))
     glass = _glazing_evidence(drawing, ev)
     if glass:
@@ -1573,7 +1645,7 @@ def symbol_lines(drawing: CadDrawing, evidence: Sequence[Evidence]) -> set:
     It is known to stand *in* a wall, and left there it pairs with the wall's
     faces into two walls half as thick.
     """
-    ids = {sid for e in evidence if "symbol" in e.source.split("+")
+    ids = {sid for e in evidence if {"symbol", "swing"} & set(e.source.split("+"))
            for sid in e.source_ids}
     glass = {sid for e in evidence if "band:glazing" in e.source.split("+")
              for sid in e.source_ids}
@@ -1827,6 +1899,28 @@ def _host_for(e: Evidence, walls: Sequence[Wall]
     if best is None:
         return None
     return best[1], best[2], best[0]
+
+
+def _wall_open_beside(e: Evidence, walls: Sequence[Wall], faces
+                      ) -> Optional[Tuple[Wall, float, float]]:
+    """The wall just behind a door symbol that is drawn open where the door is."""
+    if e.kind != "door" or "symbol" not in e.source.split("+") or not faces:
+        return None
+    best: Optional[Tuple[float, Wall, float, float]] = None
+    for w in walls:
+        if abs(((e.angle - w.angle_deg + 90) % 180) - 90) > HOST_ANGLE_TOL:
+            continue
+        d, n = w.direction, w.normal
+        vx, vy = e.centre[0] - w.start[0], e.centre[1] - w.start[1]
+        t, across = vx * d[0] + vy * d[1], abs(vx * n[0] + vy * n[1])
+        lo, hi = t - e.width / 2.0, t + e.width / 2.0
+        if lo < -JAMB_SLACK or hi > w.length + JAMB_SLACK or \
+                across > w.thickness / 2.0 + GAP_STANDOFF:
+            continue
+        lo, hi = max(lo, 0.0), min(hi, w.length)
+        if (best is None or across < best[0]) and wall_gap(w, lo, hi, faces) is True:
+            best = (across, w, lo, hi)
+    return best[1:] if best else None
 
 
 #: Two marks for one doorway stand further apart than this across the wall
@@ -2580,8 +2674,8 @@ def from_gaps(walls: Sequence[Wall], faces, existing: Sequence[Opening],
 GAP_STANDOFF = 0.25
 
 
-def explain_gaps(openings: Sequence[Opening], evidence: Sequence[Evidence],
-                 walls: Sequence[Wall], drawing: CadDrawing) -> int:
+def explain_gaps(openings: List[Opening], evidence: Sequence[Evidence],
+                 walls: Sequence[Wall], drawing: CadDrawing, faces=None) -> int:
     """Name the unexplained holes that have a door drawn against them.
 
     A door is matched to a wall by lying in it. Drawn a little to one side,
@@ -2594,11 +2688,13 @@ def explain_gaps(openings: Sequence[Opening], evidence: Sequence[Evidence],
 
     Frame marks facing each other are read here even where they do not meet
     the wall, which a pair in open floor must: the hole vouches for them.
-    Returns how many openings were named.
+    Given the wall stage's ``faces``, doors standing before a stretch of wall
+    that is drawn open open it (:func:`_open_behind`). Returns how many
+    openings were named or added.
     """
     holes = [o for o in openings if o.classification == "unknown_opening"
              and o.evidence in ("gap", "wall-gap")]
-    if not holes:
+    if not holes and not faces:
         return 0
     used = {i for o in openings for i in o.source_ids}
     loose = [e for e in evidence if e.kind == "door" and not used & set(e.source_ids)
@@ -2656,7 +2752,45 @@ def explain_gaps(openings: Sequence[Opening], evidence: Sequence[Evidence],
         loose = [x for x in loose if not used & set(x.source_ids)]
         marks = [m for m in marks if m[0].id not in used]
         named += 1
-    return named
+    return named + _open_behind(openings, evidence, walls, faces, panels)
+
+
+def _open_behind(openings: List[Opening], evidence: Sequence[Evidence],
+                 walls: Sequence[Wall], faces, panels) -> int:
+    """Open a wall behind the doors that are drawn clear of it.
+
+    A door hung on the face of a deep reveal is drawn in no wall at all. When
+    two stand side by side the hole is too wide to be found as one doorway
+    either, and the wall was built solid across the way through. They belong to
+    the wall that the drawing leaves open behind them. Never more than probable:
+    that the two go together is read from their positions alone.
+    """
+    used = {i for o in openings for i in o.source_ids}
+    n = len(openings)
+    for e in evidence:
+        if used & set(e.source_ids):
+            continue
+        beside = _wall_open_beside(e, walls, faces)
+        if beside is None:
+            continue
+        wall, lo, hi = beside
+        if any(o.wall_id == wall.id and lo < o.offset + o.width / 2.0 - 0.05
+               and hi > o.offset - o.width / 2.0 + 0.05 for o in openings):
+            continue
+        height, sill = _heights("door")
+        op = Opening(
+            id="o%d" % (len(openings) + 1), kind="door", wall_id=wall.id,
+            position=wall.point_at((lo + hi) / 2.0), offset=round((lo + hi) / 2.0, 4),
+            width=round(hi - lo, 4), height=height, sill_height=sill,
+            thickness=wall.thickness, source_ids=list(e.source_ids),
+            evidence=e.source, confidence=0.6,
+            classification="probable_door", gap_confirmed=True,
+        )
+        openings.append(op)
+        wall.opening_ids.append(op.id)
+        settle_operation(op, wall, e.swings, e.names, panels)
+        used |= set(e.source_ids)
+    return len(openings) - n
 
 
 def _marks_filling(marks, w: Wall, lo: float, hi: float, reach: float, local):
