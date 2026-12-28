@@ -12,7 +12,6 @@
 
 import { Button, Select } from "@/components/ui";
 import type { Floor, FloorView } from "@/lib/viewer/floors";
-import { pluralise } from "@/lib/format";
 
 export interface FloorSelectProps {
   readonly floors: readonly Floor[];
@@ -34,7 +33,6 @@ export function FloorSelect({ floors, value, onChange }: FloorSelectProps) {
           {[...floors].reverse().map((floor) => (
             <option key={floor.index} value={floor.index}>
               {floor.label}
-              {floor.rooms.length > 0 ? ` · ${pluralise(floor.rooms.length, "room")}` : ""}
             </option>
           ))}
         </Select>

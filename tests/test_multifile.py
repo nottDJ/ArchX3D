@@ -517,6 +517,17 @@ def test_a_typical_plan_in_its_own_file_stands_for_its_floors(plan):
 
 
 @needs_repeats
+def test_two_floors_in_a_name_are_one_plan_only_if_the_file_holds_one(plan):
+    one = MF.settle(entries([plan("first and second floor.dxf")]))[0]
+    assert one.keys == [1, 2] and one.source == "file name"
+
+    def beside(_doc, msp, k):
+        draw(msp, k=k, dx=20)
+    two = MF.settle(entries([plan("first and second floor.dxf", more=beside)]))[0]
+    assert two.keys == [] and "does not say which floors" in two.notes[0]
+
+
+@needs_repeats
 def test_a_range_in_a_file_name_or_chosen_by_hand(plan):
     assert MF.floors_from_filename("typical floor 1-9.dxf") == list(range(1, 10))
     paths = [plan("GF.dxf"), plan("t.dxf", titled="TYPICAL FLOOR PLAN")]

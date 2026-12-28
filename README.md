@@ -134,7 +134,18 @@ Run the full pipeline directly on a DXF file from the terminal:
 python main.py path/to/your_file.dxf
 ```
 
+A building issued as one drawing per floor is given as several files:
+```bash
+python main.py ground.dxf first.dxf second.dxf
+```
+Each is read in its own unit and placed by the storey its title names, else its
+file name (`GF.dxf`, `02_first_floor.dxf`), else the order given, bottom floor
+first. Elevations and duplicate files are left out with a message; a set with a
+floor in doubt is refused, naming the file. See `modules/recon/multifile.py`.
+
 **Options:**
+- `--floors-in-order`: The files are listed bottom floor first, whatever their
+  titles and names say.
 - `--use-ai`: Agree to send the photographs named with `--images` to Google
   Gemini, which reads furniture, materials and lighting from them. The plan's
   overall dimensions and floor area, ceiling height, room count and wall count
@@ -203,7 +214,9 @@ another name or to another origin, set `ARCHX3D_ALLOWED_HOSTS` and
 - `GET /api/capabilities` — Which inputs this machine accepts (`.dwg` only with a converter) and whether Blender was found.
 
 *Wizard (upload → analyse → review and edit → generate)*
-- `POST /api/projects` — Create a project from a DXF.
+- `POST /api/projects` — Create a project from a DXF (`file`), or from several, one per floor (`files`). With several, `drawings` in the answer says which floor each file is, how that is known and what is in doubt.
+- `POST /api/projects/{id}/drawings` — Add drawings (`files`) to a project.
+- `PUT  /api/projects/{id}/drawings` — Which drawings to keep and which floors each is for: `{"drawings": [{"filename": "a.dxf", "floors": [0], "include": null}]}`. `0` is the ground floor, `-1` the basement, `99` the roof; `null` leaves it to the drawing.
 - `GET  /api/projects` — Every project on disk, with any job it is running.
 - `GET  /api/projects/{id}` — One project: manifest, folder, generated files, running job.
 - `PATCH /api/projects/{id}` — Rename (`{"name": "..."}`); stored with the project.

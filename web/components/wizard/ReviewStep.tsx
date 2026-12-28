@@ -166,16 +166,21 @@ export function ReviewStep({
     [selection, resolved],
   );
 
+  // A piece on a plan built nine times is nine pieces.
+  const timesBuilt = useMemo(
+    () => new Map(floors.flatMap((g) => g.rooms.map((id) => [id, g.levels.length] as const))),
+    [floors],
+  );
   const buildCount = useMemo(() => {
     let count = 0;
     for (const entry of resolved.values()) {
       if (entry.removed) continue;
       if (entry.object.will_build || doc.kept.includes(entry.object.id) || entry.edited) {
-        count += 1;
+        count += timesBuilt.get(entry.object.room_id) ?? 1;
       }
     }
     return count;
-  }, [resolved, doc.kept]);
+  }, [resolved, doc.kept, timesBuilt]);
 
   // -------------------------------------------------------------------------
   // Commands

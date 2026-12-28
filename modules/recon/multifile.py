@@ -159,8 +159,14 @@ def floors_from_filename(filename: str) -> List[float]:
         words = re.sub(r"^\d+[ -]+(?=[A-Za-z])", "", words)
         for text in (words + " PLAN", words + " FLOOR PLAN"):
             stated = ST.read(text)
-            if stated is not None and stated.storeys and not stated.several_plans:
-                return [float(k) for k in stated.storeys]
+            if stated is None or not stated.storeys or stated.several_plans:
+                continue
+            keys = [float(k) for k in stated.storeys]
+            try:
+                floors_title(keys)
+            except ValueError:
+                return []       # "ground and first": two plans, not one for both
+            return keys
     tag = level_from_filename(filename)
     return [] if tag is None or tag.kind == "typical" else [tag.key]
 
@@ -446,7 +452,7 @@ def settle(entries: Sequence[Entry]) -> List[Entry]:
                 e.notes.append("The file name says %s but the drawing is titled %r. "
                                "The title was used." % (_these(name), row["title"] or
                                                         row["name"]))
-        elif name:
+        elif len(name) == 1 or name and len(e.found.storeys) == 1:
             e.keys, e.source = name, NAME
 
     _copied_titles(used)

@@ -386,6 +386,12 @@ are included — an unknown mesh in a building is far more likely to be part of 
 than not, and a false collider is a smaller failure than falling out of the
 world.
 
+Storeys that repeat a plan share their meshes in the file, and share one tree
+here: `buildCollider` compares floors by their geometry objects and placements,
+builds a tree for each distinct one and asks it at every height it stands at. A
+floor with one more wall gets a tree of its own. `tests/tower.test.cjs` holds
+the answers equal to those of a single merged tree.
+
 **Collision is keyed on the model, not the view mode.** Hiding the roof must not
 let you walk out through the ceiling, and a user in Furniture view still expects
 walls to be solid.
@@ -593,6 +599,20 @@ of mode changes can never strand a mesh hidden.
 
 ## 9. Rooms and the minimap
 
+### Floors
+
+`lib/viewer/floors.ts` puts every mesh on a storey: by `archx3d_elevation`, else
+by the elevation of its room, else by its height; never by its mesh, which
+several storeys may share. The room list then chooses one floor, to be drawn
+alone, or with everything under it, with the ceiling over it taken off. Floors
+are hidden by layer, because the view modes and the roof toggle own `visible`.
+On foot the whole building is drawn. Labels are the rooms' optional
+`level_name`; without it, "Level 1" upwards.
+
+Elevations are measured from the ground floor. With a basement the model starts
+below that, so heights go through `datumOf`, and the ground outside has a pit
+where the basement is.
+
 Both are driven by the scene manifest, and both disappear entirely without it —
 not an empty list or a "no rooms found" message. An empty panel invites the user
 to work out what they did wrong; an absent one simply is not part of the
@@ -733,6 +753,15 @@ the largest theoretical win — 1,075 draw calls would become ~26. The roof
 toggle, view modes and room navigation all work by hiding individual objects,
 which a merged mesh cannot do. Losing the product's defining features to gain
 frame rate is the wrong trade; cutting per-frame *passes* is the right one.
+
+### Repeated floors
+
+`repeats.ts` draws meshes with the same geometry and material as instances of
+one while the whole building is shown, so draw calls follow the plans that were
+drawn and not the floors that were built: the 40-storey fixture has over 160
+meshes and 6 draws besides its doors. The quality plan judges draws, not meshes.
+Glass is left out, since panes are sorted one by one, and so is everything while
+one floor or room is picked out.
 
 ### Doors and windows
 
