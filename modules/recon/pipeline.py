@@ -153,7 +153,8 @@ def reconstruct(path: str, *,
         t = time.perf_counter()
         runs, odd = SR.find(cad)
         plan = LV.infer(part.structures, cad.labels, wall_height=wall_height,
-                        storeys=storeys, rises=SR.rises(runs, part.structures))
+                        storeys=storeys, rises=SR.rises(runs, part.structures),
+                        stairs=SR.wells(runs, part.structures))
         timings["levels"] = round(time.perf_counter() - t, 3)
 
         drawing = _assemble(path, cad, part, plan, wall_height=wall_height)

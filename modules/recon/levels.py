@@ -777,7 +777,50 @@ def congruence(a: Structure, b: Structure) -> Tuple[float, XY]:
     return float(iou), shift
 
 
-def register(base: Structure, other: Structure) -> Tuple[XY, float, float]:
+#: What stands in one place on every storey: a lift shaft, a stairwell. Each is
+#: ``(x0, y0, x1, y1, sure)``, ``sure`` when the drawing says that is what it is
+#: and not merely a small room.
+Core = Tuple[float, float, float, float, bool]
+
+_CORE = re.compile(r"\b(LIFT|ELEVATOR|ELEV|STAIR|STAIRS|STAIRCASE|STAIRWELL|SHAFT|DUCT|"
+                   r"FIRE ESCAPE|TREPPE|TREPPENHAUS|AUFZUG|ESCALERA|ASCENSOR|ESCALIER|"
+                   r"ASCENSEUR|SCALA|ASCENSORE|ESCADA|ELEVADOR|TRAPPENHUIS)\b")
+#: A lift shaft or stairwell is this big, in square metres.
+CORE_AREA = (1.0, 30.0)
+#: Two storeys' cores are one core when they lie this near each other, metres.
+CORE_AGREEMENT = 0.05
+#: Plates this much alike in area are the same kind of storey, and their
+#: outside walls can be trusted to line up.
+SAME_PLATE = 0.6
+
+
+def _cores(s: Structure, stairs: Sequence[Tuple[float, float, float, float]] = ()) -> List[Core]:
+    out: List[Core] = [(*b, True) for b in stairs]
+    for r in s.rooms:
+        if not CORE_AREA[0] <= r.area <= CORE_AREA[1]:
+            continue
+        xs, ys = [p[0] for p in r.polygon], [p[1] for p in r.polygon]
+        sure = r.room_type in ("staircase", "shaft") or \
+            bool(_CORE.search(_norm(r.label or "")))
+        if sure or r.area <= 0.5 * CORE_AREA[1]:
+            out.append((min(xs), min(ys), max(xs), max(ys), sure))
+    return out
+
+
+def _over_cores(a: Sequence[Core], b: Sequence[Core], shift: XY) -> int:
+    """How many of ``b``'s cores stand on ``a``'s: two for a sure one, else one."""
+    found = 0
+    for x0, y0, x1, y1, sure in b:
+        for u0, v0, u1, v1, known in a:
+            if max(abs(x0 + shift[0] - u0), abs(x1 + shift[0] - u1),
+                   abs(y0 + shift[1] - v0), abs(y1 + shift[1] - v1)) <= CORE_AGREEMENT:
+                found += 2 if sure and known else 1
+                break
+    return found
+
+
+def register(base: Structure, other: Structure, cores: Sequence[Sequence[Core]] = ((), ())
+             ) -> Tuple[XY, float, float]:
     """The translation that puts ``other`` over ``base``, its score, and how
     many metres of wall face agree on it to the millimetre (0: none do).
 
@@ -787,6 +830,11 @@ def register(base: Structure, other: Structure) -> Tuple[XY, float, float]:
     rather than onto one unit's repeat. The integer-cell answer is then
     refined against the wall faces themselves, so the stacking error is a
     fraction of a millimetre rather than a raster cell.
+
+    A tower and the podium under it share only the core. The most wall then
+    coincides with the tower pushed into a corner of the podium, so where the
+    plates differ, or agree poorly, ``cores`` have the say: the lift shafts and
+    stairwells of the two storeys, which stand over one another in any building.
     """
     import numpy as np
     from .topology import wall_solids
@@ -805,12 +853,47 @@ def register(base: Structure, other: Structure) -> Tuple[XY, float, float]:
     corr = (walls_corr / max(min(WA.sum(), WB.sum()), 1.0) +
             _correlate(FA, FB) / max(min(FA.sum(), FB.sum()), 1.0))
     dx, dy, _ = _peak_shift(corr, WA.shape, WB.shape)
-    shift = (oa[0] - ob[0] + dx * res, oa[1] - ob[1] + dy * res)
+    zero = (oa[0] - ob[0], oa[1] - ob[1])
     H, W = corr.shape
-    wall_overlap = walls_corr[dy % H, dx % W]
-    score = float(wall_overlap / max(min(WA.sum(), WB.sum()), 1.0))
-    shift, agreed = _refine(base.walls, other.walls, shift, tol=max(res * 2.0, 0.2))
-    return shift, score, agreed
+    least = max(min(WA.sum(), WB.sum()), 1.0)
+
+    def overlap(dx: int, dy: int) -> float:
+        return float(walls_corr[dy % H, dx % W] / least)
+
+    def settle(dx: int, dy: int) -> Tuple[XY, float, float]:
+        shift = (zero[0] + dx * res, zero[1] + dy * res)
+        shift, agreed = _refine(base.walls, other.walls, shift, tol=max(res * 2.0, 0.2))
+        return shift, overlap(dx, dy), agreed
+
+    found = settle(dx, dy)
+    ca, cb = cores
+    alike = _alike(base, other)
+    if ca and cb and (found[1] < 0.8 or not alike):
+        votes = _over_cores(ca, cb, found[0])
+        tried: Dict[Tuple[int, int], int] = {}
+        for x0, y0, x1, y1, sure in cb:
+            for u0, v0, u1, v1, known in ca:
+                if abs((x1 - x0) - (u1 - u0)) > CORE_AGREEMENT or \
+                        abs((y1 - y0) - (v1 - v0)) > CORE_AGREEMENT:
+                    continue
+                at = (u0 - x0, v0 - y0)
+                cell = (int(round((at[0] - zero[0]) / res)), int(round((at[1] - zero[1]) / res)))
+                if cell not in tried:
+                    tried[cell] = _over_cores(ca, cb, at)
+        for cell, n in sorted(tried.items(), key=lambda kv: (-kv[1], kv[0]))[:6]:
+            # One small room over another is chance; a named core, or two, is not.
+            if n <= votes or n < 2 or overlap(*cell) < 0.4 * found[1]:
+                continue
+            got = settle(*cell)
+            n = _over_cores(ca, cb, got[0])
+            if n > votes:
+                found, votes = got, n
+    return found
+
+
+def _alike(a: Structure, b: Structure) -> bool:
+    small, big = sorted((a.region.area, b.region.area))
+    return big > 0 and small / big >= SAME_PLATE
 
 
 #: Faces that carry on from one storey to the next agree on the shift between
@@ -1688,12 +1771,14 @@ def _share_headings(titles: Sequence[Title], plans: Sequence[Structure],
 
 def infer(structures: Sequence[Structure], labels: Sequence, *,
           wall_height: float, storeys=None,
-          rises: Optional[Dict[str, Tuple[float, str]]] = None) -> LevelPlan:
+          rises: Optional[Dict[str, Tuple[float, str]]] = None,
+          stairs: Optional[Dict[str, List[tuple]]] = None) -> LevelPlan:
     """Group structures into buildings and storeys, or say it cannot.
 
     ``storeys`` is a person's own answer (see ``_chosen``) and outranks
     everything the drawing says. ``rises`` is the storey height each structure's
-    stairs give (see :func:`modules.recon.stairs.rises`).
+    stairs give (see :func:`modules.recon.stairs.rises`), and ``stairs`` where
+    on each plan they are drawn.
     """
     from .ir import LEVELS_AMBIGUOUS, LEVELS_RESOLVED, LEVELS_SINGLE
 
@@ -1902,7 +1987,7 @@ def infer(structures: Sequence[Structure], labels: Sequence, *,
 
     # -- storeys: order, elevation, registration ------------------------------
     for b in buildings:
-        _place_levels(b, wall_height, review, labels, rises or {})
+        _place_levels(b, wall_height, review, labels, rises or {}, stairs or {})
         b.evidence.insert(0, "wall network %s" % ", ".join(
             l.structure.id for l in b.levels if l.repeats is None))
         if b.designation:
@@ -2057,7 +2142,8 @@ def _climbed(n: int, ground: int, written: Dict[int, Tuple[float, str]],
 
 def _place_levels(b: BuildingSpec, wall_height: float,
                   review: List[Dict[str, object]], labels: Sequence = (),
-                  rises: Dict[str, Tuple[float, str]] = {}) -> None:
+                  rises: Dict[str, Tuple[float, str]] = {},
+                  stairs: Dict[str, List[tuple]] = {}) -> None:
     """Order a building's storeys, give each an elevation and a placement."""
     levels = b.levels
     for spec in levels:
@@ -2138,6 +2224,8 @@ def _place_levels(b: BuildingSpec, wall_height: float,
                 "elevation %.3f m estimated from the %.3f m storey height; "
                 "the drawing does not state this storey's level"
                 % (spec.elevation, wall_height))
+    cores = {l.structure.id: _cores(l.structure, stairs.get(l.structure.id, ()))
+             for l in levels if l.repeats is None}
     for spec in levels:
         if spec is base:
             spec.placement = (0.0, 0.0)
@@ -2145,7 +2233,7 @@ def _place_levels(b: BuildingSpec, wall_height: float,
             continue
         if spec.repeats is not None:
             continue                    # placed with the plan it copies, below
-        shift, score, agreed, over = _register_in(spec, levels, base)
+        shift, score, agreed, over, cored = _register_in(spec, levels, base, cores)
         spec.placement = (round(shift[0], 4), round(shift[1], 4))
         spec.confidence = round(max(0.0, min(1.0, score)), 3)
         spec.evidence.append("registered over %s by wall correlation "
@@ -2158,7 +2246,10 @@ def _place_levels(b: BuildingSpec, wall_height: float,
             spec.evidence.append(
                 "placed to the nearest few centimetres: too little wall "
                 "carries on from %s to place it exactly" % over.name)
-        if score < MIN_REGISTRATION:
+        if cored:
+            spec.evidence.append("its stairs or shafts stand over those of %s" % over.name)
+        if not cored and (score < MIN_REGISTRATION or score < FIRM_REGISTRATION
+                          and not _alike(spec.structure, over.structure)):
             review.append({
                 "code": "LOW_LEVEL_REGISTRATION",
                 "message": "%s could not be reliably placed over %s (score %.2f); "
@@ -2182,32 +2273,41 @@ def _one_plan_between(levels: Sequence[LevelSpec], n: int,
 FIRM_REGISTRATION = 0.5
 
 
-def _register_in(spec: LevelSpec, levels: Sequence[LevelSpec], base: LevelSpec
-                 ) -> Tuple[XY, float, float, LevelSpec]:
-    """Place a storey over the building: ``(shift, score, metres agreed, over)``.
+def _register_in(spec: LevelSpec, levels: Sequence[LevelSpec], base: LevelSpec,
+                 cores: Dict[str, List[Core]]
+                 ) -> Tuple[XY, float, float, LevelSpec, bool]:
+    """Place a storey: ``(shift, score, metres agreed, over, by its cores)``.
 
     The ground storey is the reference. A tower on a podium shares little
     with it, though, and everything with the tower floor below, and so do a
     penthouse and a roof; those are placed by the storey they agree with most,
     which has already been placed itself.
     """
-    shift, score, agreed = register(base.structure, spec.structure)
-    best = (shift, score, agreed, base)
-    if score >= FIRM_REGISTRATION and agreed > 0.0:
+    mine = cores[spec.structure.id]
+
+    def over(origin: LevelSpec):
+        theirs = cores[origin.structure.id]
+        shift, score, agreed = register(origin.structure, spec.structure, (theirs, mine))
+        cored = _over_cores(theirs, mine, shift) >= 2
+        firm = score >= FIRM_REGISTRATION and agreed > 0.0 and \
+            _alike(origin.structure, spec.structure)
+        return ((shift[0] + origin.placement[0], shift[1] + origin.placement[1]),
+                score, agreed, origin, cored), (firm, agreed > 0.0, score)
+
+    best, merit = over(base)
+    if merit[0]:
         return best
     n = next(i for i, l in enumerate(levels) if l is spec)
-    seen = {id(base.structure), id(spec.structure)}
-    # Nearest below first. Those below the ground storey are placed first
-    # themselves, from the lowest, and look only to the reference.
-    for other in reversed(levels[:n]):
-        if id(other.structure) in seen or levels.index(other) < levels.index(base):
+    at = next(i for i, l in enumerate(levels) if l is base)
+    seen = {base.structure.id, spec.structure.id}
+    # Nearest below first. A storey under the ground looks only to the ground.
+    for other in reversed(levels[at + 1:n] if n > at else ()):
+        if other.structure.id in seen:
             continue
-        seen.add(id(other.structure))
-        origin = other.repeats or other
-        got, how_well, metres = register(origin.structure, spec.structure)
-        if (metres > 0.0, how_well) > (best[2] > 0.0, best[1] + 0.1):
-            best = ((got[0] + origin.placement[0], got[1] + origin.placement[1]),
-                    how_well, metres, origin)
-        if len(seen) > 4:
+        seen.add(other.structure.id)
+        got, worth = over(other.repeats or other)
+        if (worth[0], worth[1], worth[2]) > (merit[0], merit[1], merit[2] + 0.1):
+            best, merit = got, worth
+        if merit[0] or len(seen) > 5:
             break
     return best

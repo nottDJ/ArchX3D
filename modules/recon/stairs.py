@@ -247,6 +247,20 @@ def rises(runs: Sequence[Run], structures: Sequence) -> Dict[str, Tuple[float, s
     return out
 
 
+def wells(runs: Sequence[Run], structures: Sequence
+          ) -> Dict[str, List[Tuple[float, float, float, float]]]:
+    """Where each structure's stairs are drawn, as boxes on the sheet."""
+    out: Dict[str, List[Tuple[float, float, float, float]]] = defaultdict(list)
+    for run in runs:
+        s = _home(run, structures)
+        if s is not None:
+            u0, u1, v0, v1 = run.box
+            pts = run.rect(u0, u1, v0, v1)
+            out[s.id].append((min(p[0] for p in pts), min(p[1] for p in pts),
+                              max(p[0] for p in pts), max(p[1] for p in pts)))
+    return dict(out)
+
+
 def _home(run: Run, structures: Sequence):
     u0, u1, v0, v1 = run.box
     x, y = run.place((u0 + u1) / 2, (v0 + v1) / 2)
