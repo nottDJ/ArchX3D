@@ -221,6 +221,10 @@ def _is_room_name(text: str) -> bool:
     return True
 
 
+#: A name that says it is a room is one at any size, whatever the room is for.
+_SAYS_ROOM = re.compile(r"\b(ROOM|RM)\b", re.I)
+
+
 def _name_height_band(cands: Sequence[Label]) -> Tuple[float, float]:
     """The text height room names are drawn at on this sheet.
 
@@ -246,7 +250,8 @@ def gather_room_labels(drawing: CadDrawing) -> List[Label]:
         return []
     lo, hi = _name_height_band(cands)
     cands = [t for t in cands
-             if lo <= t.height <= hi or room_type_of(t.text)[0] != "unknown"]
+             if lo <= t.height <= hi or room_type_of(t.text)[0] != "unknown"
+             or _SAYS_ROOM.search(clean_label(t.text))]
     if not cands:
         return []
     cands.sort(key=lambda t: (-t.point[1], t.point[0]))

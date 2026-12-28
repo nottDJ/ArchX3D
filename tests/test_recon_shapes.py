@@ -401,3 +401,48 @@ class TestVeryLargeSpaces:
         d = reconstruct(os.path.join(SHAPES, "s29_compound_wall.dxf"), strict=False)
         assert sorted(r.label for r in d.rooms) == ["BEDROOM", "LIVING"]
         assert all(r.area < 52.0 for r in d.rooms)
+
+
+class TestLargeApartmentFloors:
+    @pytest.mark.parametrize("flats,walls,rooms,doors,shut", [
+        (24, 232, 247, 250, 6), (60, 574, 616, 625, 15)])
+    def test_a_double_loaded_corridor_floor_is_exact(self, tmp_path, flats, walls, rooms,
+                                                     doors, shut):
+        """Ten rooms a flat, cores of a stair, two lifts and a duct between them."""
+        path = M.apartment_floor(flats).save(str(tmp_path))
+        with open(path[:-4] + ".truth.json", encoding="utf-8") as fh:
+            truth = json.load(fh)
+        assert len(truth["rooms"]) == rooms and len(truth["not_rooms"]) == shut
+        d = reconstruct(path)
+        m = evaluate(d, truth)
+        assert d.validation["status"] == "VALID", d.validation["warnings"]
+        assert (len(d.buildings), sum(1 for _ in d.levels()), len(d.walls)) == (1, 1, walls)
+        r = m["regions"]
+        assert (r["matched"], r["reported"], r["supported"]) == (rooms,) * 3
+        assert r["p95_area_error"] < 2e-4 and m["footprint"]["iou"] > 0.9999
+        assert len(spaces(d)) == shut and next(d.levels()).footprint_holes == []
+        door, window = m["openings"]["door"], m["openings"]["window"]
+        assert door["false_positive"] == window["false_positive"] == window["missed"] == 0
+        # Lift doors carry no symbol, so each is a hole and not called a door.
+        assert door["missed"] == m["openings"]["door_outcomes"]["unknown_opening"] == shut * 2 // 3
+        named = {x["label"] for x in truth["rooms"]}
+        assert {x.label for x in d.rooms} == named
+
+
+#: Sheets the engine does not get right yet, and what goes wrong. Strict, so a
+#: fix has to delete its line.
+KNOWN_GAPS = {
+    "s18_balconies": "a balcony behind a parapet is no room and no exterior space",
+    "s20_sheet_one_layer": "an elevation and a section drawn on the wall layer: refused",
+    "s29_compound_wall": "a compound wall drawn as a building's walls: refused",
+}
+
+
+@pytest.mark.parametrize("name", [
+    pytest.param(n, marks=pytest.mark.xfail(reason=why, strict=True))
+    for n, why in sorted(KNOWN_GAPS.items())])
+def test_known_gaps(name):
+    d = reconstruct(os.path.join(SHAPES, name + ".dxf"), strict=False)
+    assert d.validation["ok"]
+    if name == "s18_balconies":
+        assert sum(1 for r in d.rooms if r.is_exterior) == 2

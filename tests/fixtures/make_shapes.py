@@ -75,6 +75,7 @@ class Shape:
         self.extra_truth: Dict[str, object] = {}
         #: The truth settled before something that is no part of it was drawn.
         self.fixed_truth: Optional[dict] = None
+        self._mass = None
 
     # -- building ----------------------------------------------------------
 
@@ -158,8 +159,15 @@ class Shape:
 
     @property
     def mass(self):
-        return unary_union(self.solids).buffer(1e-5, join_style=2).buffer(-1e-5, join_style=2) \
-            .difference(unary_union(self.holes)) if self.holes else unary_union(self.solids)
+        """The walls as they are cut, openings out of them."""
+        key = (len(self.solids), len(self.holes))
+        if self._mass is None or self._mass[0] != key:
+            whole = unary_union(self.solids)
+            if self.holes:
+                whole = whole.buffer(1e-5, join_style=2).buffer(-1e-5, join_style=2) \
+                    .difference(unary_union(self.holes))
+            self._mass = (key, whole)
+        return self._mass[1]
 
     def _circle_of(self, a: XY, b: XY) -> Optional[int]:
         for i, (c, r) in enumerate(self.circles):
@@ -231,7 +239,8 @@ class Shape:
             return self.fixed_truth
         ox, oy = self.at
         mass = self.mass
-        shut = unary_union([mass] + self.glass + [h.intersection(unary_union(self.solids).buffer(1e-4))
+        whole = unary_union(self.solids).buffer(1e-4)
+        shut = unary_union([mass] + self.glass + [h.intersection(whole)
                                      for h in self.holes if h not in self.unfilled]).buffer(1e-4, join_style=2)
         regions = [unary_union([Polygon(p.exterior) for p in polygons(shut)]).difference(shut)]
         for g in self.glass:
@@ -890,9 +899,9 @@ def one_layer_sheet() -> Shape:
 def apartment_floor(flats: int = 24, name: Optional[str] = None, per_core: int = 12) -> Shape:
     """A double-loaded corridor floor: ``flats`` flats, half on either side.
 
-    Each flat is 9.0 x 8.0 m: hall, living, kitchen, bath and two bedrooms. A
-    core of a stair, two lifts and a duct stands in the corridor's south side
-    after every ``per_core`` flats. Six rooms a flat, one corridor.
+    Each flat is 9.0 x 8.0 m and has ten rooms: hall, WC, bath, kitchen, utility,
+    living, two bedrooms and their closets. After every ``per_core`` flats stands
+    a core of a stair, two lifts, a duct and a meter room, opposite a store.
     """
     s = Shape(name or "apartment_floor_%d" % flats)
     te, tp, ti = 0.23, 0.2, 0.115
@@ -921,21 +930,35 @@ def apartment_floor(flats: int = 24, name: Optional[str] = None, per_core: int =
         def q(u: float, v: float) -> XY:       # v runs from the corridor outwards
             return (bx + u, y2 + v if up else y1 - v)
         sg = 1 if up else -1
-        s.wall(q(0, 3.0), q(fw, 3.0), ti)
-        s.wall(q(2.5, 0), q(2.5, 3.0), ti), s.wall(q(5.0, 0), q(5.0, 3.0), ti)
-        s.wall(q(3.0, 3.0), q(3.0, fd), ti), s.wall(q(6.0, 3.0), q(6.0, fd), ti)
+        h = 3.0 + 0.2 * (n % 3)                # no two neighbours line up
+        s.wall(q(0, h), q(fw, h), ti)
+        for u in (2.5, 5.0):
+            s.wall(q(u, 0), q(u, h), ti)
+        for u in (3.0, 6.0):
+            s.wall(q(u, h), q(u, fd), ti)
+        s.wall(q(2.5, 1.6), q(5.0, 1.6), ti)                    # bath over WC
+        s.wall(q(7.4, 0), q(7.4, h), ti)                       # utility off the kitchen
+        s.wall(q(0, h + 0.8), q(3.0, h + 0.8), ti)             # closets
+        s.wall(q(3.0, h + 0.8), q(6.0, h + 0.8), ti)
         s.door(q(1.2, 0), 0, 1.0, tp, side=sg)
-        s.door(q(1.5, 3.0), 0, 0.9, ti, side=sg)                 # hall to bedroom 1
-        s.door(q(2.5, 1.5), 90, 0.8, ti, side=-1)               # hall to bath
-        s.door(q(5.0, 1.5), 90, 0.8, ti, side=-1)               # bath to kitchen
-        s.door(q(7.0, 3.0), 0, 0.9, ti, side=sg)                 # kitchen to living
-        s.door(q(6.0, 4.0), 90, 0.9, ti, side=1)                # living to bedroom 2
+        s.door(q(2.5, 0.8), 90, 0.75, ti, side=-1)              # hall to WC
+        s.door(q(2.5, 2.3), 90, 0.75, ti, side=-1)              # hall to bath
+        s.door(q(0.8, h), 0, 0.9, ti, side=sg)                  # hall to closet 1
+        s.door(q(2.0, h + 0.8), 0, 0.9, ti, side=sg)            # closet 1 to bedroom 1
+        s.door(q(5.0, 0.8), 90, 0.8, ti, side=-1)               # WC to kitchen
+        s.door(q(7.4, 0.8), 90, 0.8, ti, side=-1)               # kitchen to utility
+        s.door(q(6.6, h), 0, 0.9, ti, side=sg)                  # kitchen to living
+        s.door(q(6.0, h + 2.4), 90, 0.9, ti, side=1)            # living to bedroom 2
+        s.door(q(4.5, h + 0.8), 0, 0.9, ti, side=sg)            # bedroom 2 to closet 2
         for u in (1.5, 4.5, 7.5):
             s.window(q(u, fd), 0, 1.5, te)
-        for label, u, v in (("HALL", 1.25, 1.2), ("BATH", 3.75, 1.2), ("KITCHEN", 7.0, 1.4),
-                            ("BEDROOM 1", 1.5, 5.8), ("BEDROOM 2", 4.5, 5.8), ("LIVING", 7.5, 5.8)):
+        for label, u, v in (("HALL", 1.25, 1.2), ("WC", 3.75, 0.5), ("BATH", 3.75, 2.3),
+                            ("KITCHEN", 6.2, 1.8), ("UTILITY", 8.2, 1.8),
+                            ("CLOSET 1", 1.4, h + 0.4), ("CLOSET 2", 4.0, h + 0.4),
+                            ("BEDROOM 1", 1.5, 6.3), ("BEDROOM 2", 4.5, 6.3),
+                            ("LIVING", 7.5, 6.3)):
             s.name_room(label, q(u, v))
-        s.text("FLAT %d" % n, q(1.25, 2.2), 0.25)
+        s.text("FLAT %d" % n, q(1.25, 2.4), 0.25)
 
     n = 0
     for kind, bx in bays:
@@ -948,13 +971,16 @@ def apartment_floor(flats: int = 24, name: Optional[str] = None, per_core: int =
         s.wall((bx + 3.0, y0), (bx + 3.0, y1), ti)
         s.wall((bx + 3.0, y1 - 2.2), (bx + core_w, y1 - 2.2), ti)
         s.wall((bx + 3.0, y1 - 4.4), (bx + core_w, y1 - 4.4), ti)
+        s.wall((bx + 3.0, y1 - 5.4), (bx + core_w, y1 - 5.4), ti)
+        s.door((bx + 3.0, y1 - 6.4), 90, 0.9, ti)
+        s.name_room("METER ROOM", (bx + 4.5, y1 - 6.6))
         s.door((bx + 1.5, y1), 0, 1.0, tp, side=-1)
         s.name_room("STAIRCASE", (bx + 1.5, y1 - 1.2))
         s.opening("door", (bx + 4.5, y1), 0, 1.0, tp, side=-1, drawn=False)
         s.text("LIFT", (bx + 4.5, y1 - 1.1)), s.text("LIFT", (bx + 4.5, y1 - 3.3))
-        s.text("DUCT", (bx + 4.5, y1 - 6.2))
+        s.text("DUCT", (bx + 4.5, y1 - 4.9))
         s.not_rooms += [((bx + 4.5, y1 - 1.1), "LIFT"), ((bx + 4.5, y1 - 3.3), "LIFT"),
-                        ((bx + 4.5, y1 - 6.2), "DUCT")]
+                        ((bx + 4.5, y1 - 4.9), "DUCT")]
         s.opening("door", (bx + 3.0, y1 - 3.3), 90, 1.0, ti, drawn=False)
         for k in range(12):
             yy = y1 - 2.4 - 0.27 * k
@@ -963,7 +989,7 @@ def apartment_floor(flats: int = 24, name: Optional[str] = None, per_core: int =
         s.name_room("STORE", (bx + 3.0, y2 + 4.0))
         s.window((bx + 3.0, y3), 0, 1.5, te)
     s.outline()
-    s.text("TYPICAL FLOOR PLAN" if False else "FIRST FLOOR PLAN", (length / 2.0, -2.5), 0.45)
+    s.text("FIRST FLOOR PLAN", (length / 2.0, -2.5), 0.45)
     return s
 
 
