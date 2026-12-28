@@ -316,6 +316,12 @@ def _side_for_window(site: _Site, hole: Hole) -> int:
     return 1 if left is None and right is not None else -1
 
 
+def window_side(opening: dict, wall: dict, hole: Hole, around: Surroundings) -> int:
+    """The side of its wall a window's frame is flush with: the weather side."""
+    drawn = next((l["side"] for l in _read_leaves(opening) if l["side"]), None)
+    return drawn or _side_for_window(_Site(wall, around), hole)
+
+
 def _assume_swing(site: _Site, hole: Hole, side: Optional[int],
                   hinge: Optional[str], width: float) -> dict:
     """A side and a hinge for one leaf: the first way round that is clear.
@@ -641,7 +647,7 @@ def _window(hole: Hole, site: _Site, leaves: List[dict], fixed: bool) -> Fill:
     width, height = hole.u1 - hole.u0, hole.z1 - hole.z0
     bar = min(WINDOW_FRAME, 0.08 * min(width, height))
     outward = next((l["side"] for l in leaves if l["side"]), None) or \
-        _side_for_window(site, hole)
+        _side_for_window(site, hole)     # as window_side() has it
     depth = min(WINDOW_DEPTH, 2 * site.half)
     face = outward * site.half
     t = min(LEAF, 0.6 * depth)
@@ -770,6 +776,23 @@ class Mesh:
         kept = [f for side, f in faces if side not in hidden]
         self.faces += kept
         self.slots += [slot] * len(kept)
+
+    def loft(self, lower: Sequence[Tuple[float, float, float]],
+             upper: Sequence[Tuple[float, float, float]], slot: int = BODY,
+             top_slot: Optional[int] = None) -> None:
+        """A solid between two outlines, point for point, that need not be level.
+
+        Both counter-clockwise seen from above.
+        """
+        n, base = len(lower), len(self.verts)
+        self.verts += [tuple(p) for p in lower] + [tuple(p) for p in upper]
+        self.faces.append(tuple(base + i for i in reversed(range(n))))
+        self.faces.append(tuple(base + n + i for i in range(n)))
+        self.slots += [slot, slot if top_slot is None else top_slot]
+        for i in range(n):
+            j = (i + 1) % n
+            self.faces.append((base + i, base + j, base + n + j, base + n + i))
+        self.slots += [slot] * n
 
     def box(self, x0: float, x1: float, y0: float, y1: float, z0: float, z1: float,
             slot: int = BODY) -> None:

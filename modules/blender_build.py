@@ -38,6 +38,14 @@ glass, and leaves. Every leaf is an object of its own, shut, with its origin on
 its hinge and custom properties saying which way it goes and how far, so the
 viewer opens a door by turning one node and the .blend by moving one slider.
 
+Finished, not just extruded
+---------------------------
+Skirting, casings, sills, the edges of floor slabs, guards and roofs are worked
+out in :mod:`blender.details` from the same walls, rooms and openings, and are
+objects of their own. The wall mesh is still exactly the walls; what changed in
+it is that each face knows what it looks at, so the outside of a wall need not
+be the colour of the bedroom behind it.
+
 Buildings and storeys
 ---------------------
 ``building.json`` is a drawing of one or more buildings, each of one or more
@@ -47,6 +55,10 @@ reconstruction recorded for it: its ``placement`` over the storey below and
 its ``elevation``. Nothing here decides how storeys stack, which plans are
 storeys, or where a building stands — those were settled, with evidence,
 before this ran.
+
+A storey that ``repeats`` another is that storey again: its objects are new
+nodes holding the same meshes, moved to its own height. Twenty floors of one
+plan cost the meshes of one, in the file and in the viewer's memory.
 
 Standalone by necessity
 -----------------------
@@ -60,14 +72,14 @@ from __future__ import annotations
 import json
 import math
 import os
-from typing import Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
 # In Blender this file is imported with modules/ on the path; from the project
 # it is modules.blender_build. Both of these are free of bpy.
 try:
-    from blender import joints, openings as fills
+    from blender import details, joints, outline, openings as fills
 except ImportError:  # pragma: no cover - depends on how this was imported
-    from modules.blender import joints, openings as fills
+    from modules.blender import details, joints, outline, openings as fills
 
 XY = Tuple[float, float]
 
@@ -155,25 +167,7 @@ def _ensure_ccw(pts: List[XY]) -> List[XY]:
 # Mesh construction (needs bpy)
 # ---------------------------------------------------------------------------
 
-def _new_bmesh():
-    import bmesh
-    return bmesh.new()
-
-
-def _finish(bm, name: str, material=None, collection=None):
-    import bpy
-    mesh = bpy.data.meshes.new(name + "Mesh")
-    bm.normal_update()
-    bm.to_mesh(mesh)
-    bm.free()
-    obj = bpy.data.objects.new(name, mesh)
-    (collection or bpy.context.collection).objects.link(obj)
-    if material is not None:
-        obj.data.materials.append(material)
-    return obj
-
-
-def _object(name: str, mesh: "fills.Mesh", materials: Sequence[object],
+def _object(name: str, mesh: Optional["fills.Mesh"], materials: Sequence[object],
             data=None):
     """An object from plain vertices and faces, or from an existing mesh."""
     import bpy
@@ -189,13 +183,59 @@ def _mesh_data(name: str, mesh: "fills.Mesh", materials: Sequence[object]):
     data = bpy.data.meshes.new(name)
     data.from_pydata(mesh.verts, [], mesh.faces)
     used = sorted(set(mesh.slots))
-    for slot in used:
-        if slot < len(materials) and materials[slot] is not None:
-            data.materials.append(materials[slot])
-    if len(used) > 1 and len(data.materials) == len(used):
-        data.polygons.foreach_set("material_index", [used.index(s) for s in mesh.slots])
+    worn = [materials[slot] for slot in used
+            if slot < len(materials) and materials[slot] is not None]
+    if len(worn) == len(used) and len(used) > 1:
+        # Slots that came to the same material are one surface, not two.
+        distinct = list(dict.fromkeys(m.name for m in worn))
+        index = {slot: distinct.index(m.name) for slot, m in zip(used, worn)}
+        for name_ in distinct:
+            data.materials.append(next(m for m in worn if m.name == name_))
+        data.polygons.foreach_set("material_index", [index[s] for s in mesh.slots])
+    else:
+        for material in worn:
+            data.materials.append(material)
     data.update()
+    _lay_images(data)
     return data
+
+
+def _lay_images(data) -> None:
+    """Texture coordinates for the faces whose material has an image to show.
+
+    In metres of the model, divided by the metres one image covers: along and
+    across the plan for a floor, along and up a wall. So tiles are the size they
+    say, line up from one room to the next, and need no unwrapping. A mesh with
+    no such material gets none, and is no bigger for it.
+    """
+    spans = [_image_span(m) for m in data.materials]
+    if not any(spans):
+        return
+    layer = data.uv_layers.new(name="UVMap")
+    coords = [0.0] * (2 * len(data.loops))
+    for polygon in data.polygons:
+        span = spans[polygon.material_index]
+        if span is None:
+            continue
+        n = polygon.normal
+        flat = abs(n.z) > 0.7
+        size = math.hypot(n.x, n.y) or 1.0
+        tx, ty = -n.y / size, n.x / size
+        for loop in polygon.loop_indices:
+            x, y, z = data.vertices[data.loops[loop].vertex_index].co
+            u, v = (x, y) if flat else (x * tx + y * ty, z)
+            coords[2 * loop], coords[2 * loop + 1] = u / span[0], v / span[1]
+    layer.data.foreach_set("uv", coords)
+
+
+def _image_span(material) -> Optional[Tuple[float, float]]:
+    if material is None or "archx3d_span_u" not in material:
+        return None
+    return float(material["archx3d_span_u"]), float(material["archx3d_span_v"])
+
+
+#: Slots of the wall mesh, by what a face looks at.
+WALL_INSIDE, WALL_OUTSIDE, WALL_PLINTH, WALL_TILES = 0, 1, 2, 3
 
 
 class Shell:
@@ -219,10 +259,37 @@ class Shell:
             self.holes.setdefault(o["wall_id"], []).append(self.hole(o))
         self.profiles = joints.end_profiles(
             self.walls, {k: [(h.u0, h.u1) for h in v] for k, v in self.holes.items()})
+        self.profile_of = {w.get("id"): p for w, p in zip(self.walls, self.profiles)}
         self.shared = self._shared_holes()
         self.solids = {w.get("id"): self.place(w, joints.strip(p[0], p[1], -1e9, 1e9))
                        for w, p in zip(self.walls, self.profiles) if p}
         self.rooms = level.get("rooms", [])
+        self.setting = details.Setting(
+            level, self.solids, lambda room: _pieces(level, "floor_cuts", room))
+        self._sides: Dict[str, Dict[int, "details.Side"]] = {}
+        self._plans: Optional[List[Tuple[dict, "fills.Fill"]]] = None
+        self.around: Optional["fills.Surroundings"] = None
+
+    def sides(self, wall: dict) -> Dict[int, "details.Side"]:
+        """What each face of a wall looks at, along its whole length."""
+        found = self._sides.get(wall.get("id"))
+        if found is None:
+            profile = self.profile_of[wall.get("id")]
+            half = float(wall.get("thickness", 0.15)) / 2.0
+            found = {}
+            for sign in (1, -1):
+                v = sign * half
+                u0, u1 = (joints._at(p, v) for p in profile)
+                found[sign] = details.Side(wall, v, u0, u1, self.setting.along(
+                    lambda u, w: self.place(wall, [(u, w)])[0], u0, u1, v,
+                    wall.get("id")))
+            self._sides[wall.get("id")] = found
+        return found
+
+    def plans(self) -> List[Tuple[dict, "fills.Fill"]]:
+        if self._plans is None:
+            self._plans = plan_openings(self)
+        return self._plans
 
     def height_of(self, wall: dict) -> float:
         return float(wall.get("height") or self.default_height)
@@ -274,13 +341,19 @@ class Shell:
                             fills.Hole(u0, u1, h.z0, h.z1))
         return out
 
-    def mesh(self) -> "fills.Mesh":
-        """Every wall as solid pieces with its holes left out."""
+    def mesh(self, ground: bool = False) -> "fills.Mesh":
+        """Every wall as solid pieces with its holes left out.
+
+        Faces carry a slot for what they look at: a room, the open air, or the
+        tiles of a bathroom. ``ground`` gives the outside a darker foot. A face is
+        divided where that changes and never moved.
+        """
         mesh = fills.Mesh()
         for w, profile in zip(self.walls, self.profiles):
             if profile is None:
                 continue
             start, end = profile
+            sides = self.sides(w)
             cut = self.holes.get(w.get("id"), []) + self.shared.get(w.get("id"), [])
             for u0, u1, z0, z1 in wall_pieces(
                     _length(w), self.height_of(w), cut,
@@ -288,8 +361,68 @@ class Shell:
                     max(_length(w), max(u for _v, u in end))):
                 ring = joints.strip(start, end, u0, u1)
                 if ring:
-                    mesh.prism(self.place(w, ring), z0, z1)
+                    self._piece(mesh, w, sides, ring, (u0, u1), z0, z1, ground)
         return mesh
+
+    def _piece(self, mesh: "fills.Mesh", wall: dict, sides, ring: List[XY],
+               cuts: Tuple[float, float], z0: float, z1: float, ground: bool) -> None:
+        """One solid piece of a wall, its faces divided by what they look at."""
+        half = float(wall.get("thickness", 0.15)) / 2.0
+        points: List[XY] = []
+        looks: List[str] = []
+        for k, a in enumerate(ring):
+            b = ring[(k + 1) % len(ring)]
+            sign = 1 if a[1] > 0 else -1
+            on_face = abs(a[1] - sign * half) < 1e-6 and abs(b[1] - sign * half) < 1e-6
+            if not on_face:
+                points.append(a)
+                looks.append(self._end_look(wall, sides, a, b, cuts))
+                continue
+            marks = [u for _s, u, _l in sides[sign].runs[:-1]
+                     if min(a[0], b[0]) + 1e-3 < u < max(a[0], b[0]) - 1e-3]
+            line = [a[0]] + sorted(marks, reverse=b[0] < a[0]) + [b[0]]
+            for u, v in zip(line, line[1:]):
+                points.append((u, a[1]))
+                looks.append(sides[sign].at((u + v) / 2.0))
+        tiled = [self.setting.type_of(l) in details.WET for l in looks]
+        footed = [ground and l == details.OUTSIDE for l in looks]
+        outside = [self.setting.is_exterior(l) for l in looks]
+        levels = [z0, z1]
+        for wanted, z in ((any(footed), details.PLINTH), (any(tiled), details.DADO)):
+            if wanted and z0 + 0.01 < z < z1 - 0.01:
+                levels.append(z)
+        levels.sort()
+        plan = self.place(wall, points)
+        n, base = len(plan), len(mesh.verts)
+        for z in levels:
+            mesh.verts += [(x, y, z) for x, y in plan]
+        top = base + n * (len(levels) - 1)
+        mesh.faces.append(tuple(base + i for i in reversed(range(n))))
+        mesh.faces.append(tuple(top + i for i in range(n)))
+        mesh.slots += [WALL_INSIDE, WALL_OUTSIDE if any(outside) else WALL_INSIDE]
+        for i in range(n):
+            j = (i + 1) % n
+            for k, (a, b) in enumerate(zip(levels, levels[1:])):
+                low = base + n * k
+                mesh.faces.append((low + i, low + j, low + n + j, low + n + i))
+                middle = (a + b) / 2.0
+                mesh.slots.append(
+                    WALL_PLINTH if footed[i] and middle < details.PLINTH else
+                    WALL_OUTSIDE if outside[i] else
+                    WALL_TILES if tiled[i] and middle < details.DADO else WALL_INSIDE)
+
+    def _end_look(self, wall: dict, sides, a: XY, b: XY,
+                  cuts: Tuple[float, float]) -> str:
+        """What the end of a piece looks at: a reveal, or whatever is past the wall."""
+        u, v = (a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0
+        if abs(a[0] - b[0]) < 1e-6 and min(abs(u - c) for c in cuts) < 1e-6 and \
+                sides[1].u0 < u < sides[1].u1:
+            both = [sides[1].at(u), sides[-1].at(u)]
+            return both[0] if all(self.setting.is_exterior(l) for l in both) else ""
+        n = math.hypot(b[0] - a[0], b[1] - a[1]) or 1.0
+        out = ((b[1] - a[1]) / n * details.PROBE, -(b[0] - a[0]) / n * details.PROBE)
+        (p,) = self.place(wall, [(u + out[0], v + out[1])])
+        return self.setting.look(p, wall.get("id"))
 
 
 def _length(wall: dict) -> float:
@@ -299,18 +432,23 @@ def _length(wall: dict) -> float:
 
 def build_walls(building: dict, material=None, *,
                 height: Optional[float] = None, name: str = "Walls",
-                shell: Optional[Shell] = None):
+                shell: Optional[Shell] = None, outside=None, plinth=None,
+                tiles=None, ground: bool = False):
     """Build every wall as a solid with its openings cut out.
 
     Walls are welded into one mesh rather than one object each: a residential
     plan has thirty to sixty of them, and thirty objects with thirty material
     slots is a heavier glTF and a slower viewer for no benefit. Provenance is
     kept in the IR, which is where a tool should look for it.
+
+    ``material`` is the rooms' side; ``outside``, ``plinth`` and ``tiles`` are for
+    the faces that look elsewhere, and are ``material`` when not given.
     """
     if not building.get("walls"):
         return None
     shell = shell or Shell(building, height)
-    obj = _object(name, shell.mesh(), [material])
+    obj = _object(name, shell.mesh(ground), [
+        material, outside or material, plinth or outside or material, tiles or material])
     print("[OK] Walls: %d built, %d openings cut, %d faces"
           % (len(shell.walls), len(shell.openings), len(obj.data.polygons)))
     if shell.skipped:
@@ -319,55 +457,66 @@ def build_walls(building: dict, material=None, *,
     return obj
 
 
-def _slab(bm, outer: Sequence[XY], holes: Sequence[Sequence[XY]],
-          z_bottom: float, z_top: float) -> bool:
-    """Add a prism between two z planes over a polygon with holes."""
+def _slab(mesh: "fills.Mesh", outer: Sequence[XY], holes: Sequence[Sequence[XY]],
+          z_bottom: float, z_top: float, top_slot: int = 0, slot: int = 0,
+          bare: Optional[Callable[[XY], bool]] = None) -> bool:
+    """Add a prism between two z planes over a polygon with holes.
+
+    ``slot`` is the underside and the edge. ``bare`` says, for the middle of a
+    side, that something else already covers it and it need not be made.
+    """
     from mathutils import Vector
     from mathutils.geometry import tessellate_polygon
 
-    outer = _ensure_ccw([(float(x), float(y)) for x, y in outer])
-    if len(outer) < 3:
-        return False
-    contours = [[Vector((x, y, 0.0)) for x, y in outer]]
-    for hole in holes or ():
-        ring = [(float(x), float(y)) for x, y in hole]
-        if len(ring) >= 3:
-            contours.append([Vector((x, y, 0.0)) for x, y in ring])
+    contours = []
+    for k, ring in enumerate([outer] + list(holes or ())):
+        flat = _without_repeats([(float(x), float(y)) for x, y in ring])
+        if len(flat) < 3:
+            if k == 0:
+                return False
+            continue
+        flat = _ensure_ccw(flat)
+        contours.append(flat if k == 0 else flat[::-1])
     try:
-        tris = tessellate_polygon(contours)
+        tris = tessellate_polygon([[Vector((x, y, 0.0)) for x, y in ring]
+                                   for ring in contours])
     except Exception:
         return False
     if not tris:
         return False
 
-    flat: List[XY] = []
-    for ring in contours:
-        flat.extend((v.x, v.y) for v in ring)
-
-    bottom = [bm.verts.new((x, y, z_bottom)) for x, y in flat]
-    top = [bm.verts.new((x, y, z_top)) for x, y in flat]
+    flat = [p for ring in contours for p in ring]
+    n, base = len(flat), len(mesh.verts)
+    mesh.verts += [(x, y, z_bottom) for x, y in flat] + [(x, y, z_top) for x, y in flat]
     for a, b, c in tris:
-        try:
-            bm.faces.new((bottom[a], bottom[c], bottom[b]))
-        except (ValueError, IndexError):
-            pass
-        try:
-            bm.faces.new((top[a], top[b], top[c]))
-        except (ValueError, IndexError):
-            pass
+        (ax, ay), (bx, by), (cx, cy) = flat[a], flat[b], flat[c]
+        twice = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax)
+        if abs(twice) < 1e-12:
+            continue
+        if twice < 0:
+            b, c = c, b
+        mesh.faces += [(base + a, base + c, base + b), (base + n + a, base + n + b, base + n + c)]
+        mesh.slots += [slot, top_slot]
     # Sides, ring by ring, so the slab is closed rather than two loose sheets.
-    base = 0
+    # Outlines run counter-clockwise and holes clockwise: the slab is on the left.
+    at = base
     for ring in contours:
-        n = len(ring)
-        for i in range(n):
-            j = (i + 1) % n
-            try:
-                bm.faces.new((bottom[base + i], bottom[base + j],
-                              top[base + j], top[base + i]))
-            except (ValueError, IndexError):
-                pass
-        base += n
+        m = len(ring)
+        for i in range(m):
+            j = (i + 1) % m
+            if bare is not None and bare(((ring[i][0] + ring[j][0]) / 2.0,
+                                          (ring[i][1] + ring[j][1]) / 2.0)):
+                continue
+            mesh.faces.append((at + i, at + j, at + n + j, at + n + i))
+            mesh.slots.append(slot)
+        at += m
     return True
+
+
+def _without_repeats(ring: List[XY]) -> List[XY]:
+    """A ring without the points that repeat the one before: room outlines have them."""
+    out = [p for k, p in enumerate(ring) if math.dist(p, ring[k - 1]) > 1e-6]
+    return out or ring[:1]
 
 
 def _pieces(level: dict, cuts: str, room: dict) -> List[tuple]:
@@ -378,22 +527,18 @@ def _pieces(level: dict, cuts: str, room: dict) -> List[tuple]:
     return [(p["outer"], p["holes"]) for p in left]
 
 
-#: How far a tread is carried down behind the riser below it.
-WAIST = 0.15
+def build_stairs(level: dict, material=None, string=None) -> list:
+    """Every stair climbing from a storey: each tread and landing as a solid.
 
-
-def build_stairs(level: dict, material=None) -> list:
-    """Every stair climbing from a storey: each tread and landing as a solid."""
+    ``string`` is for the risers, the sides and the underside.
+    """
     made = []
     for stair in level.get("stairs") or []:
-        bm = _new_bmesh()
-        for step in stair["steps"]:
-            top = float(step["top"])
-            bottom = max(FLOOR_TOP_Z, top - float(stair["riser"]) - (
-                0.0 if step.get("landing") else WAIST))
-            _slab(bm, step["polygon"], [], bottom, top)
-        obj = _finish(bm, "Stair.%s" % stair["id"], material)
+        mesh = fills.Mesh()
+        details.stair(mesh, stair, FLOOR_TOP_Z)
+        obj = _object("Stair.%s" % stair["id"], mesh, [material, string or material])
         obj["archx3d_part"] = "stair"
+        obj["archx3d_stair"] = str(stair.get("id", ""))
         obj["archx3d_stair_direction"] = stair.get("direction_source", "assumed")
         made.append(obj)
     if made:
@@ -401,51 +546,88 @@ def build_stairs(level: dict, material=None) -> list:
     return made
 
 
-def build_floors(building: dict, material=None, *, name: str = "Floor"):
-    """One slab per room, plus the envelope, following the actual outlines.
+#: How far the ground lies below the ground floor, in metres: one step.
+GROUND_DROP = 0.15
+
+
+def _envelope(level: dict) -> List[Sequence[XY]]:
+    return [ring for ring in (level.get("footprint_parts") or
+                              [level.get("footprint") or []]) if ring and len(ring) >= 3]
+
+
+def build_floors(building: dict, material=None, *, name: str = "Floor", edge=None,
+                 bottom: float = -SLAB_THICKNESS):
+    """The storey's slab, following the actual outlines.
 
     The footprint is used for the slab rather than a bounding box, so an
     L-shaped plan gets an L-shaped floor and the garden does not get paved.
     ``footprint_parts`` is honoured, so a detached garage on the same sheet
     gets its own slab instead of one rectangle swallowing the space between.
+    An outdoor room the footprint does not take in, such as a balcony, gets a
+    slab of its own to stand on.
+
+    Its edge shows on the outside, in ``edge``, and stands a little proud. The
+    storey below has walls up to the floor surface, so an edge flush with them
+    would be a second face in the very same plane, and was: a black flickering
+    band round every storey of every building.
     """
-    parts = building.get("footprint_parts") or (
-        [building.get("footprint")] if building.get("footprint") else [])
-    if not parts:
-        parts = [[(r["polygon"]) for r in building.get("rooms", [])]]
-    bm = _new_bmesh()
+    mesh = fills.Mesh()
     made = 0
     cuts = building.get("floor_cuts") or {}
+    parts = _envelope(building)
+    rings = [outline.clean(p) for p in parts]
+    holes = [outline.clean(h) for h in building.get("footprint_holes") or ()]
+
+    def banded(p: XY) -> bool:
+        return any(outline.distance(p, r) < 1e-3 for r in rings + holes if r)
+
     for i, ring in enumerate(parts):
-        if not ring or len(ring) < 3:
+        pieces = [(left["outer"], left["holes"]) for left in cuts["part:%d" % i]] \
+            if "part:%d" % i in cuts else \
+            [(ring, building.get("footprint_holes", []) if i == 0 else [])]
+        for outer, inner in pieces:
+            made += _slab(mesh, outer, inner, FLOOR_TOP_Z - SLAB_THICKNESS, FLOOR_TOP_Z,
+                          0, 1, banded)
+    for k, ring in enumerate(rings + holes):
+        if ring:
+            details.slab_edge(mesh, ring, bottom, FLOOR_TOP_Z, k >= len(rings), 1)
+    for room in building.get("rooms", []):
+        ring = outline.clean(room.get("polygon") or ())
+        if not room.get("is_exterior") or not ring or _stands_on(ring, rings):
             continue
-        if "part:%d" % i in cuts:
-            for left in cuts["part:%d" % i]:
-                made += bool(_slab(bm, left["outer"], left["holes"],
-                                   FLOOR_TOP_Z - SLAB_THICKNESS, FLOOR_TOP_Z))
-            continue
-        holes = building.get("footprint_holes", []) if i == 0 else []
-        if _slab(bm, ring, holes, FLOOR_TOP_Z - SLAB_THICKNESS, FLOOR_TOP_Z):
-            made += 1
+        for outer, inner in _pieces(building, "floor_cuts", room):
+            made += _slab(mesh, outer, inner, FLOOR_TOP_Z - SLAB_THICKNESS, FLOOR_TOP_Z, 0, 1,
+                          lambda p, ring=ring: outline.distance(p, ring) < 1e-3)
+        details.slab_edge(mesh, ring, bottom, FLOOR_TOP_Z, False, 1)
     if not made:
-        bm.free()
         return None
-    obj = _finish(bm, name, material)
+    obj = _object(name, mesh, [material, edge or material])
     print("[OK] Floor: %d slab(s) from the building envelope" % made)
     return obj
+
+
+def _stands_on(ring: Sequence[XY], rings: Sequence[Sequence[XY]]) -> bool:
+    """Whether a room's floor is already part of the storey's slab."""
+    n = len(ring)
+    middle = (sum(p[0] for p in ring) / n, sum(p[1] for p in ring) / n)
+    points = [((p[0] * 3 + middle[0]) / 4, (p[1] * 3 + middle[1]) / 4) for p in ring]
+    points = [p for p in points if outline.inside(p, ring)] or [middle]
+    on = sum(any(outline.inside(p, r) for r in rings if r) for p in points)
+    return on * 2 >= len(points)
 
 
 def room_floor_material(room: dict, by_type: Optional[Dict[str, object]] = None,
                         fallback=None):
     """The material a room's floor surface is built with.
 
-    A material for the room's type when the caller has one, else the storey's
-    own floor. Never nothing: a room floor with no material exports as glTF's
+    A material for the room itself when somebody saw or chose one, else for its
+    type when the caller has one, else the storey's own floor. Never nothing: a room floor with no material exports as glTF's
     default — white, fully metallic, fully rough — and the viewer drew every
     room as grey metal laid a millimetre over the finished slab.
     """
     if by_type:
-        chosen = by_type.get(room.get("room_type")) or by_type.get("default")
+        chosen = by_type.get(room.get("id")) or by_type.get(room.get("room_type")) \
+            or by_type.get("default")
         if chosen is not None:
             return chosen
     return fallback
@@ -465,13 +647,13 @@ def build_room_floors(building: dict, materials: Optional[Dict[str, object]] = N
         poly = room.get("polygon") or []
         if len(poly) < 3:
             continue
-        bm = _new_bmesh()
+        mesh = fills.Mesh()
         if not [1 for outer, holes in _pieces(building, "floor_cuts", room)
-                if _slab(bm, outer, holes, FLOOR_TOP_Z + 0.001, FLOOR_TOP_Z + 0.004)]:
-            bm.free()
+                if _slab(mesh, outer, holes, FLOOR_TOP_Z + 0.001,
+                         FLOOR_TOP_Z + details.FLOOR_FINISH)]:
             continue
         mat = room_floor_material(room, materials, fallback)
-        obj = _finish(bm, "%s_%s" % (prefix, room.get("id", "r")), mat)
+        obj = _object("%s_%s" % (prefix, room.get("id", "r")), mesh, [mat])
         obj["archx3d_room_id"] = room.get("id", "")
         obj["archx3d_room_label"] = room.get("label") or ""
         obj["archx3d_room_type"] = room.get("room_type", "unknown")
@@ -497,6 +679,10 @@ def storey_height(level: dict, configured: Optional[float]) -> Optional[float]:
 CEILING_DROP = SLAB_THICKNESS + 0.01
 
 
+#: A top storey's ceiling, under whatever roof is on it.
+CEILING_SLAB = 0.06
+
+
 def build_ceilings(building: dict, material=None, *,
                    height: Optional[float] = None, name: str = "Ceiling",
                    under_floor: bool = False):
@@ -512,7 +698,7 @@ def build_ceilings(building: dict, material=None, *,
     """
     z = float(height or building.get("height")
               or building.get("default_wall_height", 2.7))
-    bm = _new_bmesh()
+    mesh = fills.Mesh()
     made = 0
     for room in building.get("rooms", []):
         if room.get("is_exterior"):
@@ -521,13 +707,12 @@ def build_ceilings(building: dict, material=None, *,
         if len(poly) < 3:
             continue
         for outer, holes in _pieces(building, "ceiling_cuts", room):
-            made += bool(_slab(bm, outer, holes, z - CEILING_DROP, z - 0.002)
+            made += bool(_slab(mesh, outer, holes, z - CEILING_DROP, z - 0.002)
                          if under_floor else
-                         _slab(bm, outer, holes, z, z + SLAB_THICKNESS / 2.0))
+                         _slab(mesh, outer, holes, z, z + CEILING_SLAB))
     if not made:
-        bm.free()
         return None
-    obj = _finish(bm, name, material)
+    obj = _object(name, mesh, [material])
     print("[OK] Ceilings: %d room(s)" % made)
     return obj
 
@@ -555,6 +740,7 @@ def plan_openings(shell: Shell) -> List[Tuple[dict, "fills.Fill"]]:
         wid: [shell.place(shell.by_id[wid], ((h.u0, -9.0), (h.u1, -9.0),
                                              (h.u1, 9.0), (h.u0, 9.0))) for h in holes]
         for wid, holes in shell.shared.items()})
+    shell.around = around
     around.count_doors((shell.by_id[o["wall_id"]], shell.hole(o)) for o in shell.openings
                        if opening_fill(o) == "leaf")
     out = []
@@ -608,7 +794,7 @@ def build_opening_frames(building: dict, materials: Optional[Dict[str, object]] 
     frames, glazing = fills.Mesh(), fills.Mesh()
     made = []
     drawn = 0
-    for o, fill in plan_openings(shell):
+    for o, fill in shell.plans():
         wall = shell.by_id[o["wall_id"]]
         for mesh, boxes in ((frames, fill.frame), (glazing, fill.glass)):
             for u0, u1, v0, v1, z0, z1, hidden in boxes:
@@ -643,6 +829,259 @@ def build_opening_frames(building: dict, materials: Optional[Dict[str, object]] 
     print("[OK] Openings: %d moving leaves (%d as drawn, %d assumed)"
           % (leaves, drawn, leaves - drawn))
     return made
+
+
+# ---------------------------------------------------------------------------
+# Finishing
+# ---------------------------------------------------------------------------
+
+def _cased_sides(shell: Shell, opening: dict, fill: "fills.Fill") -> List[int]:
+    """The faces of a wall a doorway can have a casing on.
+
+    Not where a panel slides across that face, or a leaf folds right back on it.
+    """
+    out = []
+    for sign in (1, -1):
+        clash = False
+        for leaf in fill.leaves:
+            to = leaf.side * leaf.toward
+            if leaf.motion == fills.OVERHEAD:
+                clash = True
+            elif leaf.motion == fills.SLIDE and leaf.style == "door":
+                clash = clash or to == sign
+            elif leaf.motion == fills.SWING and leaf.amount > details.PAST_CASING:
+                clash = clash or to == sign
+        if not clash:
+            out.append(sign)
+    return out
+
+
+def trim_mesh(shell: Shell) -> "fills.Mesh":
+    """Skirting, door casings, window boards and sills of a storey, as one mesh."""
+    mesh = fills.Mesh()
+
+    def place(wall: dict, u: float, v: float) -> XY:
+        return shell.place(wall, [(u, v)])[0]
+
+    cased: Dict[Tuple[str, int], List[Tuple[float, float]]] = {}
+    for o, fill in shell.plans():
+        wall = shell.by_id[o["wall_id"]]
+        hole, sides, top = shell.hole(o), shell.sides(wall), shell.height_of(wall)
+        middle = (hole.u0 + hole.u1) / 2.0
+        if o.get("kind") == "window":
+            weather = fills.window_side(o, wall, hole, shell.around)
+            deep = float(wall.get("thickness", 0.15))
+            back = 0.0 if any(l.motion == fills.SLIDE for l in fill.leaves) else \
+                deep - min(fills.WINDOW_DEPTH, deep)
+            for sign, side in sides.items():
+                look = side.at(middle)
+                if look == details.COVERED:
+                    continue
+                if not shell.setting.is_exterior(look):
+                    if sign != weather:
+                        details.window_inside(mesh, place, side, hole, top, back)
+                elif sign == weather:
+                    details.window_outside(mesh, place, side, hole)
+            continue
+        if not fill.leaves:
+            continue
+        for sign in _cased_sides(shell, o, fill):
+            side = sides[sign]
+            if side.at(middle) != details.COVERED:
+                details.door_casing(mesh, place, side, hole, top)
+                cased.setdefault((wall["id"], sign), []).append((hole.u0, hole.u1))
+    for wall in shell.walls:
+        holes = shell.holes.get(wall.get("id"), []) + shell.shared.get(wall.get("id"), [])
+        gaps = [(h.u0, h.u1) for h in holes
+                if h.z0 < details.FLOOR_FINISH + details.SKIRTING_HEIGHT]
+        for sign, side in shell.sides(wall).items():
+            details.skirting(mesh, place, side, shell.setting, gaps,
+                             cased.get((wall.get("id"), sign), []))
+    return mesh
+
+
+def build_trim(shell: Shell, materials: Dict[str, object], *, name: str = "Trim"):
+    """One object for everything fixed to the walls of a storey."""
+    mesh = trim_mesh(shell)
+    if not mesh.faces:
+        return None
+    obj = _object(name, mesh, [materials.get("skirting"), materials.get("frame"),
+                               materials.get("stone")])
+    obj["archx3d_part"] = "trim"
+    return obj
+
+
+def build_thresholds(shell: Shell, materials: Dict[str, object], *,
+                     name: str = "Thresholds"):
+    """A piece of floor in every doorway, where neither room's floor reaches.
+
+    Floors stop at the walls, so the thickness of the wall in a doorway was bare
+    slab; upstairs it was the top of the wall below, in the same plane. A doorway
+    between rooms with one floor carries it through, and any other has a stone.
+    """
+    mesh = fills.Mesh()
+    worn: List[object] = [materials.get("stone")]
+    for o in shell.openings:
+        wall, hole = shell.by_id[o["wall_id"]], shell.hole(o)
+        if hole.z0 > 0.01 or hole.z1 < 1.5:
+            continue
+        half = float(wall.get("thickness", 0.15)) / 2.0
+        middle = (hole.u0 + hole.u1) / 2.0
+        beside = [shell.setting.rooms.get(side.at(middle))
+                  for side in shell.sides(wall).values()]
+        slot = 0
+        if all(beside):
+            under = [room_floor_material(r, materials.get("rooms"), materials.get("floor"))
+                     for r in beside]
+            if under[0] is not None and under[0] is under[1]:
+                if under[0] not in worn:
+                    worn.append(under[0])
+                slot = worn.index(under[0])
+        mesh.prism(shell.place(wall, ((hole.u0, -half), (hole.u1, -half),
+                                      (hole.u1, half), (hole.u0, half))),
+                   FLOOR_TOP_Z, FLOOR_TOP_Z + details.FLOOR_FINISH + 0.001, slot, hidden="uUz")
+    return _object(name, mesh, worn) if mesh.faces else None
+
+
+def wells_of(level: dict, below: Optional[dict]) -> List["details.Well"]:
+    """The stairwells in a storey's floor, in that storey's own coordinates."""
+    if not below or not level.get("floor_cuts"):
+        return []
+    dx, dy = (a - b for a, b in zip(level_transform(below)[:2], level_transform(level)[:2]))
+    out = []
+    for stair in below.get("stairs") or ():
+        if stair.get("to_level_id") not in (None, level.get("id")) or not stair.get("void"):
+            continue
+        steps = stair["steps"]
+        out.append(details.Well(
+            [(x + dx, y + dy) for x, y in stair["void"]],
+            [(x + dx, y + dy) for x, y in steps[-1]["polygon"]],
+            details.heading(steps, len(steps) - 1)))
+    return out
+
+
+def build_guards(shell: Shell, level: dict, below: Optional[dict], raised: bool,
+                 material=None, *, name: str = "Guards"):
+    """Railings wherever somebody could fall: balconies, stairwells, stairs."""
+    mesh = fills.Mesh()
+    metres = details.balcony_guards(mesh, shell.setting) if raised else 0.0
+    metres += details.well_guards(mesh, shell.setting, wells_of(level, below))
+    for stair in level.get("stairs") or ():
+        metres += details.stair_guards(mesh, stair, shell.setting)
+    if not mesh.faces:
+        return None
+    obj = _object(name, mesh, [material])
+    obj["archx3d_part"] = "guard"
+    print("[OK] Guards: %.1f m of railing" % metres)
+    return obj
+
+
+def _roofed_area(shell: Shell, level: dict, above: Sequence[Sequence[XY]]):
+    """The part of a storey that needs a roof of its own.
+
+    What its indoor rooms cover, out over the walls round them, less any outdoor
+    room and whatever another storey stands on.
+    """
+    reach = max([float(w.get("thickness", 0.15)) for w in shell.walls] or [0.2]) + 0.02
+    layers: Dict[str, List[Sequence[XY]]] = {
+        "envelope": _envelope(level), "above": list(above),
+        "court": list(level.get("footprint_holes") or ()), "rooms": [],
+        "outdoor": [r["polygon"] for r in level.get("rooms", [])
+                    if r.get("is_exterior") and r.get("polygon")],
+        "well": [s["void"] for s in level.get("stairs") or () if s.get("void")]}
+    for room in level.get("rooms", []):
+        ring = outline.clean(room.get("polygon") or ())
+        if room.get("is_exterior") or not ring:
+            continue
+        layers["rooms"].append(ring)
+        for k in range(len(ring)):
+            a, b = ring[k - 1], ring[k]
+            n = math.dist(a, b)
+            dx, dy = (b[0] - a[0]) / n * reach, (b[1] - a[1]) / n * reach
+            layers["rooms"].append([(a[0] - dx, a[1] - dy), (a[0] - dx + dy, a[1] - dy - dx),
+                                    (b[0] + dx + dy, b[1] + dy - dx), (b[0] + dx, b[1] + dy)])
+    if not layers["rooms"] or not layers["envelope"]:
+        return None
+    not_here = {"outdoor", "above", "court", "well"}
+    return outline.region(layers, lambda s: "rooms" in s and "envelope" in s
+                          and not s & not_here)
+
+
+def build_roof(shell: Shell, level: dict, materials: Dict[str, object], *,
+               height: float, above: Sequence[Sequence[XY]] = (), stacked: bool = False,
+               name: str = "Roof"):
+    """A flat roof over what is not covered by another storey, with an upstand.
+
+    One slab out to the faces of the walls. The ceilings alone used to be the
+    roof: a lid for each room with a slot down to every wall between them.
+    ``above`` is the outline of the storey on top, and ``stacked`` says there is
+    one: the roof is then only a finish, level with the floor beside it.
+    """
+    area = _roofed_area(shell, level, above)
+    if area is None or area.area < 0.5:
+        return None
+    z0 = height if stacked else height + CEILING_SLAB
+    z1 = z0 + (details.ROOF_FINISH if stacked else details.ROOF_SLAB)
+    mesh = fills.Mesh()
+    n = len(area.verts)
+    mesh.verts = [(x, y, z0) for x, y in area.verts] + [(x, y, z1) for x, y in area.verts]
+    for a, b, c in area.tris:
+        mesh.faces += [(a, c, b), (n + a, n + b, n + c)]
+        mesh.slots += [1, 0]
+
+    def open_side(middle: XY, out: XY) -> bool:
+        p = (middle[0] + out[0] * 0.05, middle[1] + out[1] * 0.05)
+        return not any(outline.inside(p, ring) for ring in above)
+
+    # The slab's own edge is behind the upstand, or against the storey above.
+
+    metres = sum(details.parapet(mesh, loop, height, z1 - height + details.UPSTAND,
+                                 open_side, 1, 2) for loop in area.loops())
+    obj = _object(name, mesh, [materials.get("roof"), materials.get("exterior"),
+                               materials.get("stone")])
+    obj["archx3d_part"] = "roof"
+    print("[OK] Roof: %.0f m2, %.0f m of upstand" % (area.area, metres))
+    return obj
+
+
+#: How much ground there is round the buildings, in metres. Enough to see that
+#: they stand on something; the viewer has its own ground beyond it.
+GROUND_MARGIN = 1.5
+
+
+def build_ground(model: dict, material=None):
+    """The ground the buildings stand on, with holes where they stand.
+
+    One step below the ground floor. A basement is under it, and the ground is
+    wider then, so that the cellar walls are below grade rather than the ground
+    floor on stilts.
+    """
+    storeys = list(iter_levels(model))
+    heights = [level_transform(l)[2] for _b, l in storeys]
+    if not heights:
+        return None
+    datum = min(heights, key=lambda z: (abs(z), z))
+    x0, y0, x1, y1 = bounds(model)
+    margin = GROUND_MARGIN + max(0.0, datum - min(heights))
+    standing = [[(x + dx, y + dy) for x, y in ring]
+                for _b, l in storeys for dx, dy, z in [level_transform(l)]
+                if abs(z - datum) < 0.5 for ring in _envelope(l)]
+    if not standing:
+        return None
+    around = outline.region({"site": [[(x0 - margin, y0 - margin), (x1 + margin, y0 - margin),
+                                       (x1 + margin, y1 + margin), (x0 - margin, y1 + margin)]],
+                             "house": standing}, lambda s: s == {"site"})
+    if around is None:
+        return None
+    mesh = fills.Mesh()
+    z = datum - GROUND_DROP
+    mesh.verts = [(x, y, z) for x, y in around.verts]
+    mesh.faces = list(around.tris)
+    mesh.slots = [0] * len(around.tris)
+    obj = _object("Ground", mesh, [material])
+    obj["archx3d_kind"] = "floor"
+    obj["archx3d_part"] = "ground"
+    return obj
 
 
 def leaf_names(model: dict) -> Dict[int, str]:
@@ -809,6 +1248,85 @@ def room_transforms(model: dict) -> Dict[str, Tuple[float, float, float]]:
     return out
 
 
+def same_storey(level: dict, other: dict) -> bool:
+    """Whether two storeys are the same plan, drawn in the same place.
+
+    ``repeats`` says so, but a copy may have been edited since; then it is not
+    the same storey any more and gets geometry of its own. Stairs are left out:
+    the top one of twenty alike has none going on up, and is alike otherwise.
+    """
+    def plan(l: dict) -> list:
+        return [
+            l.get("height"), l.get("footprint_parts"), l.get("footprint_holes"),
+            [(w["start"], w["end"], w.get("thickness"), w.get("height"))
+             for w in l.get("walls", [])],
+            [(r.get("polygon"), r.get("holes"), r.get("room_type"), r.get("label"),
+              r.get("is_exterior")) for r in l.get("rooms", [])],
+            [[o.get(k) for k in ("kind", "offset", "width", "height", "sill_height",
+                                 "classification", "operation", "leaves", "swing")]
+             for o in l.get("openings", [])],
+        ]
+    return plan(level) == plan(other)
+
+
+class _Storeys:
+    """What has been built, for the storeys that are the same again.
+
+    A part is made once for each thing that makes a difference to it. Made again
+    it is a new object on the old mesh, with the ids of the storey it is on.
+    """
+
+    def __init__(self, names: Dict[int, str]):
+        self.names = names
+        self.made: Dict[tuple, Tuple[dict, List[Tuple[object, tuple]]]] = {}
+        self.reused = 0
+
+    def get(self, key: tuple, level: dict, make: Callable[[], object]) -> List[object]:
+        if key in self.made:
+            source, templates = self.made[key]
+            self.reused += len(templates)
+            return self._again(source, level, templates)
+        found = make()
+        objects = [o for o in (found if isinstance(found, list) else [found])
+                   if o is not None]
+        # Where each is before the storey is lifted into place: a door is hung
+        # at its hinge, and its copy has to be too.
+        self.made[key] = (level, [(o, tuple(o.location)) for o in objects])
+        return objects
+
+    def _again(self, source: dict, level: dict,
+               templates: List[Tuple[object, tuple]]) -> List[object]:
+        import bpy
+        ids: Dict[str, Dict[str, str]] = {}
+        for prop, what in (("archx3d_room_id", "rooms"), ("archx3d_opening", "openings"),
+                           ("archx3d_stair", "stairs")):
+            ids[prop] = {str(a.get("id", "")): str(b.get("id", ""))
+                         for a, b in zip(source.get(what) or [], level.get(what) or [])}
+        labels = {str(o.get("id", "")): self.names.get(id(o), str(o.get("id", "")))
+                  for o in level.get("openings", [])}
+        out = []
+        for template, where in templates:
+            obj = template.copy()
+            obj.location = where
+            base = template.name.split(".")[0]
+            name = "%s.%s" % (base, level.get("id", "l"))
+            for prop, table in ids.items():
+                if prop not in obj:
+                    continue
+                obj[prop] = table.get(str(obj[prop]), str(obj[prop]))
+                if prop == "archx3d_opening":
+                    name = "%s.%s.%s" % (base, labels.get(obj[prop], obj[prop]),
+                                         template.name.rsplit(".", 1)[1])
+                elif prop == "archx3d_room_id":
+                    name = "%s_%s" % (template.name.split("_")[0], obj[prop])
+                else:
+                    name = "%s.%s" % (base, obj[prop])
+            obj.name = name
+            bpy.context.collection.objects.link(obj)
+            out.append(obj)
+        return out
+
+
 def build(model: dict, materials: Optional[Dict[str, object]] = None, *,
           wall_height: Optional[float] = None,
           generate_floor: bool = True,
@@ -818,73 +1336,129 @@ def build(model: dict, materials: Optional[Dict[str, object]] = None, *,
     storeys = list(iter_levels(model))
     single = len(storeys) == 1
     configured = wall_height
-    # Storeys with another of the same building standing on them.
-    below = {l.get("id") for b in {id(b): b for b, _l in storeys}.values()
-             for l in sorted(b.get("levels", []), key=lambda l: l.get("index", 0))[:-1]}
-    objects: Dict[str, object] = {}
+    objects: Dict[str, List[object]] = {}
     counts = {"walls": 0, "rooms": 0, "openings": 0}
-    names = leaf_names(model)
     meshes: dict = {}
+    built = _Storeys(leaf_names(model))
+    shells: Dict[tuple, Shell] = {}
+    by_id = {l.get("id"): l for _b, l in storeys}
+    grounds = [level_transform(l)[2] for _b, l in storeys]
+    datum = min(grounds, key=lambda z: (abs(z), z)) if grounds else 0.0
+    stack: Dict[int, List[dict]] = {}
+    for b, level in storeys:
+        stack.setdefault(id(b), []).append(level)
     for b, level in storeys:
         # One storey keeps the historical object names, so a single-plan model
         # exports exactly as it always did.
         tag = "" if single else ".%s" % level.get("id", "l")
-        made: Dict[str, object] = {}
+        here = stack[id(b)]
+        at = here.index(level)
+        below = here[at - 1] if at else None
+        above = here[at + 1] if at + 1 < len(here) else None
         wall_height = storey_height(level, configured)
-        shell = Shell(level, wall_height)
-        made["walls"] = build_walls(level, materials.get("wall"),
-                                    name="Walls" + tag, shell=shell)
-        if generate_floor:
-            made["floor"] = build_floors(level, materials.get("floor"),
-                                         name="Floor" + tag)
-            made["room_floors"] = build_room_floors(
-                level, materials.get("rooms") if isinstance(
-                    materials.get("rooms"), dict) else None,
-                fallback=materials.get("floor"))
-        made["stairs"] = build_stairs(level, materials.get("floor"))
-        if generate_ceiling:
-            made["ceiling"] = build_ceilings(level, materials.get("ceiling"),
-                                             height=wall_height, name="Ceiling" + tag,
-                                             under_floor=level.get("id") in below)
-        made["openings"] = build_opening_frames(level, materials, suffix=tag,
-                                                shell=shell, names=names,
-                                                shared=meshes)
-
         dx, dy, z = level_transform(level)
+        ground, raised = abs(z - datum) < 0.5, z - datum > details.STEP_DOWN
+
+        source = by_id.get(level.get("repeats"))
+        if source is None or source is level or not same_storey(level, source):
+            source = level
+        # Storeys that repeat one another still differ in what goes through them:
+        # a stair arriving, one going on up, another storey on top. Each changes
+        # a part or two and leaves the rest as it was, so a part is known by the
+        # plan and by whatever else it depends on, and by nothing it does not.
+        same = (b.get("id"), source.get("id"), wall_height)
+        plan = same + (_cuts_by_place(level, "floor_cuts"),
+                       json.dumps([(t.get("steps"), t.get("void"))
+                                   for t in level.get("stairs") or []]))
+        if plan not in shells:
+            shells[plan] = Shell(level, wall_height)
+        shell = shells[plan]
+        cut_above = _cuts_by_place(level, "ceiling_cuts")
+        covers = [[(x + level_transform(above)[0] - dx, y + level_transform(above)[1] - dy)
+                   for x, y in ring] for ring in _envelope(above)] if above else []
+
+        made: Dict[str, List[object]] = {}
+        made["walls"] = built.get(same + ("walls", ground), level, lambda: build_walls(
+            level, materials.get("wall"), name="Walls" + tag, shell=shell,
+            outside=materials.get("exterior"), plinth=materials.get("plinth"),
+            tiles=materials.get("tiles"), ground=ground))
+        rooms = materials.get("rooms") if isinstance(materials.get("rooms"), dict) else None
+        worn = tuple(getattr(room_floor_material(r, rooms, materials.get("floor")), "name", "")
+                     for r in level.get("rooms", []))
+        if generate_floor:
+            made["floor"] = built.get(plan + ("floor", ground), level, lambda: build_floors(
+                level, materials.get("floor"), name="Floor" + tag, edge=materials.get("trim"),
+                bottom=-GROUND_DROP if ground else -SLAB_THICKNESS))
+            made["room_floors"] = built.get(plan + ("room_floors", worn), level, lambda:
+                                            build_room_floors(
+                level, rooms, fallback=materials.get("floor")))
+            made["thresholds"] = built.get(plan + ("thresholds", worn), level, lambda:
+                                           build_thresholds(
+                shell, dict(materials, rooms=rooms), name="Thresholds" + tag))
+        made["stairs"] = built.get(plan + ("stairs",), level, lambda: build_stairs(
+            level, materials.get("tread") or materials.get("floor"), materials.get("trim")))
+        if generate_ceiling:
+            made["ceiling"] = built.get(same + ("ceiling", above is None, cut_above), level,
+                                        lambda: build_ceilings(
+                level, materials.get("ceiling"), height=wall_height, name="Ceiling" + tag,
+                under_floor=above is not None))
+            made["roof"] = built.get(plan + ("roof", cut_above, repr(covers)), level,
+                                     lambda: build_roof(
+                shell, level, materials, name="Roof" + tag, above=covers,
+                stacked=above is not None, height=float(
+                    wall_height or level.get("height")
+                    or level.get("default_wall_height", 2.7))))
+        made["openings"] = built.get(same + ("openings",), level, lambda: build_opening_frames(
+            level, materials, suffix=tag, shell=shell, names=built.names, shared=meshes))
+        made["trim"] = built.get(plan + ("trim",), level, lambda: build_trim(
+            shell, materials, name="Trim" + tag))
+        wells = [w.ring for w in wells_of(level, below)]
+        made["guards"] = built.get(plan + ("guards", raised, repr(wells)), level, lambda:
+                                   build_guards(
+            shell, level, below, raised, materials.get("metal"), name="Guards" + tag))
+
         kinds = {"walls": "wall", "floor": "floor", "room_floors": "floor",
-                 "ceiling": "roof", "openings": "opening",
+                 "ceiling": "roof", "roof": "roof", "openings": "opening",
                  # Something to stand on, and never hidden with the roof.
-                 "stairs": "floor"}
-        for key, obj in made.items():
-            for o in (obj if isinstance(obj, list) else [obj]):
-                if o is None:
-                    continue
+                 "stairs": "floor", "thresholds": "floor",
+                 # Fixed to the building; hidden and shown with its structure.
+                 "trim": "structure", "guards": "structure"}
+        for key, group in made.items():
+            for o in group:
                 o.location = (o.location[0] + dx, o.location[1] + dy,
                               o.location[2] + z)
                 o["archx3d_kind"] = kinds[key]
                 o["archx3d_building"] = b.get("id", "")
                 o["archx3d_level"] = level.get("id", "")
                 o["archx3d_elevation"] = z
-            if key in objects:
-                prev = objects[key]
-                objects[key] = (prev if isinstance(prev, list) else [prev]) + \
-                    (obj if isinstance(obj, list) else [obj])
-            else:
-                objects[key] = obj
+            objects.setdefault(key, []).extend(group)
         for k in counts:
             counts[k] += len(level.get(k, []))
-        print("[OK] %s %s: z=%.2f placement=(%.2f, %.2f)"
-              % (b.get("id", ""), level.get("id", ""), z, dx, dy))
+        print("[OK] %s %s: z=%.2f placement=(%.2f, %.2f)%s"
+              % (b.get("id", ""), level.get("id", ""), z, dx, dy,
+                 "" if source is level else ", the same as %s" % source.get("id")))
+    if generate_floor and generate_ceiling:
+        objects["ground"] = [o for o in [build_ground(model, materials.get("ground"))] if o]
+    if built.reused:
+        print("[OK] %d object(s) share the meshes of a storey they repeat" % built.reused)
 
     return {
         **counts,
         "buildings": len({b.get("id") for b, _ in storeys}),
         "levels": len(storeys),
-        "objects": {k: (len([o for o in v if o is not None]) if isinstance(v, list)
-                        else int(v is not None))
-                    for k, v in objects.items()},
+        "objects": {k: len(v) for k, v in objects.items()},
         "_objects": objects,
     }
+
+
+def _cuts_by_place(level: dict, which: str) -> str:
+    """A storey's cuts by the room's place in the list, not its id.
+
+    So that a copy's cuts and its original's can be compared.
+    """
+    index = {r.get("id"): str(n) for n, r in enumerate(level.get("rooms", []))}
+    return json.dumps(sorted((index.get(k, str(k)), v)
+                             for k, v in (level.get(which) or {}).items()))
 
 
 def bounds(model: dict) -> Tuple[float, float, float, float]:
