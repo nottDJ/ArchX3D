@@ -197,6 +197,8 @@ def reconstruct(path: str, *,
         cad = sheets[0]
         for sheet in sheets:
             read_plans(sheet, timings, seen, wall_height)
+        guessed = any(p.walls.stats.get("selection") == "geometry" and p.walls.method == "single-line"
+                      for p in seen)
         if join is not None:
             seen = [join(seen)]
         cad, wall_result, part = seen[0].cad, seen[0].walls, seen[0].part
@@ -211,6 +213,12 @@ def reconstruct(path: str, *,
 
         drawing = _assemble(path, cad, part, plan, wall_height=wall_height)
         SR.settle(drawing.buildings, runs, part.structures, odd, drawing.review)
+        if guessed:
+            drawing.review.append({
+                "code": "WALLS_GUESSED",
+                "message": "no layer says which lines are walls and most are drawn single, so "
+                           "every line that nothing else explains was built as a wall; "
+                           "counters and fittings may be among them"})
         t = time.perf_counter()
         # Of the storeys drawn: a copy rests on the same entities as its original.
         drawing.source_evidence = EV.source_evidence(cad, drawing.as_drawn())

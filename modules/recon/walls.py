@@ -131,6 +131,9 @@ JOG_TOL = 0.001
 #: Below this share of wall line work explained by pairing, the drawing is
 #: taken to be drawn in single-line centrelines.
 PAIRED_SHARE_FOR_DOUBLE_LINE = 0.30
+#: The same where no layer says what is wall: counters, treads and the title
+#: block are then in the line work too, and pair with nothing.
+PAIRED_SHARE_AMONG_ALL = 0.20
 
 #: Thickness used when a single-line drawing offers no evidence at all.
 DEFAULT_THICKNESS = 0.15
@@ -2569,7 +2572,171 @@ def _wall_source_prims(drawing: CadDrawing) -> Tuple[List[Prim], str]:
         geo = [p for p in geo
                if any(x0 - mx <= x <= x1 + mx and y0 - my <= y <= y1 + my
                       for x, y in p.points)]
+    border = _sheet_border(geo)
+    geo = [p for p in geo if p.id not in border]
+    for loose in (_loose_things, _loose_outlines):
+        things = loose(drawing, geo)
+        geo = [p for p in geo if p.id not in things]
     return (geo, "geometry") if len(geo) > len(walls) else (walls, "layer")
+
+
+#: A border keeps at least this far off the drawing inside it, on two sides or
+#: more: a title block stands against the others. A wall has rooms against it.
+BORDER_MARGIN = 1.0
+#: The long side of the smallest sheet a building is drawn on, in metres.
+BORDER_LENGTH = 14.0
+
+
+def _sheet_border(prims: Sequence[Prim]) -> set:
+    """Ids of the line work that is only the border round the sheet.
+
+    With no wall layer to go by, the border's two lines pair into a wall round
+    everything: the plans inside it became one building, or the drawing was
+    refused for having more wall than rooms. A border is a rectangle at the very
+    edge of the drawing, unbroken on all four sides, that nothing but the title
+    block comes near.
+    """
+    segs = [(p.id, a, b) for p in prims for a, b in p.segments]
+    rings: List[Tuple[Tuple[float, float, float, float], set]] = []
+    border: set = set()
+    left = segs
+    while len(left) >= 12 and len(rings) < 6:
+        x0 = min(min(a[0], b[0]) for _i, a, b in left)
+        x1 = max(max(a[0], b[0]) for _i, a, b in left)
+        y0 = min(min(a[1], b[1]) for _i, a, b in left)
+        y1 = max(max(a[1], b[1]) for _i, a, b in left)
+        if rings:                        # how clear the last ring stands of the rest
+            (rx0, ry0, rx1, ry1), _ids = rings[-1]
+            inside = sum(math.dist(a, b) for _i, a, b in left)
+            if sum(m >= BORDER_MARGIN for m in (x0 - rx0, rx1 - x1, y0 - ry0, ry1 - y1)) >= 2 \
+                    and inside > 2.0 * (rx1 - rx0 + ry1 - ry0):
+                border = set().union(*(ids for _b, ids in rings))
+        if max(x1 - x0, y1 - y0) < BORDER_LENGTH:
+            break
+        ids: set = set()
+        for k, at, lo, hi in ((0, x0, y0, y1), (0, x1, y0, y1), (1, y0, x0, x1), (1, y1, x0, x1)):
+            on = [(i, *sorted((a[1 - k], b[1 - k]))) for i, a, b in left
+                  if abs(a[k] - at) < 1e-3 and abs(b[k] - at) < 1e-3]
+            runs = _merge_intervals([(u, v) for _i, u, v in on], 1e-3)
+            if len(runs) != 1 or runs[0][1] - runs[0][0] < hi - lo - 2e-3:
+                return border
+            ids |= {i for i, _u, _v in on}
+        rings.append(((x0, y0, x1, y1), ids))
+        left = [q for q in left if q[0] not in ids]
+    return border
+
+
+#: Least depth and greatest size of a piece of furniture, in metres.
+THING_DEPTH, THING_SIZE = 0.35, 3.5
+
+
+def _loose_things(drawing: CadDrawing, prims: Sequence[Prim]) -> set:
+    """Ids of the line work of blocks that stand clear of everything in a room.
+
+    A table with its chairs is a block whose name may say nothing (``DT-6``), on
+    no layer that says anything either, and four chairs in a ring pair up into a
+    thick little wall with doorways in it. A column stands alone too, but is one
+    outline; a wall of a block meets the walls round it.
+    """
+    from shapely.geometry import LineString, MultiPoint, box
+    from shapely.strtree import STRtree
+    refs = [r for r in drawing.inserts if r.role == C.UNKNOWN and r.extents and
+            THING_DEPTH <= min(r.extents[2] - r.extents[0], r.extents[3] - r.extents[1]) and
+            max(r.extents[2] - r.extents[0], r.extents[3] - r.extents[1]) <= THING_SIZE]
+    if not refs:
+        return set()
+    lines = [LineString(list(p.points) + ([p.points[0]] if p.closed else [])) for p in prims]
+    tree = STRtree(lines)
+    out: set = set()
+    for r in refs:
+        area = box(*r.extents)
+        near = [int(i) for i in tree.query(area.buffer(0.02), predicate="intersects")]
+        own = {i for i in near if prims[i].block == r.name and area.buffer(1e-6).covers(lines[i])}
+        if len(own) < 2 or len(own) < len(near):
+            continue
+        for i in own:
+            if prims[i].closed:
+                q = list(MultiPoint(prims[i].points).minimum_rotated_rectangle
+                         .boundary.coords)
+                if len(q) > 4 and min(math.dist(q[0], q[1]), math.dist(q[1], q[2])) >= THING_DEPTH:
+                    out |= {prims[j].id for j in own}
+                    break
+    return out
+
+
+def _loose_outlines(drawing: CadDrawing, prims: Sequence[Prim]) -> set:
+    """Ids of rectangles that are furniture by their shape, and what is in them.
+
+    The same furniture with its blocks exploded: a bed, a wardrobe, a chair. A
+    rectangle deeper than a wall and smaller than a room is one, unless it is as
+    deep as this drawing's walls are thick (a pier), is joined to other lines and
+    has a name in it, or has a wall round it: the inside of a shaft or small room.
+    """
+    from shapely.geometry import LineString, Point, Polygon
+    from shapely.strtree import STRtree
+    from . import units as U
+    lines = [LineString(list(p.points) + ([p.points[0]] if p.closed else [])) for p in prims]
+    shapes = []
+    for i, p in enumerate(prims):
+        if not p.closed or not 4 <= len(p.points) <= 6:
+            continue
+        shape = Polygon(p.points)
+        frame = shape.minimum_rotated_rectangle
+        if shape.area <= 0 or frame.geom_type != "Polygon" or shape.area < 0.95 * frame.area:
+            continue
+        q = list(frame.exterior.coords)
+        size = sorted((math.dist(q[0], q[1]), math.dist(q[1], q[2])))
+        if THING_DEPTH <= size[0] and size[1] <= THING_SIZE:
+            shapes.append((i, frame, size[0]))
+    # Two rectangles one inside the other, a wall apart and room to stand in the
+    # inner one: a shaft. The seat of a sofa is as far from its frame, but small.
+    shafts = set()
+    for i, inner, depth in shapes:
+        for j, outer, _depth in shapes if depth >= 1.0 else ():
+            if i != j and outer.buffer(1e-3).contains(inner):
+                x0, y0, x1, y1 = inner.bounds
+                u0, v0, u1, v1 = outer.bounds
+                if sum(THICKNESS_BAND[0] <= g <= 0.4
+                       for g in (x0 - u0, u1 - x1, y0 - v0, v1 - y1)) >= 3:
+                    shafts |= {i, j}
+    shapes = [q for q in shapes if q[0] not in shafts]
+    if not shapes:
+        return set()
+    skip = {i for i, _f, _d in shapes}
+    modal = U.modal_thickness(U.parallel_pair_distances(
+        [s for i, p in enumerate(prims) if i not in skip for s in p.segments]), 1.0)
+    names = [Point(t.point) for t in drawing.labels if len(t.text.strip()) > 1]
+    tree = STRtree(lines)
+    out: set = set()
+    for i, frame, depth in shapes:
+        if any(abs(depth - t) < 0.02 for t in modal[:3]):
+            continue
+        # The room's own name is often written across its bed; what has a name
+        # and other lines running up to it is a room.
+        if any(frame.contains(n) for n in names) and any(
+                not frame.buffer(1e-3).covers(lines[int(j)])
+                for j in tree.query(frame.buffer(1e-3), predicate="intersects")):
+            continue
+        walled = 0
+        q = list(frame.exterior.coords)
+        mid = frame.centroid
+        for a, b in zip(q, q[1:]):
+            n = ((a[0] + b[0]) / 2.0 - mid.x, (a[1] + b[1]) / 2.0 - mid.y)
+            k = 1.0 / math.hypot(*n)
+            out_by = lambda c, d: (c[0] + n[0] * k * d, c[1] + n[1] * k * d)  # noqa: E731
+            strip = Polygon([out_by(a, 0.04), out_by(b, 0.04), out_by(b, 0.5), out_by(a, 0.5)])
+            along = 0.0
+            side = math.dist(a, b)
+            for j in tree.query(strip, predicate="intersects"):
+                for c, d in prims[int(j)].segments if int(j) not in skip else ():
+                    cut = LineString([c, d]).intersection(strip)
+                    if abs((d[0] - c[0]) * n[0] + (d[1] - c[1]) * n[1]) * k < 0.01 * math.dist(c, d):
+                        along = max(along, cut.length)
+            walled += along >= 0.8 * side
+        if walled <= 2:
+            grown = frame.buffer(1e-3)
+            out |= {prims[int(j)].id for j in tree.query(grown, predicate="contains")}
+    return out
 
 
 def reconstruct(drawing: CadDrawing, *,
@@ -2639,7 +2806,7 @@ def reconstruct(drawing: CadDrawing, *,
                 hollow.append(walls[-1])
 
     method = "paired"
-    if share < PAIRED_SHARE_FOR_DOUBLE_LINE:
+    if share < (PAIRED_SHARE_FOR_DOUBLE_LINE if selection == "layer" else PAIRED_SHARE_AMONG_ALL):
         # Single-line drawing: the line work *is* the centrelines.
         thickness = modal[0] if modal and THICKNESS_BAND[0] <= modal[0] <= THICKNESS_BAND[1] \
             else default_thickness
