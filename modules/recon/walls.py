@@ -73,6 +73,7 @@ from dataclasses import dataclass, field
 from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 
 from . import classify as C
+from . import curves as CV
 from .ir import Wall
 from .read import CadDrawing, Prim
 
@@ -1487,7 +1488,8 @@ def _slide_end(w: Wall, which: int, out: float) -> None:
         w.end = (w.end[0] + d[0] * out, w.end[1] + d[1] * out)
 
 
-def extend_to_intersections(walls: List[Wall], tol: float = EXTEND_TOL) -> None:
+def extend_to_intersections(walls: List[Wall], tol: float = EXTEND_TOL,
+                            fixed: frozenset = frozenset()) -> None:
     """Stretch centrelines so walls that should meet actually do.
 
     Pairing stops each wall where its two faces stop overlapping, which at an
@@ -1500,6 +1502,9 @@ def extend_to_intersections(walls: List[Wall], tol: float = EXTEND_TOL) -> None:
     that already reaches a wall stays. Going on to the farthest wall within
     ``tol`` drove a partition clean through the wall it stops at and into the
     duct behind it.
+
+    ``fixed`` ends, as ``(wall id, 0 or 1)``, already stand where they belong:
+    the joints inside a curved wall.
     """
     # Per end: (distance ahead, how far short the other wall is, other, its end)
     hits: Dict[Tuple[int, int], List[Tuple[float, float, int, int]]] = {}
@@ -1567,7 +1572,7 @@ def extend_to_intersections(walls: List[Wall], tol: float = EXTEND_TOL) -> None:
             if short > 0.0:
                 ext[(j, other)] = max(ext.get((j, other), 0.0), short)
     for (i, which), out in ext.items():
-        if out > 0.0:
+        if out > 0.0 and (walls[i].id, which) not in fixed:
             _slide_end(walls[i], which, out)
 
 
@@ -1581,7 +1586,8 @@ TEE_TOL = 0.05
 TEE_OVERSHOOT = 0.0002
 
 
-def weld_tees(walls: List[Wall], tol: float = TEE_TOL) -> int:
+def weld_tees(walls: List[Wall], tol: float = TEE_TOL,
+              fixed: frozenset = frozenset()) -> int:
     """Put every wall end that stops against another wall *onto* that wall.
 
     Snapping averages clustered ends, which is exact at an L corner and
@@ -1606,6 +1612,8 @@ def weld_tees(walls: List[Wall], tol: float = TEE_TOL) -> int:
             continue
         d = w.direction
         for which in (0, 1):
+            if (w.id, which) in fixed:
+                continue
             p = w.start if which == 0 else w.end
             best = None
             for o in grid.near(p[0], p[1], p[0], p[1]):
@@ -1776,7 +1784,8 @@ def _wall_along(walls: Sequence[Wall], centre: XY, d: XY, width: float) -> bool:
     return False
 
 
-def snap_endpoints(walls: List[Wall], tol: float = SNAP_TOL) -> None:
+def snap_endpoints(walls: List[Wall], tol: float = SNAP_TOL,
+                   fixed: frozenset = frozenset()) -> None:
     """Bring wall ends that are within ``tol`` of each other to one junction.
 
     Each wall is lengthened or shortened along its own line to where it
@@ -1823,6 +1832,8 @@ def snap_endpoints(walls: List[Wall], tol: float = SNAP_TOL) -> None:
             if w.length < 1e-9:
                 continue
             which = 0 if end == "start" else 1
+            if (w.id, which) in fixed:
+                continue
             d = w.direction
             sign = -1.0 if which == 0 else 1.0
             crossing: List[float] = []
@@ -2015,17 +2026,22 @@ def reconstruct(drawing: CadDrawing, *,
     prims, selection = _wall_source_prims(drawing)
     if exclude:
         prims = [p for p in prims if p.id not in exclude]
-    faces = build_faces(prims, bridges=bridges, through=through)
-    total_face_length = sum(f.length for f in faces)
-
     from . import units as U
     segs: List[Segment] = []
     for p in prims:
         segs.extend(p.segments)
     modal = U.modal_thickness(U.parallel_pair_distances(segs), 1.0)
 
+    # Curved walls first: what is left once their arcs are taken out is straight.
+    bent, prims, curved_length = CV.build(
+        prims, band=THICKNESS_BAND, bridges=bridges or (),
+        plausibility=lambda t: _thickness_plausibility(t, modal),
+        min_radius=CV.MIN_RADIUS if selection == "layer" else 1.0)
+    faces = build_faces(prims, bridges=bridges, through=through)
+    total_face_length = sum(f.length for f in faces) + 2.0 * curved_length
+
     accepted, leftovers = pair_faces(faces, modal=modal)
-    paired_length = sum(c.t1 - c.t0 for c in accepted)
+    paired_length = sum(c.t1 - c.t0 for c in accepted) + curved_length
     share = paired_length / total_face_length if total_face_length else 0.0
 
     walls: List[Wall] = []
@@ -2083,15 +2099,20 @@ def reconstruct(drawing: CadDrawing, *,
         w.id = "w%d" % i
     steps = build_steps(walls, faces) if method == "paired" else []
     walls = drop_covered_scraps(walls + steps, keep=steps)
-    extend_to_intersections(walls)
-    snap_endpoints(walls)
+    chords, fixed = _curved_walls(bent)
+    walls += chords
+    extend_to_intersections(walls, fixed=fixed)
+    snap_endpoints(walls, fixed=fixed)
     # Two pieces of one wall may have been run out to the same corner.
-    walls = merge_collinear(walls)
-    # A step in a wall is as short as it is drawn; any other scrap is a jamb.
-    walls = [w for w in walls if w.length >= MIN_WALL_LENGTH
+    curved = {id(w) for w in chords}
+    walls = merge_collinear([w for w in walls if id(w) not in curved]) + chords
+    # A step in a wall is as short as it is drawn, and so is a chord of a curved
+    # one; any other scrap is a jamb.
+    walls = [w for w in walls if w.length >= MIN_WALL_LENGTH or id(w) in curved
              or (w.length > STEP_MIN / 2.0 and any(w is s for s in steps))]
     for i, w in enumerate(walls, 1):
         w.id = "w%d" % i
+    fixed = frozenset((w.id, k) for w, q in zip(chords, bent) for k in (0, 1) if q.joints[k])
     # Last: doorway-sized gaps between collinear centrelines. Deliberately
     # after extension and snapping, so that a gap which was really a corner
     # has already been closed as one and is not mistaken for a doorway.
@@ -2102,15 +2123,17 @@ def reconstruct(drawing: CadDrawing, *,
     by_id = {w.id: w for w in walls}
     doorways = [(wid, by_id[wid].point_at(lo), by_id[wid].point_at(hi))
                 for wid, lo, hi in close_collinear_gaps(walls)]
-    extend_to_intersections(walls)
-    snap_endpoints(walls)
+    doorways += [(w.id, w.start, w.end) for w, q in zip(chords, bent) if q.inferred]
+    extend_to_intersections(walls, fixed=fixed)
+    snap_endpoints(walls, fixed=fixed)
     spanned, _none = span_openings(walls, spans)
-    weld_tees(walls)
+    weld_tees(walls, fixed=fixed)
     inferred = [(wid, *_project_span(by_id[wid], p, q)) for wid, p, q in doorways]
     id_map = {w.id: "w%d" % i for i, w in enumerate(walls, 1)}
     inferred = [(id_map.get(wid, wid), lo, hi) for wid, lo, hi in inferred]
     for w in walls:
         w.id = id_map[w.id]
+    faces += _chord_faces(chords, bent)
 
     if misfits:
         drawing.warnings.append(
@@ -2135,6 +2158,7 @@ def reconstruct(drawing: CadDrawing, *,
         "spanning_walls": len(spanned),
         "wall_steps": len(steps),
         "carried_openings": carried,
+        "curved_walls": len({q.curve for q in bent}),
         #: How far the walls had to depart from the lines they were read from.
         "fit": {
             "tolerance_mm": round(JOG_TOL * 1000, 3),
@@ -2149,7 +2173,43 @@ def reconstruct(drawing: CadDrawing, *,
     return WallResult(walls=walls, faces=faces, method=method,
                       leftovers=leftovers, stats=stats,
                       inferred_openings=inferred,
-                      spanning={w.id for w in spanned})
+                      spanning={w.id for w in spanned}
+                      | {w.id for w, q in zip(chords, bent) if q.opening})
+
+
+def _curved_walls(bent: Sequence[CV.CurvePiece]) -> Tuple[List[Wall], frozenset]:
+    """The chords of every curved wall as walls, and their joints as fixed ends."""
+    chords = [Wall(id="c%d" % n, start=q.start, end=q.end, thickness=q.thickness,
+                   source_ids=list(q.source_ids), layer=q.layer, confidence=0.95,
+                   curve="c%d" % q.curve)
+              for n, q in enumerate(bent, 1)]
+    return chords, frozenset((w.id, k) for w, q in zip(chords, bent)
+                             for k in (0, 1) if q.joints[k])
+
+
+def _chord_faces(chords: Sequence[Wall], bent: Sequence[CV.CurvePiece]) -> List[Face]:
+    """The two drawn faces beside each chord, for the stages that ask for them.
+
+    The arcs left the line work when they became curved walls. Without these an
+    opening beside a chord would be judged against no faces at all.
+    """
+    out: List[Face] = []
+    for w, q in zip(chords, bent):
+        if q.opening or w.length < 1e-9:
+            continue
+        angle = w.angle_deg % 180.0
+        for side in (-1.0, 1.0):
+            p = _shift(w.start, w.normal, side * w.thickness / 2.0)
+            e = _shift(w.end, w.normal, side * w.thickness / 2.0)
+            f = Face(id="cf%d" % (len(out) + 1), angle=angle, offset=0.0,
+                     source_ids=list(q.source_ids), layers=[q.layer])
+            (t0, o0), (t1, _o1) = f.param(p), f.param(e)
+            t0, t1 = sorted((t0, t1))
+            f.offset, f.runs = o0, [(t0, t1)]
+            f.rows = [(t0, t1, pid, q.layer) for pid in q.source_ids[:1]]
+            f.traces = [(t0, o0, t1, o0)]
+            out.append(f)
+    return out
 
 
 def _wall_envelope_ring(walls: Sequence[Wall]):

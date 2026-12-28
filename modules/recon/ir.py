@@ -265,6 +265,10 @@ class Wall:
     layer: str = ""
     confidence: float = 1.0
     level_id: str = ""
+    #: Shared by the straight pieces of one curved wall, in order along it:
+    #: their ends coincide on its centreline (:mod:`modules.recon.curves`).
+    #: ``None`` for a straight wall, and for a model written before curves were.
+    curve: Optional[str] = None
 
     @property
     def length(self) -> float:
@@ -850,7 +854,7 @@ def level_from_dict(data: dict, units: Optional[UnitDecision] = None) -> Level:
             opening_ids=list(w.get("opening_ids", [])),
             source_ids=list(w.get("source_ids", [])),
             layer=w.get("layer", ""), confidence=float(w.get("confidence", 1.0)),
-            level_id=w.get("level_id", ""),
+            level_id=w.get("level_id", ""), curve=w.get("curve"),
         )
         for w in data.get("walls", [])
     ]
