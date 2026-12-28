@@ -457,12 +457,17 @@ def _slit_links(nodes: Sequence[Node], walls: Sequence[Wall]) -> List[Tuple[XY, 
         w = by_id[node.wall_ids[0]]
         p = w.start if w.node_ids[0] == node.id else w.end
         at = Point(*p)
-        near = [ids[int(k)] for k in tree.query(at.buffer(thickest / 2.0 + SLIT))]
+        near = [ids[int(k)] for k in tree.query(at.buffer(thickest + SLIT))]
         near = [(lines[i].distance(at), i) for i in near if i != w.id]
         if any(far < 0.005 for far, _i in near):
             continue                # it stands on a wall already
         for far, i in sorted(near):
-            if far > by_id[i].thickness / 2.0 + SLIT:
+            o = by_id[i]
+            # Beside a wall that runs its way the slit is between their faces:
+            # a curtain wall stands clear of the pier behind it, and the gap is
+            # no more a way through for the pier being thick.
+            level = abs(o.direction[0] * w.direction[1] - o.direction[1] * w.direction[0]) < 0.1
+            if far > o.thickness / 2.0 + SLIT + (w.thickness / 2.0 if level else 0.0):
                 continue
             if lines[i].distance(lines[w.id]) < 0.005:
                 continue            # joined to this wall elsewhere along it
