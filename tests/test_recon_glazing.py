@@ -267,6 +267,16 @@ class TestDoorsThatFoldSlideOrStandAjar:
         s.rect(3.9, 2.98, 4.8, 3.02, layer)
         assert only(s.read(tmp_path)) == ("door", 3.45, 3.0, 0.9, "slide", "slide", 0)
 
+    def test_a_leaf_open_across_a_recess_is_one_door_not_two(self, tmp_path, layer):
+        """The leaf stands against the next wall, just where a niche is cut in it."""
+        s = (Sheet if layer == "A-DOOR" else Plain)(
+            SHELL + [(4.0, 0, 4.2, 6.0), (4.2, 3.0, 8, 3.2)],
+            holes=[(4.0, 2.0, 4.2, 2.9), (4.3, 3.0, 5.0, 3.08)])
+        s.msp.add_arc((4.2, 2.9), 0.9, 270, 360, dxfattribs={"layer": layer})
+        s.rect(4.2, 2.86, 5.1, 2.9, layer)
+        d = s.read(tmp_path)
+        assert [(k, round(x, 1), round(y, 2)) for k, x, y, _o in d.at] == [("door", 4.1, 2.45)]
+
     def test_the_same_marks_in_the_room_are_nothing(self, tmp_path, layer):
         """A chair back, an arrow, a pair of trays and an arc with a line to it."""
         s = (Sheet if layer == "A-DOOR" else Plain)(SHELL)

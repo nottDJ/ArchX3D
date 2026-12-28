@@ -1629,11 +1629,12 @@ PANEL_THICKNESS = 0.08
 _LEAF_ROLES = frozenset({C.DOOR, C.OPENING, C.UNKNOWN})
 
 
-def _leaf_segments(drawing: CadDrawing) -> List[Tuple[Prim, XY, XY]]:
+def _leaf_segments(drawing: CadDrawing, taken: Iterable[str] = ()
+                   ) -> List[Tuple[Prim, XY, XY]]:
     """Every straight piece that could be a door leaf, as its own axis."""
     out = []
     for p in drawing.prims:
-        if p.role not in _LEAF_ROLES or p.dxftype == "ARC":
+        if p.role not in _LEAF_ROLES or p.dxftype == "ARC" or p.id in taken:
             continue
         axes = _leaf_axes(p)
         if not axes and not p.closed and 3 <= len(p.points) <= 9:
@@ -1642,16 +1643,18 @@ def _leaf_segments(drawing: CadDrawing) -> List[Tuple[Prim, XY, XY]]:
     return out
 
 
-def _fold_evidence(drawing: CadDrawing, breaks: "_WallBreaks") -> List[Evidence]:
+def _fold_evidence(drawing: CadDrawing, breaks: "_WallBreaks",
+                   taken: Iterable[str] = ()) -> List[Evidence]:
     """Folding doors: leaves in pairs, standing out from the wall like a tent.
 
     Two leaves of one length meet at a point off the wall, and their other ends
     are on its line, the first of them at the jamb it is hung from. Shut, the
     pair is twice as long as a leaf; two pairs facing each other close the
     doorway between them. The doorway found this way has to be a break in a wall,
-    which the back of a chair and the arrow on a stair are not.
+    which the back of a chair and the arrow on a stair are not. ``taken`` are the
+    leaves of doors already read.
     """
-    leaves = [(p, a, b) for p, a, b in _leaf_segments(drawing)
+    leaves = [(p, a, b) for p, a, b in _leaf_segments(drawing, taken)
               if FOLD_LEAF[0] <= math.dist(a, b) <= FOLD_LEAF[1]]
     if len(leaves) < 2:
         return []
@@ -1704,7 +1707,8 @@ def _fold_evidence(drawing: CadDrawing, breaks: "_WallBreaks") -> List[Evidence]
     return out
 
 
-def _panel_evidence(drawing: CadDrawing, breaks: "_WallBreaks") -> List[Evidence]:
+def _panel_evidence(drawing: CadDrawing, breaks: "_WallBreaks",
+                    taken: Iterable[str] = ()) -> List[Evidence]:
     """Sliding panels, and a leaf drawn shut, on layers that do not say so.
 
     Panels are thin closed outlines. Two or more that stand one behind another,
@@ -1712,10 +1716,14 @@ def _panel_evidence(drawing: CadDrawing, breaks: "_WallBreaks") -> List[Evidence
     past each other. One as long as the break itself is a leaf standing shut.
     When a sill is drawn along both faces of the wall besides, the wall goes on
     below the panels: they are the sashes of a window.
+
+    ``taken`` are the leaves of doors already read. One that stands open against
+    the wall beside its doorway looks shut across whatever break is behind it.
     """
     panels = []
     for p in drawing.prims:
-        if p.role in (C.UNKNOWN, C.DOOR) and p.closed and len(p.points) == 4:
+        if p.role in (C.UNKNOWN, C.DOOR) and p.closed and len(p.points) == 4 \
+                and p.id not in taken:
             axes = _leaf_axes(p)
             if axes and math.dist(*axes[0]) >= 0.3:
                 panels.append((p, *axes[0]))
@@ -1934,8 +1942,9 @@ def collect_evidence(drawing: CadDrawing) -> List[Evidence]:
     used_arcs |= {s.id for e in ajar for s in e.swings}
     swung = _pair_double_doors(symbols + ajar) + _arc_evidence(drawing, skip=used_arcs)
     _claim_frames(drawing, swung)
-    drawn = swung + _fold_evidence(drawing, breaks)
-    drawn += [e for e in _panel_evidence(drawing, breaks)
+    taken = leaves | {i for e in swung for i in e.source_ids}
+    drawn = swung + _fold_evidence(drawing, breaks, taken)
+    drawn += [e for e in _panel_evidence(drawing, breaks, taken)
               if not any(_same_opening(e, k) for k in drawn)]
     ev = (_band_evidence(drawing, skip=leaves) + drawn
           + _block_evidence(drawing) + _jamb_evidence(drawing))
