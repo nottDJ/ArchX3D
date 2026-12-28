@@ -433,8 +433,6 @@ class TestLargeApartmentFloors:
 #: fix has to delete its line.
 KNOWN_GAPS = {
     "s18_balconies": "a balcony behind a parapet is no room and no exterior space",
-    "s20_sheet_one_layer": "an elevation and a section drawn on the wall layer: refused",
-    "s29_compound_wall": "a compound wall drawn as a building's walls: refused",
 }
 
 

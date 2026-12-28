@@ -72,6 +72,10 @@ MIN_AREA_COVERAGE = 0.25
 #: means the walls did not resolve into buildings at all.
 MAX_UNASSIGNED_SHARE = 0.35
 
+#: Line work this far from every building is not a part of one that got lost, in
+#: metres: an elevation or a detail drawn beside the plan on the wall layer.
+CLEAR_OF_BUILDING = 5.0
+
 
 class Report:
     """Findings from one validation pass."""
@@ -505,7 +509,15 @@ def validate_drawing(drawing: Drawing) -> Report:
 
     assigned = sum(l.total_wall_length for l in levels)
     stray = sum(float(u.get("length_m", 0.0)) for u in drawing.unassigned)
-    share = stray / max(assigned + stray, 1e-9)
+    # Wall that is accounted for says nothing against the building: the wall round
+    # its plot, a drawing titled as a section, and - beside a building whose own
+    # walls do close rooms - lines well clear of it, which are another drawing.
+    whole = any(len(l.rooms) >= 2 and l.openings for l in levels)
+    clear = sum(float(u.get("length_m", 0.0)) for u in drawing.unassigned
+                if u.get("kind") == "plot" or "titled as" in str(u.get("reason"))
+                or (whole and float(u.get("gap_m") or 0.0) >= CLEAR_OF_BUILDING))
+    share = (stray - clear) / max(assigned + stray - clear, 1e-9)
+    report.checks["accounted_wall_length_m"] = round(clear, 2)
     report.checks["unassigned_wall_length_m"] = round(stray, 2)
     report.checks["unassigned_wall_share"] = round(share, 3)
     if levels and share > MAX_UNASSIGNED_SHARE:

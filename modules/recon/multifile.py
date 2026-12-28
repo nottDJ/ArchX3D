@@ -872,6 +872,7 @@ def join(plans: Sequence, sheets: Sequence[Sheet]) -> object:
                                     for k, v in p.walls.leftovers.items())},
             stats={"sheets": [p.walls.stats for p in plans]}),
         part=Partition(structures=structures, unassigned=unassigned, close_pairs=close_pairs,
+                       plot_lines=set().union(*(p.part.plot_lines for p in plans)),
                        stats={"sheets": [p.part.stats for p in plans],
                               "structures": len(structures)}),
         rooms=RoomResult(**{**{f.name: getattr(plans[0].rooms, f.name)

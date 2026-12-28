@@ -35,7 +35,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, field
-from typing import Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
 from .ir import Node, Opening, Room, Wall
 from .spaces import KINDS as SPACE_KINDS
@@ -123,6 +123,9 @@ class Partition:
     #: Pairs of structures close enough to deserve a second look.
     close_pairs: List[Dict[str, object]] = field(default_factory=list)
     stats: Dict[str, object] = field(default_factory=dict)
+    #: The lines the wall round the plot is drawn with (:mod:`.plot`): near the
+    #: house, and no part of how large it is.
+    plot_lines: Set[str] = field(default_factory=set)
 
     def structure_of_wall(self) -> Dict[str, Structure]:
         return {w.id: s for s in self.structures for w in s.walls}
@@ -356,6 +359,7 @@ def partition(walls: Sequence[Wall], *,
                 "length_m": round(c.length, 2),
                 "reason": ("encloses no space and is %.1f m from the nearest "
                            "structure" % best[0]) if best else "encloses no space",
+                "gap_m": round(best[0], 2) if best else None,
             })
             continue
         s = structures[host]

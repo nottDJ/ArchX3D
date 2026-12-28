@@ -52,6 +52,7 @@ from . import stairs as SR
 from . import structure as ST
 from . import topology as TP
 from . import validate as VA
+from . import plot as PL
 from . import walls as WL
 from .ir import Building, Drawing, Level, ReconstructionError
 
@@ -139,6 +140,7 @@ def read_plans(cad: RD.CadDrawing, timings: Dict[str, float], seen: List[Plans],
         t = time.perf_counter()
         rooms = TP.extract(walls, cad, envelope=envelope,
                            groups={w.id: s.id for s in part.structures for w in s.walls})
+        PL.set_apart(wall_result.walls, walls, openings, rooms, part, cad.prims)
         # A room bounded by walls of two wall groups makes them one building.
         ST.join_bridged(part, rooms.rooms)
         dropped = ST.distribute(part, rooms=rooms.rooms, openings=openings,
@@ -297,7 +299,7 @@ def _bounds(walls, rings, extra=()) -> tuple:
     return (min(xs), min(ys)), (max(xs), max(ys))
 
 
-def _structure_extras(cad, structures) -> Dict[str, List[list]]:
+def _structure_extras(cad, structures, skip=frozenset()) -> Dict[str, List[list]]:
     """Building geometry each structure owns that did not become a wall.
 
     Porch posts, piers and columns are drawn on the wall layer and are part of
@@ -307,7 +309,7 @@ def _structure_extras(cad, structures) -> Dict[str, List[list]]:
     """
     from shapely.geometry import LineString, Point
     from shapely.strtree import STRtree
-    prims = [p for p in RD.frame_prims(cad) if len(p.points) >= 1]
+    prims = [p for p in RD.frame_prims(cad) if len(p.points) >= 1 and p.id not in skip]
     out: Dict[str, List[list]] = {s.id: [] for s in structures}
     if not prims or not structures:
         return out
@@ -388,7 +390,7 @@ def _assemble(path, cad, part: ST.Partition, plan: LV.LevelPlan, *,
         outlying=cad.outlying,
     )
     extras = _structure_extras(cad, [ls.structure for b in plan.buildings
-                                     for ls in b.levels])
+                                     for ls in b.levels], part.plot_lines)
 
     for bn, spec in enumerate(plan.buildings, 1):
         bid = "b%d" % bn
