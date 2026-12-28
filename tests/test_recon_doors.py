@@ -205,3 +205,36 @@ def test_only_confirmed_doors_get_a_leaf():
     assert opening_fill({"kind": "cased", "classification": "unknown_opening"}) is None
     assert opening_fill({"kind": "window", "classification": "window"}) == "glass"
     assert opening_fill({"kind": "door"}) == "leaf", "a model without tiers still builds"
+
+
+def test_two_sliding_leaves_are_not_glass(tmp_path):
+    """A pair of leaves lapping by 100 mm has four lines of a little over half its width."""
+    import ezdxf
+    doc = ezdxf.new("R2010")
+    doc.header["$INSUNITS"] = 6
+    msp = doc.modelspace()
+
+    def rect(x0, y0, x1, y1, layer):
+        msp.add_lwpolyline([(x0, y0), (x1, y0), (x1, y1), (x0, y1)], close=True,
+                           dxfattribs={"layer": layer})
+    # Two rooms, 5.8 x 3.8 and 5.8 x 2.9, with three doorways in the wall between.
+    rect(0, 0, 6.2, 7.3, "WALL")
+    rect(.2, .2, 6, 4, "WALL")
+    rect(.2, 4.2, 6, 7.1, "WALL")
+    msp.delete_entity(msp[-1])
+    msp.delete_entity(msp[-1])
+    for a, b in ((.2, 1), (2, 3), (4, 5), (6, 6)):
+        if b > a:
+            rect(a, 4, b, 4.2, "WALL")
+    for x in (.2, 6):
+        msp.add_line((x, .2), (x, 7.1), dxfattribs={"layer": "WALL"})
+    for y in (.2, 7.1):
+        msp.add_line((.2, y), (6, y), dxfattribs={"layer": "WALL"})
+    for x, lap in ((1, .05), (3, .1), (5, .15)):
+        rect(x, 4.1, x + .5 + lap, 4.14, "DOOR")
+        rect(x + .5 - lap, 4.06, x + 1, 4.1, "DOOR")
+    path = tmp_path / "s.dxf"
+    doc.saveas(path)
+    openings = reconstruct(str(path)).buildings[0].levels[0].openings
+    assert sorted((o.kind, o.operation, round(o.width, 1)) for o in openings) == \
+        [("door", "slide", 1.0)] * 3
