@@ -708,6 +708,8 @@ def drawn_support(drawing: Drawing, walls: Sequence) -> Dict[str, object]:
     built = float(stats.get("wall_length_m", 0.0) or 0.0)
     single = stats.get("method") == "single-line"
     drawn = face if single else face / 2.0
+    # Walls of glass are drawn, but not among the wall lines.
+    drawn += float(stats.get("glazed_length_m", 0.0) or 0.0)
     hist: Dict[int, float] = {}
     for w in walls:
         key = int(round(w.angle_deg % 90.0)) % 90

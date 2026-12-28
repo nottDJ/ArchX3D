@@ -2034,13 +2034,18 @@ def span_openings(walls: List[Wall], spans: Sequence,
                    for wid, lo, hi in inferred]
 
 
-#: Whether glass walls are read at all. Off until the pipeline calls
-#: :func:`glaze`: without their windows they would be built solid.
+#: Whether glass walls are read at all. They need the pipeline to call
+#: :func:`glaze` after them: without their windows they would be built solid.
 GLASS_WALLS = False
 
 #: A strip of glazing shorter than this is a window, not a wall of glass, in
-#: metres.
-GLAZED_MIN_LENGTH = 1.0
+#: metres. One that fills the gap between two walls is given a wall as an
+#: opening (:func:`span_openings`), with the sill a window has.
+GLAZED_MIN_LENGTH = 3.0
+
+#: What is left of a glass wall once the walls it runs through are taken out of
+#: it is kept if it is this long, in metres.
+GLAZED_PIECE = 0.5
 
 #: A glass wall is at most this deep, frame and all, in metres.
 GLAZED_BAND = (0.02, 0.35)
@@ -2051,7 +2056,7 @@ GLAZED_REACH = 0.35
 
 
 def glazed_walls(walls: List[Wall], drawing: CadDrawing,
-                 exclude: Optional[set] = None) -> List[Wall]:
+                 exclude: Optional[set] = None, spans: Sequence = ()) -> List[Wall]:
     """Walls that are glass from end to end, drawn on the glazing layer only.
 
     A curtain wall or a shopfront has no masonry in it, so the wall layer stops
@@ -2060,6 +2065,10 @@ def glazed_walls(walls: List[Wall], drawing: CadDrawing,
     from one wall to another where no wall stands already, and both ends are
     asked for, because a legend, a sill line and the glass of a sliding door
     parked beside its opening are strips of glazing too.
+
+    A window as wide as its room fits that description as well. ``spans``, as
+    in :func:`span_openings`, are the windows that know their own extent, and
+    one of those with no mullion drawn in it stays a window.
     """
     skip = exclude or set()
     prims = [p for p in drawing.prims if p.role == C.WINDOW and p.id not in skip]
@@ -2081,23 +2090,60 @@ def glazed_walls(walls: List[Wall], drawing: CadDrawing,
     reach = max(w.thickness for w in walls) + GLAZED_REACH
     grid = _WallGrid(walls, lambda w: reach)
 
+    def clear_of_walls(w: Wall) -> List[Wall]:
+        """The parts of a strip that no wall stands in already.
+
+        One run of glazing line work may pass a corner of masonry, or carry on
+        as the ordinary windows of the next wall along.
+        """
+        free = [(0.0, w.length)]
+        d = w.direction
+        x0, x1 = sorted((w.start[0], w.end[0]))
+        y0, y1 = sorted((w.start[1], w.end[1]))
+        for o in grid.near(x0, y0, x1, y1):
+            if o.length < 1e-9 or \
+                    abs(o.direction[0] * d[1] - o.direction[1] * d[0]) > 0.05:
+                continue
+            m = w.point_at(max(0.0, min(w.length, sum(_extent_along(w, o)) / 2.0)))
+            off = abs((m[0] - o.start[0]) * o.normal[0] + (m[1] - o.start[1]) * o.normal[1])
+            if off <= o.thickness / 2.0 + 0.05:
+                free = _subtract(free, *_extent_along(w, o))
+        if free == [(0.0, w.length)]:
+            return [w]
+        return [Wall(id="%s.%d" % (w.id, k), start=w.point_at(lo), end=w.point_at(hi),
+                     thickness=w.thickness, source_ids=list(w.source_ids), layer=w.layer,
+                     confidence=w.confidence)
+                for k, (lo, hi) in enumerate(free, 1) if hi - lo >= GLAZED_PIECE]
+
     def beside(w: Wall) -> bool:
-        """Does it lie in a wall already there, or all along the face of one?"""
+        """Does it run all along the face of a wall? Then it is a sill, or the
+        panel of a sliding door."""
         n = max(4, int(w.length / 0.5))
-        inside = along = 0
+        along = 0
         for k in range(n):
             p = w.point_at(w.length * (k + 0.5) / n)
-            off = math.inf
             for o in grid.near(p[0], p[1], p[0], p[1]):
                 d = o.direction
                 if o.length < 1e-9 or abs(d[0] * w.direction[1] - d[1] * w.direction[0]) > 0.2:
                     continue
                 vx, vy = p[0] - o.start[0], p[1] - o.start[1]
-                if -0.05 <= vx * d[0] + vy * d[1] <= o.length + 0.05:
-                    off = min(off, abs(-vx * d[1] + vy * d[0]) - o.thickness / 2.0)
-            inside += off <= 0.05
-            along += off <= GLAZED_REACH
-        return inside > 0.25 * n or along > 0.75 * n
+                if -0.05 <= vx * d[0] + vy * d[1] <= o.length + 0.05 and \
+                        abs(-vx * d[1] + vy * d[0]) <= o.thickness / 2.0 + GLAZED_REACH:
+                    along += 1
+                    break
+        return along > 0.75 * n
+
+    def is_window(w: Wall) -> bool:
+        m, d = w.midpoint, w.direction
+        for centre, _angle, width, _thickness, _ids in spans:
+            along = abs((centre[0] - m[0]) * d[0] + (centre[1] - m[1]) * d[1])
+            if along + w.length / 2.0 <= width / 2.0 + 0.2 * w.length and \
+                    _distance_to(w, centre) <= GLAZED_REACH:
+                bars = _mullions(w, prims) or []
+                inner = [b for b in bars if min(math.dist(b[0], w.start),
+                                                math.dist(b[1], w.end)) > 0.3]
+                return not inner
+        return False
 
     def held(p: XY, others: Sequence[Wall], me: Wall) -> bool:
         return any(o is not me and _distance_to(o, p) <= o.thickness / 2.0 + GLAZED_REACH
@@ -2106,12 +2152,13 @@ def glazed_walls(walls: List[Wall], drawing: CadDrawing,
     # The panes, the ends of the mullions and the whole frame are strips along
     # one line. They are one wall: the longest, and of those the slightest.
     single: List[Wall] = []
-    for w in sorted((w for w in found if not beside(w)), key=lambda w: (-round(w.length, 1), w.thickness)):
+    for w in sorted((q for w in found for q in clear_of_walls(w) if not beside(q)),
+                    key=lambda w: (-round(w.length, 1), w.thickness)):
         if not any(abs(w.direction[0] * o.direction[1] - w.direction[1] * o.direction[0]) < 0.05
                    and _distance_to(o, w.midpoint) <= (w.thickness + o.thickness) / 2.0 + 0.05
                    for o in single):
             single.append(w)
-    found = single
+    found = [w for w in single if not is_window(w)]
     # A run of glass may turn a corner, so one strip may hold another's end; a
     # strip whose end nothing holds goes, and then what only it was holding.
     while True:
@@ -2124,48 +2171,115 @@ def glazed_walls(walls: List[Wall], drawing: CadDrawing,
     return found
 
 
-#: The bays a glass wall is glazed in are about this wide, in metres, with a
-#: mullion :data:`MULLION` wide between them.
+#: The bays a glass wall is given when the drawing does not show its mullions
+#: are about this wide, in metres.
 GLASS_BAY = 1.4
+
+#: How wide a mullion drawn as a single line is taken to be, in metres.
 MULLION = 0.05
 
-#: Glass from the floor to this height, in metres, under the head of the frame.
+#: Two cross lines this close are the sides of one mullion, in metres.
+MULLION_MAX = 0.16
+
+#: A pane wider than this has a mullion in it somewhere, in metres.
+PANE_MAX = 3.0
+
+#: Glass runs from the floor to this height, in metres, or to :data:`GLASS_TOP`
+#: under the storey's own height where that is lower.
 GLASS_HEAD = 2.4
+GLASS_TOP = 0.2
 
 
-def glaze(walls: Sequence[Wall], glazed: Iterable[str], openings: Sequence) -> List:
+def _mullions(w: Wall, prims: Sequence[Prim]) -> Optional[List[Tuple[XY, XY]]]:
+    """The mullions drawn across a glass wall, as points on its line.
+
+    Every short line across the strip is the side of one, and two sides within
+    :data:`MULLION_MAX` are the same one. ``[]`` is a single pane drawn whole;
+    ``None`` is glass too wide for that with nothing drawn across it, whose
+    mullions the drawing leaves to be assumed.
+    """
+    d, n = w.direction, w.normal
+    depth = w.thickness / 2.0 + 0.1
+    marks: List[float] = []
+    for p in prims:
+        for a, b in p.segments:
+            length = math.dist(a, b)
+            if length < 0.4 * w.thickness or length < 0.012 or length > 2.0 * depth:
+                continue
+            if abs((b[0] - a[0]) * d[0] + (b[1] - a[1]) * d[1]) > 0.1 * length:
+                continue
+            m = ((a[0] + b[0]) / 2.0 - w.start[0], (a[1] + b[1]) / 2.0 - w.start[1])
+            t = m[0] * d[0] + m[1] * d[1]
+            if abs(m[0] * n[0] + m[1] * n[1]) <= depth and 0.0 <= t <= w.length:
+                marks.append(t)
+    bars: List[List[float]] = []
+    for t in sorted(marks):
+        if bars and t - bars[-1][0] <= MULLION_MAX:
+            bars[-1][1] = t
+        else:
+            bars.append([t, t])
+    for b in bars:
+        if b[1] - b[0] < 0.01:
+            b[0], b[1] = b[0] - MULLION / 2.0, b[1] + MULLION / 2.0
+    edges = [0.0] + [t for b in bars for t in b] + [w.length]
+    if max(hi - lo for lo, hi in zip(edges[::2], edges[1::2])) > PANE_MAX:
+        return None
+    return [(w.point_at(lo), w.point_at(hi)) for lo, hi in bars]
+
+
+def glaze(walls: Sequence[Wall], glazed: Dict[str, Tuple[Optional[Tuple[XY, XY]],
+                                                       Optional[List[Tuple[XY, XY]]]]],
+          openings: Sequence, wall_height: Optional[float] = None) -> List:
     """The windows of the walls that are all glass.
 
     The rest of the pipeline cuts openings out of solid wall, so a wall of
-    glass is a wall with windows from end to end. They go wherever a door or a
-    window drawn in it has not already been placed, in even bays: the drawing
-    shows the mullions, but a millimetre of difference between panes is worth
-    less than a facade that reads as one.
+    glass is a wall with a window in every bay, between mullions where the
+    drawing puts them. Where it draws none and the glass is too wide to be one
+    pane, the bays are even, and :func:`reconstruct` has said so in the
+    drawing's warnings. A door already found in the wall keeps its place, and
+    the bays stop at it. A window found in it is some of the same glass, read
+    with a sill it does not have; the bays take its place, and it is removed
+    from ``openings``. ``glazed`` gives each wall the ends of its glass, as
+    drawn - the wall itself runs on into the corner - and its mullions.
     """
     from .ir import Opening
-    wanted = set(glazed)
+    taken = [int(o.id[1:]) for o in openings if o.id[:1] == "o" and o.id[1:].isdigit()]
+    number = max(taken, default=0)
+    head = GLASS_HEAD if wall_height is None else \
+        min(GLASS_HEAD, max(wall_height - GLASS_TOP, 0.5 * wall_height))
     out: List = []
     for w in walls:
-        if w.id not in wanted or w.length < 1e-9:
+        if w.id not in glazed or w.length < 1e-9:
             continue
-        free = [(MULLION, w.length - MULLION)]
+        ends, drawn = glazed[w.id]
+        same = {o.id for o in openings if o.wall_id == w.id and o.kind == "window"}
+        if same and isinstance(openings, list):
+            openings[:] = [o for o in openings if o.id not in same]
+            w.opening_ids = [i for i in w.opening_ids if i not in same]
+        free = [(0.0, w.length)] if ends is None else [_project_span(w, *ends)]
         for o in openings:
             if o.wall_id == w.id:
                 free = _subtract(free, o.offset - o.width / 2.0 - MULLION,
                                  o.offset + o.width / 2.0 + MULLION)
+        for p, q in drawn or ():
+            free = _subtract(free, *_project_span(w, p, q))
+        # A frame at each end, where a mullion or a jamb is not drawn as one.
+        free = [(max(lo, MULLION), min(hi, w.length - MULLION)) for lo, hi in free]
         for lo, hi in free:
-            if hi - lo < 0.4:
+            if hi - lo < 0.2:
                 continue
-            n = max(1, int(round((hi - lo + MULLION) / GLASS_BAY)))
-            width = (hi - lo - MULLION * (n - 1)) / n
-            for k in range(n):
+            count = max(1, int(round((hi - lo + MULLION) / GLASS_BAY))) \
+                if drawn is None else 1
+            width = (hi - lo - MULLION * (count - 1)) / count
+            for k in range(count):
                 t = lo + k * (width + MULLION) + width / 2.0
+                number += 1
                 op = Opening(
-                    id="o%d" % (len(openings) + len(out) + 1), kind="window", wall_id=w.id,
+                    id="o%d" % number, kind="window", wall_id=w.id,
                     position=w.point_at(t), offset=round(t, 4), width=round(width, 4),
-                    height=GLASS_HEAD, sill_height=0.0, thickness=w.thickness,
+                    height=round(head, 4), sill_height=0.0, thickness=w.thickness,
                     source_ids=list(w.source_ids), evidence="glazed wall", confidence=0.75,
-                    classification="window")
+                    classification="window", operation="fixed")
                 out.append(op)
                 w.opening_ids.append(op.id)
     return out
@@ -2414,8 +2528,8 @@ class WallResult:
     #: another (:func:`span_openings`). They have no faces of their own.
     spanning: set = field(default_factory=set)
     #: Walls that are glass from end to end (:func:`glazed_walls`), for
-    #: :func:`glaze`.
-    glazed: set = field(default_factory=set)
+    #: :func:`glaze`, each with where its glass ends and its mullions.
+    glazed: Dict[str, tuple] = field(default_factory=dict)
 
 
 def _dominant_layer(layers: Sequence[Tuple[str, float]]) -> str:
@@ -2582,15 +2696,27 @@ def reconstruct(drawing: CadDrawing, *,
     doorways += [(w.id, w.start, w.end) for w, q in zip(chords, bent) if q.inferred]
     extend_to_intersections(walls, fixed=fixed)
     snap_endpoints(walls, fixed=fixed)
-    spanned, _none = span_openings(walls, spans)
-    glazed = glazed_walls(walls, drawing, exclude) if GLASS_WALLS else []
+    glazed = glazed_walls(walls, drawing, exclude, spans) if GLASS_WALLS else []
+    sheets = {w.id: (w.start, w.end) for w in glazed}
     if glazed:
         walls += glazed
         extend_to_intersections(walls, fixed=fixed)
         snap_endpoints(walls, fixed=fixed)
+    spanned, _none = span_openings(walls, spans)
     weld_tees(walls, fixed=fixed)
     inferred = [(wid, *_project_span(by_id[wid], p, q)) for wid, p, q in doorways]
     id_map = {w.id: "w%d" % i for i, w in enumerate(walls, 1)}
+    panes = [p for p in drawing.prims if p.role == C.WINDOW] if glazed else []
+    bars = {id_map[w.id]: _mullions(w, panes) for w in glazed}
+    sheets = {id_map[k]: v for k, v in sheets.items()}
+    assumed = [w for w in glazed if bars[id_map[w.id]] is None]
+    if assumed:
+        drawing.warnings.append(
+            "%d wall%s of glass (%.1f m) %s drawn without mullions, so even bays of "
+            "about %.1f m were assumed"
+            % (len(assumed), "" if len(assumed) == 1 else "s",
+               sum(w.length for w in assumed), "is" if len(assumed) == 1 else "are",
+               GLASS_BAY))
     inferred = [(id_map.get(wid, wid), lo, hi) for wid, lo, hi in inferred]
     for w in walls:
         w.id = id_map[w.id]
@@ -2618,6 +2744,7 @@ def reconstruct(drawing: CadDrawing, *,
         "closed_doorway_gaps": len(inferred),
         "spanning_walls": len(spanned),
         "glazed_walls": len(glazed),
+        "glazed_length_m": round(sum(w.length for w in glazed), 2),
         "wall_steps": len(steps),
         "carried_openings": carried,
         "curved_walls": len({q.curve for q in bent}),
@@ -2638,7 +2765,7 @@ def reconstruct(drawing: CadDrawing, *,
                       inferred_openings=inferred,
                       spanning={w.id for w in spanned} | {w.id for w in glazed}
                       | {w.id for w, q in zip(chords, bent) if q.opening},
-                      glazed={w.id for w in glazed})
+                      glazed={w.id: (sheets.get(w.id), bars.get(w.id)) for w in glazed})
 
 
 def _curved_walls(bent: Sequence[CV.CurvePiece]) -> Tuple[List[Wall], frozenset]:
