@@ -225,7 +225,8 @@ class Surroundings:
         """The indoor room at a point, or ``None`` for outdoors and porches."""
         for (x0, y0, x1, y1), r in self.rooms:
             if x0 <= p[0] <= x1 and y0 <= p[1] <= y1 and not r.get("is_exterior") \
-                    and inside(p, r["polygon"]):
+                    and inside(p, r["polygon"]) and \
+                    not any(inside(p, hole) for hole in r.get("holes") or ()):
                 return r
         return None
 
