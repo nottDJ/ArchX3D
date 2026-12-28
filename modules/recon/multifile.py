@@ -945,6 +945,8 @@ def _attribute(drawing: Drawing, combined: Combined) -> None:
             level.evidence = [how if e == "titled %r" % sheet.title else e
                               for e in level.evidence]
             level.title = None
+            if level.designation == "confirmed":
+                continue            # put in order by hand in the review step
             level.designation = {NAME: "file", ORDER: "assumed", YOU: "confirmed"}[sheet.source]
             if sheet.source == ORDER:
                 guessed.append((sheet, level))
@@ -956,7 +958,7 @@ def _attribute(drawing: Drawing, combined: Combined) -> None:
                       for m in missing])
     if guessed:
         drawing.review.append({
-            "code": "STOREY_ORDER_ASSUMED",
+            "code": "FILE_ORDER_ASSUMED",
             "message": "neither the drawing nor the file name says which floor %s; the "
                        "order of the files was used. Check the floor order"
                        % " or ".join("%s is" % s.name for s, _l in guessed),

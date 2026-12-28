@@ -445,7 +445,7 @@ def test_files_that_name_no_floor_are_taken_in_order_and_flagged(plan):
     drawing = build(paths)
     assert [l.stats["drawing"] for l in floors(drawing)] == ["a.dxf", "b.dxf", "c.dxf"]
     assert {l.designation for l in floors(drawing)} == {"assumed"}
-    flagged = [r for r in drawing.review if r["code"] == "STOREY_ORDER_ASSUMED"]
+    flagged = [r for r in drawing.review if r["code"] == "FILE_ORDER_ASSUMED"]
     assert len(flagged) == 1 and len(flagged[0]["structures"]) == 3
 
 

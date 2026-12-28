@@ -24,6 +24,7 @@ from datetime import datetime
 from typing import Any, Dict, List, Optional
 
 from fastapi import Body, FastAPI, Request, UploadFile, File, HTTPException
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
@@ -113,6 +114,7 @@ ALLOWED_HOSTS = {"localhost", "127.0.0.1", "::1", "tauri.localhost",
 #: limit, or the largest drawing accepted, with room for multipart framing.
 MAX_REQUEST_BYTES = max(
     project_api.MAX_DXF_BYTES,
+    project_api.MAX_DRAWINGS_BYTES,
     project_api.MAX_IMAGE_BYTES * project_api.MAX_IMAGES_PER_PROJECT,
 ) + 4 * 1024 * 1024
 
@@ -192,7 +194,9 @@ app.mount("/projects", StaticFiles(directory=project_api.PROJECTS_DIR), name="pr
 # Generation Wizard API
 # ---------------------------------------------------------------------------
 #
-# Step 1  POST   /api/projects                      create + upload DXF
+# Step 1  POST   /api/projects                      create + upload the DXF, or several
+#         POST   /api/projects/{id}/drawings        add a floor's drawing
+#         PUT    /api/projects/{id}/drawings        order, name and remove them
 # Step 2  POST   /api/projects/{id}/images          upload one or more images
 # Step 3  POST   /api/projects/{id}/analyse         start analysis (background)
 #         GET    /api/jobs/{job_id}                 poll progress
@@ -227,34 +231,100 @@ def _busy(exc: Exception) -> HTTPException:
 
 
 @app.post("/api/projects", tags=["Wizard"])
-def create_project(file: UploadFile = File(...)):
+def create_project(file: Optional[UploadFile] = File(default=None),
+                   files: Optional[List[UploadFile]] = File(default=None)):
     """Step 1 — create a project from a DXF (or DWG) floor plan.
+
+    ``file`` is the one drawing a project usually has. ``files`` are the
+    drawings of a building issued one per floor; the answer then also lists
+    the files that could not be stored, under ``rejected``.
 
     Sync, so FastAPI runs it in the threadpool: a DWG is converted during the
     upload (see ``project_api.attach_dxf``), which can take tens of seconds
     and must not hold the event loop.
     """
-    contents = _read_limited(file.file, project_api.MAX_DXF_BYTES)
-    if contents is None:
-        raise HTTPException(
-            status_code=413,
-            detail="the drawing exceeds the %d MB limit"
-                   % (project_api.MAX_DXF_BYTES // (1024 * 1024)))
+    uploads = [u for u in [file, *(files or [])] if u is not None]
+    if not uploads:
+        # The answer the route has always given to a request without a file.
+        raise RequestValidationError([{
+            "type": "missing", "loc": ("body", "file"), "msg": "Field required",
+            "input": None}])
+    if len(uploads) == 1:
+        contents = _read_limited(uploads[0].file, project_api.MAX_DXF_BYTES)
+        if contents is None:
+            raise HTTPException(
+                status_code=413,
+                detail="the drawing exceeds the %d MB limit"
+                       % (project_api.MAX_DXF_BYTES // (1024 * 1024)))
+        manifest = project_api.create_project()
+        try:
+            manifest = project_api.attach_dxf(
+                manifest["project_id"], uploads[0].filename or "plan.dxf", contents
+            )
+        except ValueError as exc:
+            project_api.delete_project(manifest["project_id"])
+            raise HTTPException(status_code=400, detail=str(exc))
+        except Exception:
+            project_api.delete_project(manifest["project_id"])
+            raise
+    else:
+        manifest = project_api.create_project()
+        try:
+            result = project_api.attach_drawings(
+                manifest["project_id"],
+                ((u.filename or "plan.dxf",
+                  _read_limited(u.file, project_api.MAX_DXF_BYTES)) for u in uploads))
+        except Exception:
+            project_api.delete_project(manifest["project_id"])
+            raise
+        if not result["accepted"]:
+            project_api.delete_project(manifest["project_id"])
+            raise HTTPException(status_code=400, detail="; ".join(
+                "%s: %s" % (r["filename"], r["reason"]) for r in result["rejected"]))
+        manifest = {**result["manifest"], "rejected": result["rejected"]}
 
-    manifest = project_api.create_project()
-    try:
-        manifest = project_api.attach_dxf(
-            manifest["project_id"], file.filename or "plan.dxf", contents
-        )
-    except ValueError as exc:
-        project_api.delete_project(manifest["project_id"])
-        raise HTTPException(status_code=400, detail=str(exc))
-    except Exception:
-        project_api.delete_project(manifest["project_id"])
-        raise
-
-    log.info(f"Project {manifest['project_id']} created from {manifest['dxf']['filename']}")
+    log.info(f"Project {manifest['project_id']} created from {manifest['dxf']['filename']}"
+             + (f" and {len(uploads) - 1} more" if len(uploads) > 1 else ""))
     return manifest
+
+
+@app.post("/api/projects/{project_id}/drawings", tags=["Wizard"])
+def add_drawings(project_id: str, files: List[UploadFile] = File(...)):
+    """Step 1 — add drawings to a building issued as one file per floor.
+
+    Each is read once on its own, and the manifest that comes back says which
+    floor each file is, how that is known, and what is wrong with the set.
+    """
+    try:
+        result = project_api.attach_drawings(
+            project_id, ((u.filename or "plan.dxf",
+                          _read_limited(u.file, project_api.MAX_DXF_BYTES)) for u in files))
+    except project_api.ProjectBusyError as exc:
+        raise _busy(exc)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    log.info(f"Project {project_id}: +{len(result['accepted'])} drawings, "
+             f"{len(result['rejected'])} rejected")
+    return result
+
+
+@app.put("/api/projects/{project_id}/drawings", tags=["Wizard"])
+def set_drawings(project_id: str, changes: Dict[str, Any] = Body(...)):
+    """Step 1 — which drawings the building has and which floor each one is.
+
+    Body: ``{"drawings": [{"filename", "floors", "include"}, ...]}``, bottom
+    floor first. A drawing left out of the list is removed.
+    """
+    try:
+        return project_api.set_drawings(project_id, changes.get("drawings"))
+    except project_api.ProjectBusyError as exc:
+        raise _busy(exc)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
 
 
 @app.post("/api/projects/{project_id}/images", tags=["Wizard"])
@@ -619,6 +689,7 @@ def capabilities():
         "storage": {"projects": project_api.PROJECTS_DIR},
         "limits": {
             "drawing_bytes": project_api.MAX_DXF_BYTES,
+            "drawings_bytes": project_api.MAX_DRAWINGS_BYTES,
             "image_bytes": project_api.MAX_IMAGE_BYTES,
             "images_per_project": project_api.MAX_IMAGES_PER_PROJECT,
         },
