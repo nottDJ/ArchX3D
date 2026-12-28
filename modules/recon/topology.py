@@ -58,6 +58,11 @@ great room likewise leaves one face — which is correct: architecturally that
 partitioned between the labels and every part is marked ``open_plan``, so the
 distinction between "a wall divides these" and "a drafter named two parts of
 one space" survives into the model instead of being flattened away.
+
+A corridor is lettered at every turn, and that is one name written several
+times, not several rooms: repeats of one circulation name in one space are one
+part. Only of a circulation name. Two spaces both called BEDROOM with no wall
+between them are two bedrooms and a wall the engine did not find.
 """
 
 from __future__ import annotations
@@ -142,6 +147,7 @@ ROOM_TYPES: Dict[str, str] = {
     "w.i.c": "closet", "wic": "closet", "closet": "closet", "clo.": "closet",
     "clo": "closet", "wardrobe": "closet", "storage": "storage",
     "store": "storage", "util": "utility", "utility": "utility",
+    "passage": "circulation", "lobby": "circulation",
     "laundry": "laundry", "mud": "utility", "mech": "utility",
     "mechanical": "utility", "furnace": "utility",
 }
@@ -875,6 +881,9 @@ def _split_open_plan(poly, labels: Sequence[Label]) -> List[Tuple[object, Option
     consumer mistakes the boundary for a wall.
     """
     named = [t for t in labels if room_type_of(t.text)[0] != "unknown"]
+    if len(named) >= 2 and len({_repeat_key(t) for t in named}) == 1:
+        # One name lettered along one corridor.
+        return [(poly, named[0])]
     if len(named) >= 2:
         labels = named
     elif len(named) == 1:
@@ -909,7 +918,36 @@ def _split_open_plan(poly, labels: Sequence[Label]) -> List[Tuple[object, Option
     if not owned:
         return [(poly, labels[0])]
     _give_strays_away(strays, owned)
+    _join_repeats(owned)
     return [(part, label) for part, label in owned]
+
+
+def _repeat_key(label: Label) -> str:
+    """The same for two labels that are one name written twice, or else unique."""
+    text = clean_label(label.text)
+    return text.upper() if room_type_of(text)[0] == "circulation" else label.id
+
+
+def _join_repeats(owned: List[list]) -> None:
+    """Make one part of those that carry one circulation name and touch."""
+    k = 0
+    while k < len(owned):
+        part, label = owned[k]
+        for j in range(k + 1, len(owned)):
+            other, name = owned[j]
+            if _repeat_key(name) != _repeat_key(label) or \
+                    part.buffer(0.001).intersection(other.boundary).length < STRAY_CONTACT:
+                continue
+            # Square joins: round ones wear the corners off a little at each turn,
+            # until two parts no longer meet.
+            whole = _as_polygons(part.buffer(1e-5, join_style=2).union(
+                other.buffer(1e-5, join_style=2)).buffer(-1e-5, join_style=2))
+            if len(whole) == 1:
+                owned[k][0] = whole[0].simplify(1e-6)
+                owned.pop(j)
+                break
+        else:
+            k += 1
 
 
 #: Two parts of one open space share a boundary at least this long, in metres:
