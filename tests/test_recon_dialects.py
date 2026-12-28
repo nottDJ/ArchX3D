@@ -493,3 +493,57 @@ class TestLayouts:
             cover.add_line((0, i * 300), (9000, i * 300))
         flat(doc.layouts.new("Ground Floor"))
         assert counts(reconstruct(saved(doc, tmp_path))) == (1, 1, 5, 5, 5)
+
+
+# ---------------------------------------------------------------------------
+# Units
+# ---------------------------------------------------------------------------
+
+class TestUnits:
+    @pytest.mark.parametrize("name, per_metre, code", [
+        ("feet", 1 / 0.3048, 2), ("feet called millimetres", 1 / 0.3048, 4),
+        ("inches, unitless", 39.37, 0), ("decimetres", 10.0, 14), ("yards", 1 / 0.9144, 10),
+        ("centimetres, unitless", 100.0, 0),
+    ])
+    def test_a_drawing_unit(self, tmp_path, name, per_metre, code):
+        doc, msp = new(insunits=code)
+        flat(msp, k=per_metre)
+        d = reconstruct(saved(doc, tmp_path))
+        assert thicknesses(d) == [0.115, 0.23], name
+        assert d.units.scale_to_m * per_metre == pytest.approx(1.0, rel=1e-3)
+
+    @pytest.mark.parametrize("n", [50, 75, 100, 200])
+    def test_a_plan_drawn_at_the_size_it_prints(self, tmp_path, n):
+        """120 mm of flat. Read in feet it would be a plausible 36 m house."""
+        doc, msp = new(insunits=4)
+        flat(msp, k=1000.0 / n)
+        d = reconstruct(saved(doc, tmp_path))
+        assert thicknesses(d) == [0.115, 0.23] and counts(d) == (1, 1, 5, 5, 5)
+        assert d.units.method == "paper-scale" and d.units.confidence <= 0.5
+        assert any("1:%d" % n in w and "Check one known length" in w for w in d.warnings)
+
+    def test_written_dimensions_settle_which_scale_it_prints_at(self, tmp_path):
+        """At 1:125 the doors of a nursery would be doors at 1:100 as well."""
+        doc, msp = new(insunits=4)
+        flat(msp, k=8.0)
+        for (x0, y0), (x1, y1), text in (((0, -1), (12, -1), "12000"), ((0, -1), (4, -1), "4000"),
+                                         ((4, -1), (8, -1), "4000")):
+            msp.add_linear_dim(base=(0, -16), p1=(x0 * 8, y0 * 8), p2=(x1 * 8, y1 * 8),
+                               text=text).render()
+        d = reconstruct(saved(doc, tmp_path))
+        assert d.units.scale_to_m == pytest.approx(0.125) and d.units.confidence == 0.8
+
+    def test_narrow_doors_do_not_overturn_a_stated_unit(self, tmp_path):
+        s = Sheet(SHELL, holes=[(1.0, 0, 1.45, T), (3.0, 0, 3.45, T)])
+        for x in (1.0, 3.0):
+            s.swing((x, T), 0, 90, 0.45, "A-DOOR")
+        assert R.read(saved(s.doc, tmp_path)).units.unit_name == "metres"
+
+    def test_architectural_lengths_are_inches(self):
+        from modules.recon import units as U
+        box = [((0, 0), (300, 0)), ((0, 4), (300, 4)), ((0, 0), (0, 300)), ((4, 0), (4, 300))]
+        plain = U.resolve(box, insunits=0)
+        feet = U.resolve(box, insunits=0, linear_format=4)
+        def inches(d):
+            return next(c["score"] for c in d.candidates if c["unit"] == "inches")
+        assert inches(feet) == pytest.approx(inches(plain) + 1.0)

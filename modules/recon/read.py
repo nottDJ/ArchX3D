@@ -2014,6 +2014,18 @@ def survey_outlying(prims: Sequence[Prim],
     }
 
 
+def _written_lengths(drawing: CadDrawing) -> List[tuple]:
+    """What each dimension says it measures, and what it measures."""
+    from . import dimensions as DM
+    out = []
+    for ref in drawing.dimension_refs:
+        if ref.kind in ("linear", "aligned") and ref.measurement > 0:
+            w = DM.parse(ref.printed)
+            if w is not None and w.value > 0:
+                out.append((w.value, DM.UNITS.get(w.unit), ref.measurement))
+    return out
+
+
 def _resolve_units(drawing: CadDrawing, doc, user_scale: Optional[float]) -> None:
     """Decide metres-per-unit and apply it to every coordinate.
 
@@ -2060,6 +2072,8 @@ def _resolve_units(drawing: CadDrawing, doc, user_scale: Optional[float]) -> Non
         measurement=doc.header.get("$MEASUREMENT"),
         swing_radii=swings,
         text_heights=heights,
+        linear_format=doc.header.get("$LUNITS"),
+        written=_written_lengths(drawing),
     )
     drawing.units = decision
     if decision.conflict:

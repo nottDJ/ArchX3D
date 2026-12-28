@@ -30,6 +30,14 @@ under each candidate unit picks the unit out unambiguously:
 No other unit is close, and the header's claim loses to the drawing's own
 geometry. That is the whole idea.
 
+**Plans at paper size.** A plan converted from a PDF, or drawn on the sheet
+rather than in the model, is as big as the paper: a flat 120 mm across. In none
+of the units is that a house, but in some it is nearly one — read in feet it is
+three times too large and looks fine. Its doors say so. Where no unit makes
+the swings as wide as doors are, the scales plans are printed at are tried as
+well (:func:`_paper_scale`), and a scale found that way is always reported as a
+finding to check, since the sheet does not say it.
+
 Evidence is ranked, scored and *all of it is recorded* — :class:`UnitDecision`
 keeps every candidate's score so a wrong answer can be explained. When the
 winner disagrees with ``$INSUNITS`` the disagreement is reported as a conflict
@@ -360,6 +368,81 @@ LEAF_BAND_M = (0.55, 1.3)
 TEXT_BAND_M = (0.07, 0.6)
 
 
+#: Units a sheet is measured in: metres per unit, name.
+PAPER_UNITS = ((0.001, "millimetres"), (0.0254 / 72.0, "points"), (0.0254, "inches"))
+
+#: The scales plans are printed at, with how usual each is. The imperial ones
+#: are 1/4, 1/8, 3/16, 3/32, 1/2 and 1/16 of an inch to the foot.
+PAPER_SCALES = {100: 0.6, 50: 0.5, 200: 0.4, 48: 0.3, 96: 0.3, 75: 0.1, 25: 0.1, 20: 0.0,
+                64: 0.0, 128: 0.0, 24: 0.0, 192: 0.0, 125: 0.0, 150: 0.0, 250: 0.0, 500: 0.0}
+
+#: The middle door of a plan is about this wide, in metres.
+USUAL_LEAF_M = (0.65, 1.1)
+
+
+def _doors_fit(swing_radii: Sequence[float], scale: float,
+               band: Tuple[float, float]) -> bool:
+    leaf = sorted(swing_radii)[len(swing_radii) // 2] * scale
+    return band[0] <= leaf <= band[1]
+
+
+def _written_share(written: Sequence[tuple], scale: float) -> float:
+    """The share of written dimensions that are true at a scale.
+
+    ``written`` holds ``(value, metres per unit or None, measured length)``. A
+    bare number is true if one unit makes most of them true together.
+    """
+    if not written:
+        return 0.0
+    best = 0
+    for bare in (0.001, 0.01, 1.0, 0.0254, 0.3048):
+        best = max(best, sum(1 for value, unit, length in written
+                             if abs(value * (unit or bare) / (length * scale) - 1.0) <= 0.01))
+    return best / len(written)
+
+
+def _paper_scale(pair_distances: Sequence[float], extent: float,
+                 dimensions: Sequence[float], swing_radii: Sequence[float],
+                 text_heights: Sequence[float], written: Sequence[tuple],
+                 declared: Optional[Tuple[float, str]]) -> List[dict]:
+    """The printing scales at which this is a plan, best first; often none.
+
+    Asked only of a drawing whose doors are doors in no unit. The doors have to
+    be so at the scale found: the middle one an ordinary door, and nearly all of
+    the others some kind of door. Its walls must be walls too. Two scales a
+    quarter apart both pass on a plan with few doors, so the written dimensions
+    decide where there are any, and how usual the scale is where there are none.
+    """
+    if len(swing_radii) < 2 or not pair_distances:
+        return []
+    units = [u for u in PAPER_UNITS if declared is None or abs(u[0] - declared[0]) < 1e-12] \
+        or list(PAPER_UNITS)
+    out = []
+    for unit, name in units:
+        for n, usual in PAPER_SCALES.items():
+            scale = unit * n
+            if not _doors_fit(swing_radii, scale, USUAL_LEAF_M):
+                continue
+            leaves = sum(LEAF_BAND_M[0] <= r * scale <= LEAF_BAND_M[1] for r in swing_radii)
+            walls = sum(WALL_BAND[0] <= d * scale <= WALL_BAND[1] for d in pair_distances)
+            if leaves < 0.7 * len(swing_radii) or walls < 0.4 * len(pair_distances):
+                continue
+            score, reasons = _score_candidate(scale, name, pair_distances, extent, dimensions,
+                                              swing_radii, text_heights)
+            if score < 0:
+                continue
+            leaf = sorted(swing_radii)[len(swing_radii) // 2] * scale
+            score += usual - 2.0 * abs(leaf - 0.87)
+            share = _written_share(written, scale)
+            if share >= 0.6:
+                score += 4.0
+                reasons.append("%.0f%% of the written dimensions are true at it" % (100 * share))
+            out.append({"unit": "%s at 1:%d" % (name, n), "scale_to_m": scale,
+                        "score": round(score, 3), "written": round(share, 3),
+                        "reasons": reasons + ["the plan is drawn at the size it prints, 1:%d" % n]})
+    return sorted(out, key=lambda c: -c["score"])
+
+
 # ---------------------------------------------------------------------------
 # Public entry point
 # ---------------------------------------------------------------------------
@@ -373,6 +456,8 @@ def resolve(
     measurement: Optional[int] = None,
     swing_radii: Sequence[float] = (),
     text_heights: Sequence[float] = (),
+    linear_format: Optional[int] = None,
+    written: Sequence[tuple] = (),
 ) -> UnitDecision:
     """Decide the drawing's unit from all available evidence.
 
@@ -391,6 +476,11 @@ def resolve(
             drawing units.
         text_heights: Heights of short text that could be room names, in
             drawing units.
+        linear_format: The ``$LUNITS`` header. Architectural (4) and engineering
+            (3) lengths are feet and inches of a drawing unit that is an inch.
+        written: ``(value, metres per unit or None, measured length)`` of each
+            dimension with a readable text; used only to choose between scales
+            a plan may be printed at, never to overrule its geometry.
 
     Returns:
         A :class:`UnitDecision` recording the choice, the confidence, every
@@ -471,8 +561,37 @@ def resolve(
             if is_imperial == imperial:
                 c["score"] = round(c["score"] + 0.25, 3)
 
+    if linear_format in (3, 4):
+        # A drawing that writes its lengths in feet and inches counts in
+        # inches: AutoCAD has no other reading of those formats.
+        for c in scored:
+            if c["scale_to_m"] == 0.0254 and c["score"] >= 0:
+                c["score"] = round(c["score"] + 1.0, 3)
+                c["reasons"] = c["reasons"] + ["lengths are written in feet and inches"]
+
     scored.sort(key=lambda c: -c["score"])
     best = scored[0]
+
+    # What the drawing says of itself is believed on lenient terms: a plan of
+    # cupboards has narrow doors. A unit that only won on points is not.
+    says = next((c for c in scored if c.get("declared") and c["score"] >= 0), None)
+    if swing_radii and not (says and _doors_fit(swing_radii, says["scale_to_m"], (0.4, 1.6))) \
+            and not any(c["score"] >= 0 and _doors_fit(swing_radii, c["scale_to_m"], LEAF_BAND_M)
+                        and c["score"] >= best["score"] - 4.0 for c in scored):
+        printed = _paper_scale(pair_distances, extent, dimensions, swing_radii,
+                               text_heights, written, declared)
+        if printed:
+            found = printed[0]
+            sure = found["written"] >= 0.6
+            return UnitDecision(
+                scale_to_m=found["scale_to_m"], unit_name=found["unit"], method="paper-scale",
+                confidence=0.8 if sure else 0.4, insunits=insunits,
+                candidates=printed + scored,
+                conflict="in no unit are the doors of this plan the size of doors. It was read "
+                         "as drawn at the size it prints, %s%s" % (found["unit"], (
+                             ", which its written dimensions confirm" if sure else
+                             ". Check one known length, and give the scale if it is wrong")),
+                reason="; ".join(found["reasons"]))
 
     if best["score"] < 0:
         # Everything was rejected by the plausibility filter. Fall back to the
